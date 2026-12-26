@@ -4,6 +4,11 @@ A person's request for a new PRD, through the library API (New PRD):
   POST /api/prd-requests    create the PRD step item, its drafting task and
                             the link between them (REQ-01), or refuse
                             (REQ-02)
+  GET  /api/prd-requests/projects
+                            every project, with its repository, the
+                            proposed parent folder of a new PRD and the
+                            reason a request would be refused, or null
+                            (REQ-03)
 
 Authenticated as every library API call is (``library.auth``): a person's
 session holding ``artifacts.change_artifact``, else 401 with ``login``; an
@@ -23,6 +28,7 @@ Every write uses the origin ``ADMIN_UI``, with the caller as the actor.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import uuid
 
@@ -45,6 +51,8 @@ ONE_LINE_TEXTS = ('title', 'folder')
 REQUEST_PERMISSION = 'workitems.add_workitem'
 DRAFTING_AGENT = 'pm-drafting-agent'
 DRAFTING_TASK_PREFIX = f'Draft {PRD_TYPE}: '
+# The folder, inside a project's repository, proposed for the first PRD.
+FIRST_PRD_FOLDER = 'prds'
 
 
 # --------------------------------------------------------------------- body
@@ -130,25 +138,36 @@ def bad_folder(message: str) -> Refused:
     return Refused(400, 'BAD_FOLDER', message)
 
 
-def folder_parts(folder: str) -> tuple[gitrepo.Repo, str]:
-    """``<repository>/<path>`` as the repository and the clean relative path
-    inside it, or the ``BAD_FOLDER`` refusal. The repository must have a
-    working tree, because the agent writes the document there and a merge
-    refuses a repository without one."""
-    name, _, relative = folder.partition('/')
+def library_repository(name: str) -> gitrepo.Repo:
+    """The library repository of this name, or the ``BAD_FOLDER`` refusal.
+    It must have a working tree, because the agent writes the document there
+    and a merge refuses a repository without one."""
     try:
         repo = gitrepo.Repo(name)
     except gitrepo.BadPath as err:
         raise bad_folder(f'The folder must start with the name of a library repository: {err}.') from err
+    if not repo.exists() or not repo.has_work_tree():
+        raise bad_folder(f'{name} is not a library repository with a working tree.')
+    return repo
+
+
+def clean_folder_path(relative: str) -> str:
+    """The path after the repository's name, or the ``BAD_FOLDER`` refusal
+    when it is empty or no clean relative path."""
     if not relative:
         raise bad_folder('The folder must name a path inside the repository, after its name and a slash.')
     try:
-        gitrepo.clean_relative_path(relative)
+        return gitrepo.clean_relative_path(relative)
     except gitrepo.BadPath as err:
         raise bad_folder(f'The folder is not a clean relative path: {err}.') from err
-    if not repo.exists() or not repo.has_work_tree():
-        raise bad_folder(f'{name} is not a library repository with a working tree.')
-    return repo, relative
+
+
+def folder_parts(folder: str) -> tuple[gitrepo.Repo, str]:
+    """``<repository>/<path>`` as the repository and the clean relative path
+    inside it, or the ``BAD_FOLDER`` refusal."""
+    name, _, relative = folder.partition('/')
+    repo = library_repository(name)
+    return repo, clean_folder_path(relative)
 
 
 def prd_in_folder(repo: gitrepo.Repo, relative: str) -> str | None:
@@ -160,21 +179,33 @@ def prd_in_folder(repo: gitrepo.Repo, relative: str) -> str | None:
     return next((path for path in paths if '/' not in path[len(prefix):]), None)
 
 
+def person_and_project_reason(project: str, username: str) -> tuple[int, str, str] | None:
+    """The first of REQ-02's three refusals that depend only on the person
+    and a known project, as its status, code and message; or None. The
+    request (``_check``) and the list of projects (REQ-03) both ask here."""
+    if not assignment.validate_assignment(project, username=username)['ok']:
+        return (409, 'REQUESTER_NOT_ASSIGNABLE',
+                'You cannot be assigned a work item, so you cannot request a PRD. '
+                f'An administrator can add you to the group {assignment.ASSIGNABLE_USERS_GROUP}.')
+    if not assignment.validate_assignment(project, DRAFTING_AGENT)['ok']:
+        return 409, 'AGENT_NOT_ENABLED', f'The agent {DRAFTING_AGENT} is not enabled in the project {project}.'
+    if write_gate.route(project, write_gate.Origins.ADMIN_UI) != write_gate.RECORD:
+        try:
+            write_gate.refuse(write_gate.Origins.ADMIN_UI, 'requesting a PRD')
+        except write_gate.WriteGateRejectedError as err:
+            return 409, err.code, str(err)
+    return None
+
+
 def _check(asked: dict, caller) -> None:
     """REQ-02's refusals that depend on the project, the person or the
     folder, in the order of its table."""
     project = asked['project']
     if registry.get_project(project) is None:
         raise Refused(400, 'UNKNOWN_PROJECT', f'There is no project named {project}.')
-    if not assignment.validate_assignment(project, username=caller.username)['ok']:
-        raise Refused(409, 'REQUESTER_NOT_ASSIGNABLE',
-                      'You cannot be assigned a work item, so you cannot request a PRD. '
-                      f'An administrator can add you to the group {assignment.ASSIGNABLE_USERS_GROUP}.')
-    if not assignment.validate_assignment(project, DRAFTING_AGENT)['ok']:
-        raise Refused(409, 'AGENT_NOT_ENABLED',
-                      f'The agent {DRAFTING_AGENT} is not enabled in the project {project}.')
-    if write_gate.route(project, write_gate.Origins.ADMIN_UI) != write_gate.RECORD:
-        write_gate.refuse(write_gate.Origins.ADMIN_UI, 'requesting a PRD')
+    reason = person_and_project_reason(project, caller.username)
+    if reason is not None:
+        raise Refused(*reason)
     repo, relative = folder_parts(asked['folder'])
     existing = prd_in_folder(repo, relative)
     if existing is not None:
@@ -201,9 +232,13 @@ def _create(asked: dict, caller) -> str:
     return task_id
 
 
-def _request(request, caller) -> JsonResponse:
+def _require_permission(request) -> None:
     if not request.user.has_perm(REQUEST_PERMISSION):
         raise Refused(403, 'MAY_NOT_REQUEST', f'Requesting a PRD needs the permission {REQUEST_PERMISSION}.')
+
+
+def _request(request, caller) -> JsonResponse:
+    _require_permission(request)
     asked = _request_body(request)
     repeated = _repeated(asked, caller)
     if repeated is not None:
@@ -233,3 +268,62 @@ def prd_requests(request, caller):
         return _request(request, caller)
     except Refused as refusal:
         return refusal.response
+
+
+# ----------------------------------------------------------------- projects
+
+def project_repository(project: str) -> gitrepo.Repo | None:
+    """The project's repository: the library repository of the project's
+    name, with a working tree; or None. The rule of ``library_import``: a
+    repository belongs to the project of the same name."""
+    try:
+        return library_repository(project)
+    except Refused:
+        return None
+
+
+def proposed_folder(repo: gitrepo.Repo) -> str:
+    """``<repository>/<path>``: the folder above the one that holds the
+    repository's last PRD, the Major-version PRD record with the latest
+    ``created_at``, and never above the repository itself;
+    ``<repository>/prds`` when the repository holds no PRD. A record whose
+    path is not a clean path in the repository is passed over."""
+    records = (Artifact.objects.filter(document_type_id=PRD_TYPE, file__startswith=repo.record_path(''))
+               .order_by('-created_at', '-id').values_list('file', flat=True))
+    for record_path in records.iterator():
+        parts = gitrepo.split_record_path(record_path)
+        if parts is None or parts[0] != repo.name:
+            continue
+        try:
+            relative = gitrepo.clean_relative_path(parts[1])
+        except gitrepo.BadPath:
+            continue
+        parent = posixpath.dirname(posixpath.dirname(relative))
+        return f'{repo.name}/{parent}' if parent else repo.name
+    return f'{repo.name}/{FIRST_PRD_FOLDER}'
+
+
+def project_proposal(project: str, username: str) -> dict:
+    """One row of ``GET /api/prd-requests/projects``. ``folder`` and
+    ``repository`` are null for a project without a repository; ``reason``
+    is null or ``{"error", "message"}``, in the form of a refusal."""
+    repo = project_repository(project)
+    reason = person_and_project_reason(project, username)
+    return {
+        'project': project,
+        'folder': proposed_folder(repo) if repo is not None else None,
+        'repository': repo.name if repo is not None else None,
+        'reason': None if reason is None else {'error': reason[1], 'message': reason[2]},
+    }
+
+
+@library_view(['GET'])
+def projects(request, caller):
+    """REQ-03: every configured project, by name, under REQ-01's access
+    rules."""
+    try:
+        _require_permission(request)
+    except Refused as refusal:
+        return refusal.response
+    return JsonResponse([project_proposal(name, caller.username) for name in sorted(registry.get_project_names())],
+                        safe=False)
