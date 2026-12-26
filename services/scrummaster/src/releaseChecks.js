@@ -52,8 +52,12 @@ function startCheck(project, { id, candidateSha }) {
     const detail = await checkableDetail(release);
     if (!detail || detail.candidate_sha !== candidateSha) return;
     if (!detail.checkId) {
+      // Core gives no id when the recorded contents are another candidate's.
+      const why = (detail.criteria || []).length
+        ? 'its recorded contents belong to another commit. Cancel the release and request a new one.'
+        : 'the release has no acceptance criteria. There was nothing to check.';
       await comment(release, `release-check:${release.id}:${candidateSha}:no-criteria`,
-        `The candidate ${candidateSha} gets no release check, because the release has no acceptance criteria. There was nothing to check.`);
+        `The candidate ${candidateSha} gets no release check, because ${why}`);
       return;
     }
     await ensureCheck(release, detail);

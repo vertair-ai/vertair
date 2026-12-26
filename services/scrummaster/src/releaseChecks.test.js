@@ -154,6 +154,14 @@ test('REQ-02: a release with no criteria gets one comment that there was nothing
   assert.match(w.comments('R')[0], /There was nothing to check/);
 });
 
+test('REQ-02: a candidate with the contents of another commit gets no check, and the comment names that reason', async t => {
+  start(t);
+  await deliver(release('R', { checkId: null }));
+  assert.equal(w.verifications().length, 0);
+  assert.equal(w.comments('R').length, 1);
+  assert.match(w.comments('R')[0], /contents belong to another commit/);
+});
+
 test('REQ-02: with the Quality Engineer not enabled, the event and two periodic checks leave one comment and no command for the check, and the next check after it is enabled creates it', async t => {
   start(t);
   enable(['backend-agent']);
