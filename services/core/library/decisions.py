@@ -2,7 +2,9 @@
 A person's decision calls through the library API (Decision Card):
 
   GET  /api/decisions              the open decisions, or all of them (REQ-01)
-  POST /api/decisions              put a decision (REQ-09)
+  POST /api/decisions              put a decision (REQ-09), which may name
+                                   the item it affects (Decision Affects
+                                   REQ-01, REQ-02)
   GET  /api/decisions/<id>         one decision, open or closed (REQ-01)
   POST /api/decisions/<id>/answer  answer it, or relay the answer its User
                                    Assignee gave in chat (REQ-06, REQ-08,
@@ -54,9 +56,13 @@ ANSWER_KEYS = {'option', 'own', 'reason', 'relay'}
 # as "2 containers at most" from being read as option 2.
 OWN_ANSWER_START = 'Own answer: '
 PUT_TEXTS = ('project', 'assignee', 'question', 'block')
-PUT_KEYS = {'id', 'rePresents', *PUT_TEXTS}
+PUT_KEYS = {'id', 'rePresents', 'affects', *PUT_TEXTS}
 PUT_PERMISSION = 'workitems.add_workitem'
 RECORD_AGENT = 'pm-adjudicating-agent'
+# Decision Affects REQ-01: the link types from a decision to the item it
+# affects. The first is the default.
+AFFECTS_LINKS = ('blocks', 'relates-to')
+AFFECTS_KEYS = {'id', 'link'}
 
 # REQ-02: the marker lines that may lead a description. PostgreSQL's `^`
 # matches at the start of the text only, so a later line never counts, and
@@ -129,6 +135,21 @@ def _records(ids) -> dict:
             for item_id, record in first.items()}
 
 
+def _affects(ids) -> dict:
+    """Decision Affects REQ-04: each decision's affected items that are not
+    deleted, oldest link first, whoever wrote the link. One query."""
+    affects = {}
+    for link in (WorkItemLink.objects
+                 .filter(from_work_item_id__in=ids, link_type__in=AFFECTS_LINKS,
+                         to_work_item__deleted_at__isnull=True)
+                 .select_related('to_work_item').order_by('created_at', 'id')):
+        item = link.to_work_item
+        affects.setdefault(link.from_work_item_id, []).append({
+            'id': str(item.id), 'name': item.display_name, 'type': item.type, 'status': item.status,
+            'link': link.link_type})
+    return affects
+
+
 def _decision_bodies(items: list[WorkItem]) -> list[dict]:
     """Each decision as REQ-01 returns it. The number of queries is the same
     for any number of decisions."""
@@ -151,6 +172,7 @@ def _decision_bodies(items: list[WorkItem]) -> list[dict]:
         comments.setdefault(comment.work_item_id, []).append(comment)
     re_presenters = _re_presenters(ids)
     records = _records(ids)
+    affects = _affects(ids)
     custom_statuses = {}
     for row in ProjectStatusConfig.objects.filter(project__in={task.project for task in task_of.values()}):
         custom_statuses.setdefault(row.project, []).append(row)
@@ -186,6 +208,7 @@ def _decision_bodies(items: list[WorkItem]) -> list[dict]:
                 'statusSince': since and since.isoformat()},
             'record': record,
             'rePresentedBy': re_presenter and str(re_presenter),
+            'affects': affects.get(item.id, []),
         })
     return bodies
 
@@ -327,9 +350,26 @@ def _uuid(body: dict, key: str) -> str:
     return value.lower()
 
 
+def _affects_body(affects) -> dict:
+    """Decision Affects REQ-01: the item the put names, and the link's type."""
+    if not isinstance(affects, dict):
+        raise _malformed('The key affects must be an object with the keys id and, optionally, link.')
+    unknown = sorted(set(affects) - AFFECTS_KEYS)
+    if unknown:
+        raise _malformed(f'The key affects has unknown keys: {unknown}.')
+    item_id = affects.get('id')
+    if not isinstance(item_id, str) or not re.fullmatch(UUIDConverter.regex, item_id.lower()):
+        raise _malformed('The key id of affects must be a UUID.')
+    link = affects.get('link', AFFECTS_LINKS[0])
+    if link not in AFFECTS_LINKS:
+        raise _malformed(f'The key link of affects takes only these values: {list(AFFECTS_LINKS)}.')
+    return {'id': item_id.lower(), 'link': link}
+
+
 def _put_body(request, caller) -> dict:
     body = _body(request, PUT_KEYS)
-    put = {'id': _uuid(body, 'id'), 'rePresents': _uuid(body, 'rePresents') if 'rePresents' in body else None}
+    put = {'id': _uuid(body, 'id'), 'rePresents': _uuid(body, 'rePresents') if 'rePresents' in body else None,
+           'affects': _affects_body(body['affects']) if 'affects' in body else None}
     for key in PUT_TEXTS:
         value = body.get(key)
         if not isinstance(value, str) or not value.strip() or not _is_storable(value):
@@ -366,11 +406,67 @@ def _repeated(put: dict, caller) -> JsonResponse | None:
     first_assignee = (WorkItemHistory.objects.filter(work_item_id=item.id, field='assignee_user')
                       .order_by('occurred_at').values_list('new_value', flat=True).first())
     same = ((_put_by(item.id), item.project, first_assignee, item.display_name, item.description)
-            == (caller.username, put['project'], put['assignee'], put['question'], _description(put)))
+            == (caller.username, put['project'], put['assignee'], put['question'], _description(put))
+            and _same_affects(put, item.id))
     body = _decision_body(item.id) if same else None
     if body is None:
         raise Refused(409, 'DECISION_EXISTS', 'This id already belongs to a different decision or work item.')
     return JsonResponse(body)
+
+
+def _same_affects(put: dict, decision_id) -> bool:
+    """Decision Affects REQ-01: whether the stored links agree with a
+    repeated put. The stored links count whether or not their item is
+    deleted since, so a repeat stays a repeat."""
+    if put['affects'] is not None:
+        return WorkItemLink.objects.filter(
+            from_work_item_id=decision_id, to_work_item_id=put['affects']['id'],
+            link_type=put['affects']['link']).exists()
+    if put['rePresents'] is not None:
+        return True  # REQ-02 chose the links.
+    return not WorkItemLink.objects.filter(from_work_item_id=decision_id, link_type__in=AFFECTS_LINKS).exists()
+
+
+def _check_affects(put: dict) -> None:
+    """Decision Affects REQ-01: the refusals that need the affected item."""
+    item = WorkItem.objects.filter(id=put['affects']['id']).first()
+    if item is None:
+        raise Refused(400, 'UNKNOWN_AFFECTED_ITEM', 'The item that affects names does not exist or is deleted.')
+    if item.project != put['project']:
+        raise Refused(400, 'AFFECTED_ITEM_IN_ANOTHER_PROJECT',
+                      f'The item that affects names belongs to the project {item.project}, '
+                      f'not to {put["project"]}.')
+    if (decision_state.decisions().filter(id=item.id).exists()
+            or WorkItemLink.objects.filter(from_work_item_id=item.id, link_type=store.RECORDS_LINK_TYPE).exists()):
+        raise Refused(400, 'AFFECTED_ITEM_IS_A_DECISION',
+                      'The item that affects names is a decision or a record task, which a decision cannot affect.')
+
+
+def _links_to_copy(put: dict) -> list[tuple[str, str]]:
+    """Decision Affects REQ-02: the affected items of the earlier decision
+    that are not deleted, oldest link first, for a put with ``rePresents``
+    and no ``affects``."""
+    if put['affects'] is not None or put['rePresents'] is None:
+        return []
+    links = [(str(to_id), link_type) for to_id, link_type in WorkItemLink.objects.filter(
+        from_work_item_id=put['rePresents'], link_type__in=AFFECTS_LINKS, to_work_item__deleted_at__isnull=True,
+    ).order_by('created_at', 'id').values_list('to_work_item_id', 'link_type')]
+    if links and WorkItem.objects.get(id=put['rePresents']).project != put['project']:
+        raise Refused(400, 'AFFECTED_ITEMS_IN_ANOTHER_PROJECT',
+                      'The decision to re-present affects items of another project, so its links cannot be '
+                      'copied. Name an item of this project in affects.')
+    return links
+
+
+def _link_affected(decision_id: str, item_id: str, link_type: str, write: dict) -> None:
+    """A link from the decision to an item it affects. The item can be
+    deleted after the checks, and the store then refuses the link."""
+    try:
+        store.create_link(decision_id, item_id, link_type, **write)
+    except store.ValidationError as err:
+        raise Refused(400, 'UNKNOWN_AFFECTED_ITEM',
+                      f'The affected item could not be linked, because it no longer exists or is deleted: {err}.'
+                      ) from err
 
 
 def _check_re_presents(earlier_id: str, caller) -> None:
@@ -381,8 +477,9 @@ def _check_re_presents(earlier_id: str, caller) -> None:
         raise Refused(409, 'NOT_ANSWERED_YET', 'The decision to re-present has had no answer yet.')
 
 
-def _create(put: dict, caller) -> None:
-    """What the gateway creates when an agent puts a decision."""
+def _create(put: dict, caller, links: list[tuple[str, str]]) -> None:
+    """What the gateway creates when an agent puts a decision, then the
+    links to the items it affects."""
     write = {'actor': caller.username, 'origin': write_gate.Origins.ADMIN_UI}
     store.create_work_item({
         'id': put['id'], 'project': put['project'], 'type': 'task', 'status': 'ready',
@@ -395,6 +492,8 @@ def _create(put: dict, caller) -> None:
         'description': f'Question key: {put["id"]}\nPut by outside session: {caller.username}',
     }, **write)
     store.create_link(task_id, put['id'], store.RECORDS_LINK_TYPE, **write)
+    for item_id, link_type in links:
+        _link_affected(put['id'], item_id, link_type, write)
 
 
 def _put(request, caller) -> JsonResponse:
@@ -408,7 +507,12 @@ def _put(request, caller) -> JsonResponse:
         with transaction.atomic():
             if put['rePresents'] is not None:
                 _check_re_presents(put['rePresents'], caller)
-            _create(put, caller)
+            if put['affects'] is not None:
+                _check_affects(put)
+                links = [(put['affects']['id'], put['affects']['link'])]
+            else:
+                links = _links_to_copy(put)
+            _create(put, caller, links)
             return JsonResponse(_decision_body(put['id']), status=201)
     except store.AssignmentRejectedError as err:
         raise Refused(400, err.result['code'], str(err)) from err

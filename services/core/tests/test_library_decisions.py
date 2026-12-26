@@ -1,6 +1,6 @@
 """
-Decision Card REQ-01 and REQ-02: ``GET /api/decisions`` and
-``GET /api/decisions/<id>`` through Core's real HTTP routes and session
+Decision Card REQ-01 and REQ-02, and Decision Affects REQ-04:
+``GET /api/decisions`` and ``GET /api/decisions/<id>`` through Core's real HTTP routes and session
 middleware, over rows that Core's own store functions wrote.
 
 The seeding helpers here are shared with ``test_library_decision_answer`` and
@@ -25,7 +25,7 @@ from workitems.models import AccessLog, WorkItem
 
 __all__ = ['lib']
 
-ADDED = {'decisionNumber', 'comments', 'outcome', 'answer', 'recordTask', 'record', 'rePresentedBy'}
+ADDED = {'decisionNumber', 'comments', 'outcome', 'answer', 'recordTask', 'record', 'rePresentedBy', 'affects'}
 
 
 def listed(client: Client, query: str = '') -> list[dict]:
@@ -149,6 +149,8 @@ def test_req01_the_list_issues_the_same_queries_for_2_decisions_and_for_20(lib):
             store.append_comment(decision, 'alice', '2')
             record_answer(decision)
             re_present(decision)
+            store.create_link(decision, new_item(), 'blocks', actor='tester')
+            store.create_link(decision, new_item(), 'relates-to', actor='tester')
 
     def queries():
         with CaptureQueriesContext(connection) as captured:
@@ -200,6 +202,7 @@ def test_req01_the_shared_fields_are_the_work_item_lists_and_the_rest_are_the_de
     history = store_history(task)
     assert body['recordTask'] == {'id': task, 'status': 'ready', 'statusSince': history[-1]}
     assert body['record'] is None and body['rePresentedBy'] is None
+    assert body['affects'] == []
 
 
 def store_history(task_id: str) -> list[str]:
@@ -283,6 +286,71 @@ def test_req01_the_reads_answer_on_the_published_port(lib):
         signed_in.force_login(get_user_model().objects.get(username='alice'))
         response = signed_in.get(url)
         assert response.status_code == 200, response.content
+
+
+# ------------------------------------------------- Decision Affects REQ-04
+
+def affected(item_id: str, link: str) -> dict:
+    item = WorkItem.objects.get(pk=item_id)
+    return {'id': item_id, 'name': item.display_name, 'type': item.type, 'status': item.status, 'link': link}
+
+
+def test_affects_req04_the_links_show_oldest_first_in_both_reads(lib):
+    alice = person()
+    decision, _ = new_decision()
+    older = new_item(type='story', status='ready')
+    newer = new_item(status='in-progress')
+    store.create_link(decision, older, 'relates-to', actor='tester')
+    store.create_link(decision, newer, 'blocks', actor='an-admin')
+
+    body = read_decision(alice, decision)
+
+    assert body['affects'] == [affected(older, 'relates-to'), affected(newer, 'blocks')]
+    assert [entry['affects'] for entry in listed(alice) if entry['id'] == decision] == [body['affects']]
+
+
+def test_affects_req04_the_status_is_the_stored_one_as_the_work_item_list_returns_it(lib):
+    alice = person()
+    decision, _ = new_decision()
+    item = new_item(status='ready')
+    store.create_link(decision, item, 'blocks', actor='tester')
+    [entry] = [one for one in alice.get('/api/work-items').json() if one['id'] == item]
+    assert read_decision(alice, decision)['affects'][0]['status'] == entry['status']
+
+
+def test_affects_req04_a_deleted_item_a_records_link_and_a_link_to_the_decision_never_show(lib):
+    alice = person()
+    decision, _ = new_decision()
+    gone, kept, blocker = new_item(), new_item(), new_item()
+    store.create_link(decision, gone, 'blocks', actor='tester')
+    store.create_link(decision, kept, 'blocks', actor='tester')
+    store.create_link(blocker, decision, 'blocks', actor='tester')
+    store.mark_work_item_deleted(gone, actor='tester')
+
+    assert read_decision(alice, decision)['affects'] == [affected(kept, 'blocks')]
+
+
+def test_affects_req04_ten_decisions_take_as_many_queries_as_one(lib):
+    alice = person()
+
+    def seed(count):
+        for _ in range(count):
+            decision, _ = new_decision()
+            store.create_link(decision, new_item(), 'blocks', actor='tester')
+            store.create_link(decision, new_item(), 'relates-to', actor='tester')
+
+    def queries():
+        with CaptureQueriesContext(connection) as captured:
+            rows = listed(alice)
+        assert all(len(row['affects']) == 2 for row in rows)
+        return len(rows), len(captured)
+
+    seed(1)
+    one, expected = queries()
+    seed(9)
+    ten, actual = queries()
+    assert (one, ten) == (1, 10)
+    assert actual == expected
 
 
 # ------------------------------------------------------------- REQ-02: outcome
