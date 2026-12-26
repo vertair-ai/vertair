@@ -296,9 +296,15 @@ def get_work_item(request, work_item_id):
         result = readstore.get_work_item_full(work_item_id, actor=actor)
         if not result:
             return JsonResponse({'error': 'not found'}, status=404)
+        # Decision Affects REQ-08: imported here, because `library` imports
+        # `workitems`, which must not import `library` when its module loads.
+        # The key is added here and not in `serialize_work_item_full`, which
+        # Memory's read of changed work items also uses.
+        from library.decision_affects import affected_by_decisions
         # Agent Runtime REQ-13: the status's baseline, so a custom status
         # whose baseline is `cancelled` reads as a cancel.
-        return JsonResponse({**serialize_work_item_full(result), 'baseline': store.work_item_baseline(result['item'])})
+        return JsonResponse({**serialize_work_item_full(result), 'baseline': store.work_item_baseline(result['item']),
+                             'affectedByDecisions': affected_by_decisions(result['item'].id)})
 
     item = readstore.get_work_item(work_item_id, actor=actor)
     if not item:
