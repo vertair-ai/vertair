@@ -65,8 +65,8 @@ from django.utils import timezone
 from artifacts.models import Artifact
 
 from . import (
-    assignment, audit_story, delivery_check, jira_writer, parking, project_config, status_vocabulary, story_gate,
-    write_gate,
+    assignment, audit_story, delivery_check, jira_writer, parking, prd_review, project_config, status_vocabulary,
+    story_gate, write_gate,
 )
 from .envelope import validate_envelope
 from .models import (
@@ -618,9 +618,11 @@ def _apply_status_change(item: WorkItem, new_status: str, actor: Optional[str],
     # Every recorded status change passes here, a caller's transition and
     # Core's rollup and unblocking alike, so both v8.2 triggers sit here:
     # Shovel Ready Audit Story REQ-14's `Abandoned` record and next pass
-    # task, and Definition Work Tracking REQ-16's Delivered task.
+    # task, and Definition Work Tracking REQ-16's Delivered task. New PRD
+    # REQ-04's review task sits here too, before any parent rollup.
     audit_story.after_status_change(item, new_status)
     delivery_check.after_status_change(item, new_status)
+    prd_review.after_status_change(item, old_status, new_status)
     # Verdict Check and Rework REQ-08: some changes clear the parked marker.
     parking.after_status_change(item, old_status, actor, origin)
     return {'id': item.id, 'status': new_status, 'previous': old_status}
