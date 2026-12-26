@@ -1,7 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import type { WorkItem } from '../../platform/workItems';
 import { mockApi, renderApp } from '../../testing/mockApi';
 import { answered, decision, mockDecisions } from './mockDecisions';
+
+// The overview's activity read (Delivery Monitoring REQ-08) answers no rows here.
+vi.mock('../../platform/activity', async (actual) => ({ ...(await actual<typeof import('../../platform/activity')>()), readActivity: () => Promise.resolve([]) }));
 
 /** Decision Card REQ-03: the Decisions view and the number in the shell, through the whole page against the mocked API. */
 
@@ -110,6 +113,20 @@ describe('REQ-03: the Decisions view', () => {
   });
 });
 
+describe('REQ-13: the number of each decision in the list', () => {
+  it('shows "Decision N" in each row, before the question, and no number for a decision from an older Core', async () => {
+    const old = decision('a2', { created_at: '2026-12-20T02:00:00Z' });
+    delete old.decisionNumber;
+    setup('#/decisions', [decision('a1', { created_at: '2026-12-20T01:00:00Z', decisionNumber: 3 }), old]);
+    await rows(['a1', 'a2']);
+    const number = row('a1').querySelector('[data-field="decision-number"]')!;
+    expect(number).toHaveTextContent(/^Decision 3$/);
+    expect(number.compareDocumentPosition(row('a1').querySelector('[data-field="question"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row('a2').querySelector('[data-field="decision-number"]')).toBeNull();
+    expect(row('a2').textContent).not.toContain('undefined');
+  });
+});
+
 describe('REQ-03: the number beside the Decisions entry', () => {
   it('counts the open decisions put to the person in every project, on any view, and reads again on a change of view', async () => {
     const { core, user } = setup('#/tasks');
@@ -127,5 +144,61 @@ describe('REQ-03: the number beside the Decisions entry', () => {
     await waitFor(() => expect(api.requests.some((r) => r.path === '/api/decisions?assignee=me')).toBe(true));
     expect(waitingCount()).toBeUndefined();
     expect(screen.getByRole('link', { name: 'Decisions' })).toBeInTheDocument();
+  });
+});
+
+// BF-094: the "Filters" button beside the title shows and hides the filters.
+describe('BF-094: the filters can be hidden', () => {
+  const narrowWindow = () =>
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (media: string) => ({ matches: false, media, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }),
+    });
+  afterEach(() => {
+    delete (window as { matchMedia?: unknown }).matchMedia;
+  });
+  const filtersButton = () => screen.getByRole('button', { name: /^Filters/ });
+  const lists = (api: ReturnType<typeof mockApi>) => api.requests.filter((r) => r.path.startsWith('/api/decisions?')).length;
+
+  it('in a wide window the filters start shown; hiding them makes no read and leaves the address', async () => {
+    const { api, user } = setup('#/decisions?project=alpha');
+    await rows(['a1', 'a3']);
+    expect(filtersButton()).toHaveAttribute('aria-expanded', 'true');
+    expect(filtersButton()).toHaveAttribute('aria-controls', screen.getByRole('form', { name: 'Filters' }).id);
+    const before = lists(api);
+    await user.click(filtersButton());
+    expect(filtersButton()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('form', { name: 'Filters' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'Assigned to me' })).toBeNull();
+    await rows(['a1', 'a3']);
+    await user.click(filtersButton());
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('alpha'));
+    expect(lists(api)).toBe(before);
+    expect(window.location.hash).toBe('#/decisions?project=alpha');
+  });
+
+  it('in a narrow window the filters start hidden and the list is still shown', async () => {
+    narrowWindow();
+    const { user } = setup();
+    await rows(['a1', 'a2', 'a3']);
+    expect(filtersButton()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('checkbox', { name: 'Assigned to me' })).toBeNull();
+    await user.click(filtersButton());
+    expect(screen.getByRole('checkbox', { name: 'Assigned to me' })).toBeChecked();
+  });
+
+  it('counts each filter that differs from the view with no filter in the address', async () => {
+    setup();
+    await rows(['a1', 'a2', 'a3']);
+    expect(filtersButton()).toHaveTextContent(/^Filters$/);
+    cleanup();
+    setup('#/decisions?project=alpha&mine=0&closed=1');
+    await rows(['a1', 'a3', 'b1', 'z1']);
+    expect(filtersButton()).toHaveTextContent(/^Filters \(3\)$/);
+    cleanup();
+    setup('#/decisions?closed=1');
+    await rows(['a1', 'a2', 'a3', 'z1']);
+    expect(filtersButton()).toHaveTextContent(/^Filters \(1\)$/);
   });
 });

@@ -121,7 +121,10 @@ def test_pm_agents_mounts_setup_read_only_and_its_credentials_read_only():
         '../scrummaster/config:/app/config:ro', '../pm-agents/harness:/run/pm-agents-source/harness:ro',
         # v8.2 Shovel Ready Audit Story REQ-05's precondition: the code
         # repositories' list and read credential, beneath the same directory.
-        '../pm-agents/code:/run/pm-agents-source/code:ro'}
+        '../pm-agents/code:/run/pm-agents-source/code:ro',
+        # Know 2 Agent Memory Query REQ-04: the PM Agents' memory
+        # credentials, beneath the same directory.
+        '../pm-agents/memory-credentials:/run/pm-agents-source/memory:ro'}
 
 
 def test_pm_agents_runs_as_interpolated_ids_that_api_shares_the_library_with():
@@ -169,6 +172,39 @@ def test_tokens_never_enter_the_image_or_the_repository():
     assert 'credentials' in (PM_AGENTS / '.dockerignore').read_text().split()
     ignore = (PM_AGENTS / 'credentials' / '.gitignore').read_text().splitlines()
     assert '*' in ignore and '!.gitignore' in ignore
+
+
+def test_the_pm_agents_memory_tokens_are_mounted_by_the_pm_agents_container_only():
+    """Know 2 build audit F1: a project container mounts the project agents'
+    tokens and no path of services/pm-agents, and the PM Agents container
+    mounts its own agents' tokens and not the project agents'."""
+    assert _mounts(_services()['pm-agents']).count(
+        '../pm-agents/memory-credentials:/run/pm-agents-source/memory:ro') == 1
+    assert 'memory/credentials:' not in CORE_COMPOSE.read_text()
+    holders = [str(p.relative_to(SOURCE_ROOT)) for p in _compose_like_files()
+               if 'node_modules' not in p.parts and re.search(r'^ *- \S*pm-agents/memory-credentials', p.read_text(), re.M)]
+    assert holders == ['services/core/docker-compose.yml']
+    for generator in (SOURCE_ROOT / 'scripts' / 'init-project.sh',
+                      SOURCE_ROOT / 'Docker Templates' / 'docker-compose.template'):
+        mounts = re.findall(r'^ *- (\S*(?:services/|pm-agents)\S*:/\S*)$', generator.read_text(), re.M)
+        assert mounts == ['../../services/memory/credentials:/run/secrets/memory:ro'], generator.name
+
+
+def test_memory_tokens_never_enter_memorys_image_or_the_repository():
+    """Agent Memory Query REQ-04: Memory's image copies its whole build
+    context, so the credentials directory is excluded from it; and git
+    ignores every file in the directory but its .gitignore, which makes the
+    directory exist in every checkout."""
+    memory = SOURCE_ROOT / 'services' / 'memory'
+    assert re.search(r'^COPY \. ', (memory / 'Dockerfile').read_text(), re.M)
+    excluded = (memory / '.dockerignore').read_text().splitlines()
+    assert 'credentials' in excluded
+    assert not [line for line in excluded if line.startswith('!')]
+    assert 'memory-credentials' in (PM_AGENTS / '.dockerignore').read_text().splitlines()
+    for directory in (memory / 'credentials', PM_AGENTS / 'memory-credentials'):
+        rules = [line for line in (directory / '.gitignore').read_text().splitlines()
+                 if line and not line.startswith('#')]
+        assert rules == ['*', '!.gitignore']
 
 
 def test_only_the_runtime_install_line_names_a_vendor():

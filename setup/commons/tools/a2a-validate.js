@@ -15,9 +15,9 @@
  *
  * What it checks mirrors what the server does with the same payload, and it
  * is routed the same way: `services/scrummaster/src/gateway.js`'s
- * `dispatchGatewayOperation` branches on `operation === 'materializeDecomposition'`,
- * then `type === 'beta_deployed'`, then `type === 'pipeline_retry'`, then
- * falls through to `handleA2ASubmission`. `DEFINITIONS` below is that routing
+ * `dispatchGatewayOperation` branches on `type === 'beta_deployed'`, then
+ * `type === 'pipeline_retry'`, then `type === 'late_branch_push'`, then falls
+ * through to `handleA2ASubmission`. `DEFINITIONS` below is that routing
  * table, and adding validation for a further structured action is a new entry
  * in it — no second checker and no third entry point (REQ-07).
  *
@@ -413,6 +413,23 @@ function checkPromotedReferences(payload, errors, kind) {
   }
 }
 
+// The branch of each pull request a Jenkins message names (Delivery Monitoring
+// REQ-08): an object from the pull request's URL to its branch. A build that
+// knows no branch leaves the field out, so an older build file stays valid.
+function checkBranches(payload, errors, kind) {
+  const { branches } = payload;
+  if (branches === undefined) return;
+  if (branches === null || typeof branches !== 'object' || Array.isArray(branches)) {
+    errors.push(`branches must be an object from pull-request URL to branch name when present on a "${kind}" message`);
+    return;
+  }
+  for (const [url, branch] of Object.entries(branches)) {
+    if (!isNonEmptyString(url) || !isNonEmptyString(branch)) {
+      errors.push(`branches[${JSON.stringify(url)}] must name a pull request and hold a non-empty branch name for a "${kind}" message`);
+    }
+  }
+}
+
 
 // ---------------------------------------------------------------------------
 // The routing table (REQ-07)
@@ -439,22 +456,6 @@ function checkPromotedReferences(payload, errors, kind) {
 //     not just an entry below.
 const DEFINITIONS = [
   {
-    // `gateway.js` -> handleMaterializeDecomposition -> dependencies.js
-    // materializeDecomposition, which requires exactly these two. The array
-    // may be empty, as it may be there: anything narrower would refuse a
-    // payload the gateway accepts.
-    id: 'materializeDecomposition',
-    matches: payload => payload.operation === 'materializeDecomposition',
-    check(payload, errors) {
-      if (!isNonEmptyString(payload.parentWorkItemId)) {
-        errors.push('parentWorkItemId must be a non-empty string for the "materializeDecomposition" operation');
-      }
-      if (!Array.isArray(payload.subtasks)) {
-        errors.push('subtasks must be an array for the "materializeDecomposition" operation');
-      }
-    },
-  },
-  {
     // Jenkins' successful post-merge dev build (setup/Jenkinsfile.template's
     // beta-promotion stage) -> gateway.js's relay -> core's
     // recordBetaDeployment, which reads the promoted pull requests, the
@@ -472,6 +473,7 @@ const DEFINITIONS = [
         }
       }
       checkPromotedReferences(payload, errors, 'beta_deployed');
+      checkBranches(payload, errors, 'beta_deployed');
     },
   },
   {
@@ -495,6 +497,36 @@ const DEFINITIONS = [
         if (value !== undefined && value !== null && !isNonEmptyString(value) && typeof value !== 'number') {
           errors.push(`${field} must be a non-empty string when present on a "pipeline_retry" message`);
         }
+      }
+      checkBranches(payload, errors, 'pipeline_retry');
+      // Delivery Monitoring REQ-06: the mark is `true` or absent, and the head
+      // commit is the full hash, which ScrumMaster keys a rebuild on.
+      if (payload.infrastructure !== undefined && payload.infrastructure !== true) {
+        errors.push('infrastructure must be true when present on a "pipeline_retry" message');
+      }
+      if (payload.head_commit !== undefined
+          && !(typeof payload.head_commit === 'string' && /^[0-9a-f]{40}$/.test(payload.head_commit))) {
+        errors.push('head_commit must be a full commit hash of 40 hexadecimal characters when present on a "pipeline_retry" message');
+      }
+    },
+  },
+  {
+    // Jenkins' jenkins/scripts/merged-branches.sh, which found a commit on the
+    // branch of a pull request that had already merged -> gateway.js's relay ->
+    // core's recordLateBranchPush, which comments on the work items that
+    // recorded the pull request (Repository Hygiene REQ-04). core deduplicates
+    // the comment on the pull request and the commit, so the commit must be
+    // the full hash.
+    id: 'late_branch_push',
+    matches: payload => payload.type === 'late_branch_push',
+    check(payload, errors) {
+      for (const field of ['pull_request', 'branch', 'head_commit']) {
+        if (!isNonEmptyString(payload[field])) {
+          errors.push(`${field} must be a non-empty string for a "late_branch_push" message`);
+        }
+      }
+      if (isNonEmptyString(payload.head_commit) && !/^[0-9a-f]{40}$/.test(payload.head_commit)) {
+        errors.push('head_commit must be a full commit hash of 40 hexadecimal characters for a "late_branch_push" message');
       }
     },
   },

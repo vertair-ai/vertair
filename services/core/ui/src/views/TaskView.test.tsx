@@ -317,3 +317,159 @@ test('changing the project clears both filters', async () => {
   expect(await screen.findByRole('link', { name: 'Gov z1' })).toBeInTheDocument();
   expect(window.location.hash).toBe('#/tasks?project=beta');
 });
+
+// BF-094: the "Filters" button beside the title shows and hides the filters.
+describe('BF-094: the filters can be hidden', () => {
+  const narrowWindow = () =>
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (media: string) => ({ matches: false, media, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }),
+    });
+  afterEach(() => {
+    delete (window as { matchMedia?: unknown }).matchMedia;
+  });
+  const filtersButton = () => screen.getByRole('button', { name: /^Filters/ });
+  const note = () => document.querySelector('[data-field="filters-note"]');
+
+  test('in a wide window the filters start shown; hiding them names the project beside the title, makes no read and leaves the address', async () => {
+    const { api, user } = await open('#/tasks?project=alpha&type=story');
+    expect(filtersButton()).toHaveAttribute('aria-expanded', 'true');
+    expect(filtersButton()).toHaveAttribute('aria-controls', screen.getByRole('form', { name: 'Filters' }).id);
+    expect(note()).toBeNull();
+    const before = api.requests.length;
+    await user.click(filtersButton());
+    expect(filtersButton()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('form', { name: 'Filters' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Tasks' }).parentElement).toContainElement(note() as HTMLElement);
+    expect(note()).toHaveTextContent(/^alpha$/);
+    expect(cards()).toEqual(['Alpha story']);
+    await user.click(filtersButton());
+    expect(screen.getByRole('combobox', { name: 'Type' })).toHaveValue('story');
+    expect(note()).toBeNull();
+    expect(api.requests.length).toBe(before);
+    expect(window.location.hash).toBe('#/tasks?project=alpha&type=story');
+  });
+
+  test('in a narrow window the filters start hidden, the board and the project name still shown', async () => {
+    narrowWindow();
+    const { user } = await open();
+    expect(filtersButton()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull();
+    expect(note()).toHaveTextContent(/^alpha$/);
+    expect(cards().sort()).toEqual(['Alpha loose', 'Alpha story', 'Alpha task']);
+    await user.click(filtersButton());
+    expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('alpha');
+  });
+
+  test('the button counts Type, PRD, Feature, "Assigned to me" and Status, Status once; never Project', async () => {
+    mockApi({ username: 'alice', workItems: ITEMS });
+    renderApp('#/tasks?project=beta');
+    await screen.findByRole('link', { name: 'Beta bug' });
+    expect(filtersButton()).toHaveTextContent(/^Filters$/);
+    cleanup();
+    mockApi({ username: 'alice', workItems: ITEMS });
+    renderApp('#/tasks?project=alpha&type=story&mine=1&status=ready&status=done');
+    await screen.findByRole('link', { name: 'Alpha story' });
+    expect(filtersButton()).toHaveTextContent(/^Filters \(3\)$/);
+  });
+
+  test('a PRD and a feature count when the view uses them, and not when it treats them as "All"', async () => {
+    await openGoverned('#/tasks?project=alpha&prd=prd2&feature=fb');
+    expect(filtersButton()).toHaveTextContent(/^Filters \(2\)$/);
+    cleanup();
+    await openGoverned('#/tasks?project=alpha&prd=gone&feature=lost');
+    expect(filtersButton()).toHaveTextContent(/^Filters$/);
+  });
+
+  test('the count follows a filter changed through the controls', async () => {
+    const { user } = await open();
+    await user.click(screen.getByRole('checkbox', { name: 'Assigned to me' }));
+    await vi.waitFor(() => expect(filtersButton()).toHaveTextContent(/^Filters \(1\)$/));
+    await user.click(within(screen.getByRole('group', { name: 'Status' })).getByRole('checkbox', { name: 'ready' }));
+    expect(filtersButton()).toHaveTextContent(/^Filters \(2\)$/);
+  });
+});
+
+// Verdict Check and Rework REQ-09: the Parked filter, its count and the card's mark. The marker is not the custom status `parked`.
+describe('REQ-09: the Parked filter', () => {
+  const marker = (reason: string) => ({ cause: 'rework-exhausted', reason, parkedAt: '2026-12-24T08:00:00Z', verification: null, pullRequest: null });
+  const PARKED_ITEMS: WorkItem[] = [
+    { id: 'p1', project: 'alpha', type: 'task', display_name: 'Parked ready', status: 'ready', assignee_user: null, assignee_agent_id: 'agent-9', priority: 0, parked: marker('two rounds') },
+    { id: 'p2', project: 'alpha', type: 'story', display_name: 'Parked done', status: 'done', assignee_user: 'alice', assignee_agent_id: null, priority: 0, parked: marker('story check') },
+    { id: 'p3', project: 'alpha', type: 'task', display_name: 'Plain task', status: 'ready', assignee_user: null, assignee_agent_id: null, priority: 0, parked: null },
+    // The custom status `parked`, with no marker: it is not a parked item.
+    { id: 'p4', project: 'alpha', type: 'task', display_name: 'Status only', status: 'parked', assignee_user: null, assignee_agent_id: null, priority: 0 },
+    { id: 'q1', project: 'beta', type: 'bug', display_name: 'Beta plain', status: 'ready', assignee_user: null, assignee_agent_id: null, priority: 0 },
+  ];
+  const parkedBox = () => screen.getByRole('checkbox', { name: /^Parked/ });
+
+  async function openParked(hash: string, first: string, items = PARKED_ITEMS) {
+    const api = mockApi({ username: 'alice', workItems: items });
+    const user = renderApp(hash);
+    await screen.findByRole('link', { name: first });
+    return { api, user };
+  }
+
+  test("the filter shows the number of the project's parked items, and a card with the marker says Parked in text", async () => {
+    await openParked('#/tasks?project=alpha', 'Parked ready');
+    await vi.waitFor(() => expect(parkedBox()).toHaveAccessibleName('Parked (2)'));
+    expect(parkedBox()).not.toBeChecked();
+    const card = screen.getByRole('link', { name: 'Parked ready' });
+    expect(within(card).getByText('Parked')).toHaveAttribute('data-field', 'parked');
+    expect(within(screen.getByRole('link', { name: 'Plain task' })).queryByText('Parked')).toBeNull();
+    expect(within(screen.getByRole('link', { name: 'Status only' })).queryByText('Parked')).toBeNull();
+  });
+
+  test('the count is of the chosen project whatever the other filters are', async () => {
+    // No loaded item matches these filters, and both parked items still count.
+    mockApi({ username: 'alice', workItems: PARKED_ITEMS });
+    renderApp('#/tasks?project=alpha&type=bug&mine=1&status=in-progress');
+    await vi.waitFor(() => expect(parkedBox()).toHaveAccessibleName('Parked (2)'));
+    expect(cards()).toEqual([]);
+  });
+
+  test('a project with no parked item shows zero, and so does a Core that gives no parked field', async () => {
+    await openParked('#/tasks?project=beta', 'Beta plain');
+    await vi.waitFor(() => expect(parkedBox()).toHaveAccessibleName('Parked (0)'));
+    cleanup();
+    await openParked('#/tasks?project=alpha', 'Status only', [PARKED_ITEMS[3]]);
+    await vi.waitFor(() => expect(parkedBox()).toHaveAccessibleName('Parked (0)'));
+  });
+
+  test('turning it on writes its own key, not a status, and shows only the parked items, at any status, hidden columns included', async () => {
+    const { api, user } = await openParked('#/tasks?project=alpha&status=ready', 'Parked ready');
+    // The Status filter hides `done`, where one parked item is.
+    expect(cards()).toEqual(['Parked ready', 'Plain task']);
+    const reads = api.requests.length;
+    await user.click(parkedBox());
+    expect(window.location.hash).toBe('#/tasks?project=alpha&parked=1&status=ready');
+    expect(cards()).toEqual(['Parked ready', 'Parked done']);
+    expect(columns()).toContain('done');
+    expect(columns()).toContain('parked');
+    expect(within(screen.getByRole('group', { name: 'Status' })).getByRole('checkbox', { name: 'ready' })).toBeDisabled();
+    expect(api.requests.slice(reads).filter((r) => r.path.startsWith('/api/work-items'))).toEqual([]);
+    await user.click(parkedBox());
+    expect(window.location.hash).toBe('#/tasks?project=alpha&status=ready');
+    expect(cards()).toEqual(['Parked ready', 'Plain task']);
+  });
+
+  test('an address with the filter on opens the same view, and the filter counts on the Filters button', async () => {
+    await openParked('#/tasks?project=alpha&parked=1', 'Parked ready');
+    expect(parkedBox()).toBeChecked();
+    expect(cards()).toEqual(['Parked ready', 'Parked done']);
+    expect(screen.getByRole('button', { name: /^Filters/ })).toHaveTextContent(/^Filters \(1\)$/);
+  });
+
+  test('the custom status `parked` stays a status: its filter shows the item with that status and no marker', async () => {
+    await openParked('#/tasks?project=alpha&status=parked', 'Status only');
+    expect(parkedBox()).not.toBeChecked();
+    expect(cards()).toEqual(['Status only']);
+  });
+
+  test('the other filters still narrow the parked items', async () => {
+    await openParked('#/tasks?project=alpha&type=story&parked=1', 'Parked done');
+    expect(cards()).toEqual(['Parked done']);
+  });
+});

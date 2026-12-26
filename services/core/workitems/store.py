@@ -58,12 +58,15 @@ from datetime import datetime
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from django.db import IntegrityError, models, transaction
+from django.db import IntegrityError, connection, models, transaction
+from django.db.models import Max
 from django.utils import timezone
 
 from artifacts.models import Artifact
 
-from . import assignment, audit_story, delivery_check, jira_writer, project_config, status_vocabulary, write_gate
+from . import (
+    assignment, audit_story, delivery_check, jira_writer, parking, project_config, status_vocabulary, write_gate,
+)
 from .envelope import validate_envelope
 from .models import (
     A2AArtifact, A2AConflict, A2AMessage, A2ATask, A2AVerdict,
@@ -579,6 +582,8 @@ def _apply_status_change(item: WorkItem, new_status: str, actor: Optional[str],
     # task, and Definition Work Tracking REQ-16's Delivered task.
     audit_story.after_status_change(item, new_status)
     delivery_check.after_status_change(item, new_status)
+    # Verdict Check and Rework REQ-08: some changes clear the parked marker.
+    parking.after_status_change(item, old_status, actor, origin)
     return {'id': item.id, 'status': new_status, 'previous': old_status}
 
 
@@ -1286,6 +1291,30 @@ def normalize_reference(reference: Optional[str]) -> Optional[str]:
     return urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), '/'.join(segments), '', ''))
 
 
+def work_item_ids_recording_pull_request(project: str, reference: Optional[str]) -> list[str]:
+    """Pull Request Verification REQ-04: the ids of ``project``'s work items
+    that record the pull request ``reference``, in the order in which they
+    recorded it — the order of their ``pull_request`` association rows, by
+    creation time, with the row's id as the second key so that two rows
+    created at the same instant keep one order. An item appears once, at its
+    first association.
+
+    The reference is normalized as `resolve_work_items_for_reference`
+    normalizes it, and only the ``pull_request`` kind matches: a commit, a
+    CI build, a deployment or a completion marker with the same text never
+    does. Unlike that resolver, a reference nobody recorded is not an error
+    here — the answer is an empty list, and nothing is logged. An empty
+    reference gives an empty list too. The query is answered by
+    `idx_work_item_artifact_ref`, the ``(artifact_type, reference)`` index."""
+    normalized = normalize_reference(reference)
+    if not normalized:
+        return []
+    rows = WorkItemArtifact.objects.filter(
+        artifact_type='pull_request', reference=normalized, work_item__project=project,
+    ).order_by('created_at', 'id').values_list('work_item_id', flat=True)
+    return list(dict.fromkeys(str(row) for row in rows))
+
+
 def resolve_work_items_for_reference(reference: str, *, message: Optional[str] = None) -> list[str]:
     """canonical-delivery-state.md REQ-02 — the reverse lookup: a commit
     SHA or pull-request reference to the work item(s) that recorded it.
@@ -1591,6 +1620,20 @@ def _append_comment_core(work_item_id, author: str, body: str, *, reference_file
 # migration. It is not a dependency: `_unblock_dependents` reads `blocks` only.
 RECORDS_LINK_TYPE = 'records'
 
+# decision-card.md REQ-13: the key of the transaction-level advisory lock that
+# a `records` link takes before it looks for an existing link or inserts one,
+# so two decisions put at once get two numbers. Eight ASCII bytes read as a
+# signed 64-bit integer, unlike every other advisory lock key in Core.
+DECISION_NUMBER_LOCK_KEY = int.from_bytes(b'decisnum', 'big', signed=True)
+
+
+def _number_decision(work_item_id) -> None:
+    """REQ-13: give the item a `records` link points to the next decision
+    number, only where it has none. The caller holds
+    `DECISION_NUMBER_LOCK_KEY` until its transaction ends."""
+    highest = WorkItem.objects.aggregate(highest=Max('decision_number'))['highest'] or 0
+    WorkItem.objects.filter(id=work_item_id, decision_number__isnull=True).update(decision_number=highest + 1)
+
 
 def _ready_record_tasks_on_answer(item: WorkItem, author: str) -> None:
     """PM Agents REQ-17: when the open decision's User Assignee comments,
@@ -1660,6 +1703,12 @@ def _create_link_core(from_work_item_id, to_work_item_id, link_type: str, *,
     if not from_item or not to_item:
         raise ValidationError('createLink: both work items must exist')
 
+    if link_type == RECORDS_LINK_TYPE:
+        # REQ-13: the lock comes before the lookup and before the insert.
+        # Taken after either, two puts at once can deadlock.
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT pg_advisory_xact_lock(%s)', [DECISION_NUMBER_LOCK_KEY])
+
     existing = WorkItemLink.objects.filter(
         from_work_item_id=from_work_item_id, to_work_item_id=to_work_item_id, link_type=link_type,
     ).first()
@@ -1672,6 +1721,8 @@ def _create_link_core(from_work_item_id, to_work_item_id, link_type: str, *,
         id=uuid.uuid4(), from_work_item_id=from_work_item_id, to_work_item_id=to_work_item_id,
         link_type=link_type, created_at=timezone.now(),
     )
+    if link_type == RECORDS_LINK_TYPE:
+        _number_decision(to_work_item_id)
     _append_history(to_work_item_id, 'work_item_link', None, f'{link_type}:{from_work_item_id}', actor or 'system')
     _write_outbox_event(
         project=from_item.project, event_type='work_item.link_created', work_item_id=to_work_item_id,
@@ -2086,7 +2137,14 @@ def a2a_task_record(task_id: str) -> Optional[dict]:
 def get_a2a_task(task_id: str, *, actor: Optional[str] = None) -> Optional[dict]:
     """REQ-06: the direct, synchronous read of a Task's full record,
     recorded in ``access_log`` (internal-work-item-service.md REQ-04), never
-    in Streams."""
+    in Streams.
+
+    Beside the record it gives the thread's ``steps`` (Agent Runtime REQ-03)
+    and ``values``, the thread's ``qe-report`` and ``qe-verdict`` with the
+    time each was recorded and no other value of the thread
+    (`task_read_values`, Verdict Check and Rework REQ-01). Both are added
+    here, not in `a2a_task_record`, so the paged enumeration's records are
+    unchanged."""
     from .readstore import log_access
 
     record = a2a_task_record(task_id)
@@ -2101,7 +2159,8 @@ def get_a2a_task(task_id: str, *, actor: Optional[str] = None) -> Optional[dict]
     log_access('getA2ATask', project=record['project'] if record else None, work_item_id=work_item_id, actor=actor)
     if record is not None:
         # Agent Runtime REQ-03: the thread's steps, in order, with the archive's messages.
-        record = {**record, 'steps': thread_steps(task_id)}
+        # Verdict Check and Rework REQ-01: the two verdict values, and no other.
+        record = {**record, 'steps': thread_steps(task_id), 'values': task_read_values(task_id)}
     return record
 
 
@@ -2415,6 +2474,25 @@ def delete_thread_value(task_id: str, project: str, key: str):
 
 def thread_values(thread_id: str) -> dict:
     return {row.key: row.value for row in ThreadValue.objects.filter(thread_id=thread_id).order_by('key')}
+
+
+# Verdict Check and Rework REQ-01: the thread values the Task read gives, and
+# no other. `qe-report` (setup/modules/quality-engineer/tools/qe-report)
+# records the report it accepted as `qe-report`, then the overall verdict as
+# `qe-verdict`.
+TASK_READ_VALUE_KEYS = ('qe-report', 'qe-verdict')
+
+
+def task_read_values(task_id: str) -> dict:
+    """Verdict Check and Rework REQ-01: the Task read's ``values`` — each of
+    `TASK_READ_VALUE_KEYS` that the thread holds, keyed by its name, with its
+    value and ``recordedAt``, the time it was recorded
+    (``ThreadValue.updated_at``): ``{"qe-verdict": {"value": "pass",
+    "recordedAt": "<ISO time>"}}``. A key that is not set has no entry, and
+    no other value of the thread is read. A Task with no thread (known only
+    through its archive or its verdicts) gives an empty object."""
+    rows = ThreadValue.objects.filter(thread_id=task_id, key__in=TASK_READ_VALUE_KEYS).order_by('key')
+    return {row.key: {'value': row.value, 'recordedAt': row.updated_at.isoformat()} for row in rows}
 
 
 def create_child_thread(task_id: str, project: str, body: dict) -> dict:

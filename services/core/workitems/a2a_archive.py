@@ -89,11 +89,11 @@ def _is_non_a2a_gateway_branch(envelope: dict[str, Any]) -> bool:
     if envelope.get('kind') == Kind.TASK_STATUS:
         return True
     payload = envelope.get('payload') or {}
-    if payload.get('operation') == 'materializeDecomposition':
-        return True
     if payload.get('type') == 'beta_deployed':
         return True
     if payload.get('type') == 'pipeline_retry':
+        return True
+    if payload.get('type') == 'late_branch_push':
         return True
     return False
 

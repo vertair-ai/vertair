@@ -675,36 +675,84 @@ test('V5.2 REQ-07 (AC-04): a well-formed beta_deployed publishes and a malformed
   assert.equal(await client.xLen(STREAM), 1, 'no rejected message reached the stream');
 });
 
+test('Hygiene REQ-04: a well-formed late_branch_push publishes, and a broken one is refused with the field named', async () => {
+  const payload = {
+    type: 'late_branch_push',
+    pull_request: 'https://github.com/org/repo/pull/7',
+    branch: 'feature/a',
+    head_commit: '0123456789abcdef0123456789abcdef01234567',
+  };
+  const ok = await publish(payload);
+  assert.equal(ok.code, 0, ok.stderr);
+  const entries = await client.xRange(STREAM, '-', '+');
+  assert.equal(entries.length, 1);
+  const envelope = fromStreamFields(entries[0].message);
+  assert.equal(envelope.kind, 'gateway_operation');
+  assert.deepEqual(envelope.payload, payload);
+
+  for (const field of ['pull_request', 'branch', 'head_commit']) {
+    for (const value of [undefined, '', 7]) {
+      const result = await publish({ ...payload, [field]: value });
+      assert.notEqual(result.code, 0, `${field} ${value} must be refused`);
+      assert.match(result.stderr, new RegExp(`${field} must be a non-empty string for a "late_branch_push" message`));
+    }
+  }
+  for (const head_commit of ['0123456', `${payload.head_commit}0`, 'g'.repeat(40)]) {
+    const result = await publish({ ...payload, head_commit });
+    assert.notEqual(result.code, 0, `${head_commit} must be refused`);
+    assert.match(result.stderr, /head_commit must be a full commit hash of 40 hexadecimal characters/);
+  }
+  assert.equal(await client.xLen(STREAM), 1, 'no refused message reached the stream');
+});
+
+test('Delivery Monitoring REQ-06/REQ-08: the mark, the head commit and the branches are optional, and a wrong one is refused by name', async () => {
+  const url = 'https://github.com/org/repo/pull/7';
+  const retry = {
+    type: 'pipeline_retry', pull_requests: [url], build_url: 'https://ci.test/job/7', build_number: '7',
+    infrastructure: true, head_commit: '0123456789abcdef0123456789abcdef01234567', branches: { [url]: 'feature/a=b' },
+  };
+  const beta = {
+    type: 'beta_deployed', pull_requests: [url], deployed_sha: 'deadbeefcafe', build_identifier: 'b-7',
+    build_url: 'https://ci.test/job/dev/9/', beta_url: 'https://b.test', branches: { [url]: 'feature/a' },
+  };
+  for (const payload of [retry, beta]) {
+    const ok = await publish(payload);
+    assert.equal(ok.code, 0, ok.stderr);
+  }
+  const entries = await client.xRange(STREAM, '-', '+');
+  assert.deepEqual(entries.map(e => fromStreamFields(e.message).payload), [retry, beta], 'the fields arrive unchanged');
+
+  const refused = [];
+  for (const value of [false, 'true', 1, null]) refused.push([{ ...retry, infrastructure: value }, /infrastructure must be true when present/]);
+  for (const value of ['', '0123456', 'G'.repeat(40), 'A'.repeat(40), 7, null, [retry.head_commit]]) {
+    refused.push([{ ...retry, head_commit: value }, /head_commit must be a full commit hash of 40 hexadecimal characters when present/]);
+  }
+  for (const payload of [retry, beta]) {
+    for (const value of ['feature/a', null, ['feature/a']]) {
+      refused.push([{ ...payload, branches: value }, /branches must be an object from pull-request URL to branch name/]);
+    }
+    for (const value of [{ [url]: '' }, { [url]: 7 }, { '': 'feature/a' }]) {
+      refused.push([{ ...payload, branches: value }, /branches\[.*\] must name a pull request and hold a non-empty branch name/]);
+    }
+  }
+  for (const [payload, message] of refused) {
+    const result = await publish(payload);
+    assert.notEqual(result.code, 0, JSON.stringify(payload));
+    assert.match(result.stderr, message);
+  }
+  assert.equal(await client.xLen(STREAM), 2, 'no refused message reached the stream');
+});
+
 test('V5.2 REQ-07: beta_deployed is a routing-table entry alone — no second checker and no change to the validator', () => {
   const source = fs.readFileSync(path.join(__dirname, 'a2a-validate.js'), 'utf8');
   const definitionIds = [...source.matchAll(/^\s*id: '([^']+)',$/gm)].map(m => m[1]);
-  assert.deepEqual(definitionIds, ['materializeDecomposition', 'beta_deployed', 'pipeline_retry', 'a2a_submission'],
+  assert.deepEqual(definitionIds, ['beta_deployed', 'pipeline_retry', 'late_branch_push', 'a2a_submission'],
     'in the order gateway.js dispatchGatewayOperation tests them');
   // `validateGatewayPayload` and `definitionFor` are the whole dispatch: the
   // new type added no branch to either.
   assert.match(source, /const definition = definitionFor\(payload\);\n\s*const errors = \[\];\n\s*definition\.check\(payload, errors\);/,
     'the validator still asks the table and nothing else');
   assert.doesNotMatch(source, /beta_deployed[\s\S]{0,40}function/, 'no checker function of its own');
-});
-
-test('REQ-07: materializeDecomposition — an action outside REQ-01\'s set, validated by its definition alone', async () => {
-  const ok = await publish({
-    operation: 'materializeDecomposition',
-    parentWorkItemId: 'a-canonical-parent-work-item-id',
-    subtasks: [{ id: 'sub-1', displayName: 'Backend Agent: do it', agent: 'backend-agent' }],
-  });
-  assert.equal(ok.code, 0, ok.stderr);
-  assert.equal(await client.xLen(STREAM), 1);
-
-  const noParent = await publish({ operation: 'materializeDecomposition', subtasks: [] });
-  assert.notEqual(noParent.code, 0);
-  assert.match(noParent.stderr, /parentWorkItemId must be a non-empty string for the "materializeDecomposition" operation/);
-
-  const noSubtasks = await publish({ operation: 'materializeDecomposition', parentWorkItemId: 'a-canonical-parent-work-item-id' });
-  assert.notEqual(noSubtasks.code, 0);
-  assert.match(noSubtasks.stderr, /subtasks must be an array for the "materializeDecomposition" operation/);
-
-  assert.equal(await client.xLen(STREAM), 1, 'only the well-formed one reached the stream');
 });
 
 test('REQ-07: one checker, two entry points — both require the same validator and nothing else checks', () => {
@@ -721,8 +769,8 @@ test('REQ-07: one checker, two entry points — both require the same validator 
   }
 
   const executables = files.filter(f => fs.readFileSync(path.join(__dirname, f), 'utf8').startsWith('#!'));
-  assert.deepEqual(executables.sort(), ['a2a-submit.js', 'gateway-publish.js', 'request-artifact.js', 'thread-state.js'],
-    'no third gateway entry point exists: thread-state.js reaches Core, not the gateway (Agent Runtime REQ-11)');
+  assert.deepEqual(executables.sort(), ['a2a-submit.js', 'gateway-publish.js', 'memory-query.js', 'request-artifact.js', 'thread-state.js'],
+    'no third gateway entry point exists: thread-state.js reaches Core (Agent Runtime REQ-11) and memory-query.js reaches Memory (Agent Memory Query REQ-01), not the gateway');
 });
 
 // ---------------------------------------------------------------------------

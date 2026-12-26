@@ -5,10 +5,10 @@ const redis = require('./redis');
 const registry = require('./registry');
 const streams = require('./streams');
 const idempotency = require('./idempotency');
-const dependencies = require('./dependencies');
 const canonicalWorkItems = require('./canonicalWorkItems');
 const dispatchContext = require('./dispatchContext');
 const admission = require('./admission');
+const reprompt = require('./reprompt');
 const { deriveAgentFromSummary } = require('./summaryAgent');
 const taskStore = require('./a2a/taskStore');
 const schema = require('./a2a/schema');
@@ -23,6 +23,7 @@ function dispatchModules() {
     dispatchConsumer: require('./dispatchConsumer'),
     buildRetryPrompt: require('./prompt').buildRetryPrompt,
     conflictRecovery: require('./conflictRecovery'),
+    rebuilds: require('./rebuilds'),
     admission: require('./admission'),
   };
 }
@@ -87,9 +88,17 @@ async function markDeadLetteredSubmissionFailed(envelope, projectName) {
 // streams.createConsumer with its own (fast) retry timing instead of
 // production's, while still exercising the real wiring rather than a
 // reimplementation of it.
+//
+// The handler is told when a delivery is the entry's last one: a re-run that
+// cannot be started is then reported instead of dead-lettered (Delivery
+// Monitoring REQ-07). The dead-letter hook is best effort, so it is not the
+// place for that report.
 function gatewayConsumerOptions(projectName) {
+  const { maxAttempts } = streams.DEFAULTS;
   return {
-    handler: envelope => handleGatewayEnvelope(envelope, projectName),
+    maxAttempts,
+    handler: (envelope, { attemptNumber } = {}) =>
+      handleGatewayEnvelope(envelope, projectName, { lastAttempt: attemptNumber >= maxAttempts }),
     onDeadLetter: envelope => markDeadLetteredSubmissionFailed(envelope, projectName),
   };
 }
@@ -162,7 +171,7 @@ async function stopGatewaySubscriber() {
 // without ever reaching a handler), then runs the operation exactly
 // once per messageId so a redelivered entry that already completed
 // doesn't repeat its side effects.
-async function handleGatewayEnvelope(envelope, projectName) {
+async function handleGatewayEnvelope(envelope, projectName, delivery) {
   const expectedProject = registry.normalizeProjectName(projectName);
   if (envelope.project !== expectedProject) {
     const err = new Error(
@@ -174,7 +183,7 @@ async function handleGatewayEnvelope(envelope, projectName) {
 
   const client = redis.getClient();
   const { duplicate, outcome } = await idempotency.once(client, 'gateway', envelope.messageId, () =>
-    dispatchGatewayOperation(envelope, projectName)
+    dispatchGatewayOperation(envelope, projectName, delivery)
   );
 
   if (duplicate) {
@@ -187,36 +196,44 @@ async function handleGatewayEnvelope(envelope, projectName) {
 //  - kind=TASK_STATUS: the project container's own subscriber reporting an
 //    execution outcome — infrastructure-level, not agent-authored A2A
 //    content.
-//  - operation=materializeDecomposition: dependency handling's own
-//    structured-data contract.
 //  - type=beta_deployed: Jenkins-originated, relayed to core (V5.2 Canonical
 //    Delivery State REQ-01). ScrumMaster decides nothing about it.
 //  - type=pipeline_retry: Jenkins-originated too, in two shapes on one
 //    stream — Jenkins' own, which is relayed to core, and core's own, which
 //    carries the canonical workItemId and is the one this service acts on.
+//    Jenkins' own with the mark `infrastructure` starts the build again first
+//    (Delivery Monitoring REQ-07).
+//  - type=late_branch_push: Jenkins-originated, relayed to core (Repository
+//    Hygiene REQ-04). ScrumMaster decides nothing about it and dispatches
+//    nobody.
 //  - everything else: agent-authored A2A content — comment, reassign,
 //    create_subtask, blocked, and completed (with an optional pull-request
 //    Artifact) all arrive here as one canonical
 //    `{ state, message, artifacts? }` submission.
-async function dispatchGatewayOperation(envelope, projectName) {
+//
+// An agent's submission marks its item as submitted for before anything
+// decides whether to accept it (Delivery Monitoring REQ-04). Jenkins' messages
+// are no agent's, and mark nothing.
+async function dispatchGatewayOperation(envelope, projectName, delivery) {
   if (envelope.kind === KIND.TASK_STATUS) {
     return handleTaskStatus(envelope, projectName);
   }
 
   const msg = envelope.payload || {};
 
-  if (msg.operation === 'materializeDecomposition') {
-    return handleMaterializeDecomposition(msg, projectName);
-  }
-
   if (msg.type === 'beta_deployed') {
     return relayToCore('recordBetaDeployment', msg, envelope, projectName);
   }
 
   if (msg.type === 'pipeline_retry') {
-    return handlePipelineRetry(msg, envelope, projectName);
+    return handlePipelineRetry(msg, envelope, projectName, delivery);
   }
 
+  if (msg.type === 'late_branch_push') {
+    return relayToCore('recordLateBranchPush', msg, envelope, projectName);
+  }
+
+  if (envelope.taskId) await reprompt.markSubmitted(projectName, envelope.taskId);
   return handleA2ASubmission(envelope, projectName);
 }
 
@@ -261,24 +278,6 @@ async function relayToCore(command, msg, envelope, projectName) {
   return { relayed: command, sourceMessageId: envelope.messageId };
 }
 
-// Forward a Refinement Agent decomposition to core, in every mode:
-// dependencies.js's routeMaterialization publishes one canonical
-// materializeDecomposition command, and core's own materializer validates the
-// proposed owners and applies the plan. A rejected or stalled decomposition is
-// reported by core on the parent work item and dead-lettered there — this
-// gateway sees no such failure, because it makes no decision about the plan.
-// A failure raised here is a failure to publish, which the normal
-// retry/dead-letter path handles, except one already flagged permanent, which
-// dead-letters immediately rather than burning retry attempts.
-async function handleMaterializeDecomposition(msg, projectName) {
-  const result = await dependencies.routeMaterialization(
-    { parentId: msg.parentWorkItemId, subtasks: msg.subtasks },
-    projectName
-  );
-  console.log(`[gateway] Forwarded decomposition under ${msg.parentWorkItemId}`);
-  return result;
-}
-
 // Handle a terminal Task outcome reported by a project container's
 // subscriber. A 'completed' status is informational
 // — the agent's own gateway submission already carries the human-readable
@@ -289,6 +288,12 @@ async function handleMaterializeDecomposition(msg, projectName) {
 // where one exists — best-effort: a process restart or a race with the
 // agent's own completion report can mean there's nothing (or an
 // already-terminal record) to update, which is not itself an error.
+//
+// Every report is also judged once (Delivery Monitoring REQ-04): a session that
+// completed and submitted nothing is dispatched again, or a person is asked.
+// That comes last, because it reopens the Task this report ends. A repeat of
+// the report leaves the Task alone, which may be the re-prompted session's by
+// then.
 async function handleTaskStatus(envelope, projectName) {
   const { status, ticket_key, agent_name, reason, diagnostic } = envelope.payload || {};
   const taskId = envelope.taskId;
@@ -297,6 +302,8 @@ async function handleTaskStatus(envelope, projectName) {
     console.warn('[gateway] task_status envelope missing taskId — dropping');
     return null;
   }
+
+  const { silent, repeated } = await reprompt.judgeReport(projectName, envelope);
 
   // A container's subscriber reports only whether the agent process exited
   // cleanly. It cannot see that one of the submissions that process sent was
@@ -308,7 +315,7 @@ async function handleTaskStatus(envelope, projectName) {
   const failedMessages = status === 'completed' ? taskStore.failedMessageIds(taskId) : [];
   const effectiveStatus = failedMessages.length > 0 ? 'failed' : status;
 
-  if (effectiveStatus === 'completed' || effectiveStatus === 'failed') {
+  if (!repeated && (effectiveStatus === 'completed' || effectiveStatus === 'failed')) {
     try {
       taskStore.applyTransition(taskId, { state: effectiveStatus });
     } catch (err) {
@@ -323,9 +330,11 @@ async function handleTaskStatus(envelope, projectName) {
         `[gateway] Task ${taskId} reported completed by its container (agent=${agent_name || 'unknown'}) ` +
         `but ${failedMessages.length} of its gateway submission(s) failed (${failedMessages.join(', ')}) — recording it as failed`
       );
+      if (silent) await reprompt.answerSilentSession(projectName, envelope);
       return { taskId, status: 'failed', failedMessageIds: failedMessages };
     }
     console.log(`[gateway] Task ${taskId} completed (agent=${agent_name || 'unknown'})`);
+    if (silent) await reprompt.answerSilentSession(projectName, envelope);
     return { taskId, status };
   }
 
@@ -356,7 +365,7 @@ async function handleTaskStatus(envelope, projectName) {
 //  - **Jenkins'**, which carries the promoted pull requests and no canonical
 //    id, because the Jira-key regex that used to name a ticket is gone. It is
 //    relayed to core as `recordPipelineFailure`; ScrumMaster takes no action
-//    on it itself and looks nothing up.
+//    on it itself and looks nothing up, unless it is marked (see below).
 //  - **core's**, which carries the canonical `workItemId` core resolved from
 //    those pull requests. Only this one names a work item, and this is the
 //    one this service acts on: it redispatches the owner the canonical record
@@ -365,8 +374,21 @@ async function handleTaskStatus(envelope, projectName) {
 // v5.1 reduced this handler to logging the message, because it could not use
 // a tracker key to find anything and nothing supplied it with a canonical id.
 // It now has one.
-async function handlePipelineRetry(msg, envelope, projectName) {
+//
+// Jenkins' message with the mark `infrastructure` is not a failure of the
+// project's code, so it goes to rebuilds.js before anything else here: it
+// takes no dedupe key and dispatches nobody (Delivery Monitoring REQ-07).
+// `delivery.lastAttempt` is true when the stream will not deliver it again.
+async function handlePipelineRetry(msg, envelope, projectName, { lastAttempt = false } = {}) {
   const { workItemId, build_url, build_number, failed_stage, failure_log } = msg;
+
+  if (msg.infrastructure === true) {
+    return dispatchModules().rebuilds.handleInfrastructureFailure(projectName, msg, {
+      messageId: envelope.messageId,
+      lastAttempt,
+      relay: () => relayToCore('recordPipelineFailure', msg, envelope, projectName),
+    });
+  }
 
   if (!workItemId) {
     return relayToCore('recordPipelineFailure', msg, envelope, projectName);
@@ -1207,9 +1229,8 @@ async function handleReassign(record, agentFieldValue, agentName, ctx) {
 // Create a subtask under the requesting Task's own work item.
 //
 // This operation has no counterpart of its own: in every mode it reuses the
-// exact same core materializeDecomposition command dependencies.js's
-// routeMaterialization already sends for Refinement Agent decompositions (a
-// single-subtask, no-dependency decomposition is a degenerate case of the
+// exact same core materializeDecomposition command dependency handling sends
+// (a single-subtask, no-dependency decomposition is a degenerate case of the
 // same contract; materialize.py creates it and immediately transitions it to
 // 'ready'). This is deliberate, not a shortcut: every dispatch-eligible
 // transition must go through the same core-event -> dispatchConsumer.js path

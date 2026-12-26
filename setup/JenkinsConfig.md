@@ -31,6 +31,25 @@ which reads `JIRA_URL`, `JIRA_EMAIL` and `JIRA_TOKEN` from
 - [ ] `docker ps | grep jenkins` shows container running
 - [ ] UI reachable at `http://localhost:8080`
 
+### Docker Compose inside Jenkins
+
+The image carries the Docker Compose plugin, so `docker compose` works in builds. `jenkins/Dockerfile` installs one fixed release (`COMPOSE_VERSION`) in `/usr/local/lib/docker/cli-plugins`, after it checks the download against the SHA-256 written beside the version. It does this for amd64 and arm64 only. The build stops on a checksum that does not match or on any other architecture.
+
+A Jenkins that is already running gets the plugin only when its image is rebuilt and its container recreated:
+
+```bash
+docker compose -f jenkins/docker-compose.yml build
+(set -o allexport; source ~/vertair/.env; set +o allexport
+ docker compose -f jenkins/docker-compose.yml up -d)
+docker compose -f jenkins/docker-compose.yml exec -u jenkins jenkins docker compose version
+```
+
+The second command loads `~/vertair/.env` first, because the compose file takes Jenkins' credentials from the calling shell.
+
+Until then, Source's `Jenkinsfile` skips the five engine tests that need Compose and prints a `SKIPPED:` line.
+
+- [ ] `docker compose version` prints the version in `jenkins/Dockerfile`
+
 ---
 
 ## 2. Plugins
@@ -44,7 +63,7 @@ Installed plugins:
 - **GitHub Branch Source** — required for `hello-world-pipeline`'s multibranch PR discovery and automatic webhook registration; not included in Workflow: Aggregator (`docs/ClaudeInstructions.md` §2.2)
 - **Credentials Binding** — injects secrets into pipeline steps
 - **Configuration as Code** — JCasC config applied on container start
-- **Job DSL** — `release-candidate`, `production-promote`, and `release-preview-teardown` jobs created on first boot (see §6); `jenkins-cache-retention-nightly` and `jenkins-disk-usage-sweep` jobs also created on first boot (see §10)
+- **Job DSL** — `release-candidate`, `production-promote`, `release-preview-teardown` and `pull-request-rebuild` jobs created on first boot (see §6); `jenkins-cache-retention-nightly` and `jenkins-disk-usage-sweep` jobs also created on first boot (see §10)
 
 Also installed, as pipeline prerequisites rather than Vertair-specific
 configuration: Git, Pipeline: Model Definition, Pipeline: Workflow
@@ -97,7 +116,7 @@ generic permissions error, not an obvious one:
 
 | Permission | Classic PAT scope | Fine-grained PAT permission | Needed for |
 |---|---|---|---|
-| Read/write commit statuses | `repo:status` | Commit statuses: Read and write | PR checks showing up at all (§2 above: the GitHub plugin) |
+| Read/write commit statuses | `repo:status` | Commit statuses: Read and write | PR checks showing up at all (§2 above: the GitHub plugin). ScrumMaster also reads the status `continuous-integration/jenkins/pr-merge` with the project's own token, so that token needs at least Read |
 | Merge PRs | `repo` | Pull requests: Read and write | Auto-merge to `dev`; merging the frozen `release/<sha> → prod` PR |
 | Trigger workflows | `workflow` | Actions: Read and write | `gh workflow run build-desktop.yml` |
 | Push tags | `repo` | Contents: Read and write | Pushing the `vX.Y.Z` release tag on production approval |
@@ -171,7 +190,8 @@ after that build has ended:
    GitHub squash-merges into `dev` the moment the build's final status lands.
    Nothing beta-related happens here; the work item's status is left as it
    is.
-2. **`dev` build**, triggered by the push that merge makes: Install → Test →
+2. **`dev` build**, triggered by the push that merge makes: delete the merged
+   pull requests' branches (see below), Install → Test →
    Build on the merged tip, fast-forward `beta` to exactly that commit,
    deploy it to the Beta VM, record the deployed commit in
    `refs/vertair/beta-deployed`, then publish a canonical event naming every
@@ -211,12 +231,68 @@ release or cleanup acts on it.
 - The `github-token` credential must be allowed to push the ref. A
   branch-protection or ruleset rule on `refs/vertair/*` would refuse it.
 
+#### Merged branches
+
+The `dev` build deletes the branch of each pull request that it finds merged since the last recorded Beta deploy. Its `Delete merged branches` stage runs `jenkins/scripts/merged-branches.sh` directly after `Resolve`, so a failing test does not delay a deletion.
+
+- **Which branches go.** Only a branch whose name starts with `feature/`, `bugfix/` or `chore/`, whose pull request merged into `dev`, and which is in this repository, not in a fork. `release/<sha>`, `dev`, `beta`, `prod` and every other name are never deleted. Neither is the branch of a pull request that was closed without merging.
+- **A later push is safe.** The delete is one conditional push that names the merged head commit, so the remote refuses it when the branch has moved. The branch then stays, and the log names its present commit.
+- **A later push is reported.** The commit is on no pull request that will merge, so the pipeline comments on each work item that recorded the pull request. The comment names the pull request, the branch and the commit. It moves no status and starts no agent. A `dev` build reports a branch that moved before its deletion. A build of the branch itself reports a push that came after it, in the stage `Report a late push`, which calls the same script. There is no report when an open pull request uses the branch, or when the commit is one that a pull request from the branch merged at. One commit gives one comment, however many builds find it.
+- **A report that fails is only a warning too.** A pull request lookup that fails or a message that cannot be published prints a `WARN:` line. The next `dev` build that still has the merge in its range, or the next build of the branch, tries again.
+- **A deletion that fails is only a warning.** A refusal, a remote that does not answer or a missing script prints a line that starts with `WARN:` and leaves the build's result alone. Every later `dev` build tries again, up to and including the one that deploys the merge to Beta. After that, the branch stays until a person removes it.
+- **Branches that merged before a project had this stage stay too.** An existing project gets both stages when its own copy of `setup/Jenkinsfile.template` is updated.
+- **To bring a deleted branch back,** take the pull request's number and the branch from the log line `Deleted <branch> at <commit>, merged by <url>`, then run `git fetch origin refs/pull/<n>/head && git push origin FETCH_HEAD:refs/heads/<branch>`.
+- **What it needs.** The `github-token` credential's Contents: Read and write (§3), and no ruleset or branch protection that restricts deletions of `feature/*`, `bugfix/*` or `chore/*` for that token.
+
+Leave the repository setting **Automatically delete head branches** off (§7). The pipeline does this work instead.
+
 The Beta deploy runs `deploy.sh` on the Beta VM over the `deploy-ssh-key` credential (§3). `deploy.sh` reports success only once the app answers through Traefik, within a bounded wait, and its last line is `BETA_URL=<url>`. That URL is the Beta link the event carries: `https://<project>.<BETA_DOMAIN>` when the Beta VM's `BETA_TUNNEL_INGRESS` is `yes`, and `http://<project>.<BETA_DOMAIN>:<BETA_VM_TRAEFIK_PORT>` otherwise. The `beta_deployed` event is published only when that deploy step ran and succeeded.
 
 Note: "deploy it to the Beta VM" above assumes a provisioned Beta VM. Per `docs/release-strategy.md`'s Beta section, a project may instead deploy that same build as a container on the Development VM as an interim/test configuration before a Beta VM exists. The deploy step's `sh` command then changes, and the replacement must also fail when the app does not answer and print `BETA_URL=<url>`. The Install → Test → Build stages and the publish step do not change.
 
 - [ ] `setup/Jenkinsfile.template` copied into the project and its TODO
       blocks (install/test/build commands) filled in
+
+### What a failed build tells the platform
+
+A failed build publishes one `pipeline_retry` message. Core resolves each pull request in it to a work item. The message carries three facts about the failure and the pull requests.
+
+| Field | What it holds | When it is there |
+|---|---|---|
+| `infrastructure` | `true` | A pull-request build failed outside the project's own stages |
+| `head_commit` | The pull request's head commit, 40 hexadecimal characters | Beside the mark, when the commit can be read |
+| `branches` | An object from each pull request's URL to its branch. `beta_deployed` carries it too | When the build knows a branch |
+
+- **What is marked.** The build failed in `Resolve` or `Queue merge to dev`, or its checkout failed before the first stage, or it started before Jenkins last started. ScrumMaster runs such a build again and starts no agent. A failure in `Install`, `Test`, `Build` or a stage that the project added is marked only after a restart. A `dev` build is never marked.
+- **An added stage must name itself.** Its first step is `script { env.CURRENT_STAGE = '<name>' }`. Without that line, the message names the stage before it.
+- **The start-time file.** `jenkins/init.groovy.d/00-record-start-time.groovy` writes the time the Jenkins process started, in milliseconds, to `vertair-started-at` in the Jenkins home (`/var/jenkins_home`). It does so at every start. The build file compares that time with the build's own start. When the file is missing, no build is marked for a restart.
+- **A build that never reached its failure steps.** `jenkins/init.groovy.d/pipeline-load-failure.groovy` publishes the message for it. It covers a Jenkinsfile that does not compile, which is not marked, and a pull-request build that a restart ended, which is marked. It publishes nothing for a build that a person aborted, or for a build whose console shows that the failure steps began. For each failed pull-request build, the Jenkins log has a line with the build's name that says `published pipeline_retry` or `published nothing` and why.
+- **How a changed script reaches Jenkins.** The image holds the scripts of `jenkins/init.groovy.d/` under names that end in `.override`. The image's start script copies such a file over the one in the Jenkins home, without the ending, at every start. So rebuild the image and recreate the container: `docker compose -f jenkins/docker-compose.yml build`, then `(set -o allexport; source ~/vertair/.env; set +o allexport; docker compose -f jenkins/docker-compose.yml up -d)`. Without the variables of that file, Jenkins starts with empty credentials. An edit made inside the Jenkins home is lost at the next start.
+- **How an existing project gets the new build file.** Its Jenkinsfile is its own copy, so bring the changes from `setup/Jenkinsfile.template` into it. Until then its failed builds send the older message, which stays valid and is not marked.
+
+### Infrastructure failure → one more build (`pull-request-rebuild` job)
+
+This job belongs to no release. ScrumMaster starts it when a `pipeline_retry` message is marked `infrastructure`, meaning the infrastructure failed a pull request's build, not the project (Delivery Monitoring REQ-07). `services/scrummaster/src/rebuilds.js` decides, and `triggerPullRequestRebuild` in `services/scrummaster/src/jenkins.js` sends the trigger. A pull request's head commit gets this one re-run. ScrumMaster reports a later marked message for the same head commit to `core` instead, and starts no agent for either.
+
+- **What it does.** Its one stage, `Start the build`, finds the job to build from the failed build's address, `/<multibranch job>/PR-<n>`, and starts that build without waiting for it. It refuses an address that is not a build of the pull request the trigger names.
+- **When it cannot start the build.** Its `unsuccessful` step publishes `pipeline_retry`, marked `infrastructure`, for that pull request, because the build could not be started. This also happens when a person stops the job. Both steps run `jenkins/scripts/publish-rebuild-failure.js`.
+- **Its parameters.** Each comes from the trigger's body, and each is untrusted. The job passes them to the script in the environment only, never in a command.
+
+| Parameter | Body field | What it holds |
+|---|---|---|
+| `PROJECT_NAME` | `projectName` | The project |
+| `CHANGE_ID` | `changeId` | The pull request's number |
+| `CHANGE_URL` | `changeUrl` | The pull request's address |
+| `HEAD_COMMIT` | `headCommit` | The pull request's head commit, or empty |
+| `FAILED_BUILD_URL` | `buildUrl` | The failed build's address, or empty |
+| `FAILED_STAGE` | `failedStage` | The stage that failed, or empty |
+
+```
+POST http://<JENKINS_URL>/generic-webhook-trigger/invoke?token=pull-request-rebuild
+Body: { "projectName": "hello-world", "changeId": "42", "changeUrl": "https://github.com/<owner>/hello-world/pull/42", "headCommit": "<40 hex characters>", "buildUrl": "http://<JENKINS_URL>/job/hello-world-pipeline/job/PR-42/7/", "failedStage": "Resolve" }
+```
+
+- [ ] Verify job exists: Jenkins UI → `pull-request-rebuild`
 
 ### beta → release candidate (`release-candidate` job)
 
@@ -401,6 +477,7 @@ details that are easy to get wrong:
   tip anyway, which is the guarantee `strict` was meant to give.
 - The repo needs **Allow auto-merge** enabled (Settings → General), or
   `gh pr merge --auto` is rejected outright.
+- **Automatically delete head branches** (Settings → General) must stay **off**. It would also delete `release/<sha>`, which the release jobs own, and it would delete an agent's branch before the pipeline can compare its head with the merged commit. The `dev` build deletes merged agent branches itself (§6).
 
 ```bash
 gh api -X PUT repos/OWNER/REPO/branches/dev/protection \
@@ -411,6 +488,7 @@ gh api -X PATCH repos/OWNER/REPO -F allow_auto_merge=true
 ```
 
 - [ ] `dev` branch protection configured
+- [ ] "Automatically delete head branches" is off
 
 ### `beta`
 
@@ -490,6 +568,7 @@ End-to-end verification after setup is complete.
 - [ ] Confirm Jenkins pipeline triggers and runs
 - [ ] Confirm test pass → PR auto-merges to `dev`, `beta` fast-forwards, and the
       Beta VM redeploys automatically — no Jira transition involved
+- [ ] Confirm `feature/jenkins-smoke` is gone from the repository
 - [ ] Confirm the work item receives a comment with the Beta VM URL and commit SHA
 - [ ] Move the work item to `done` → confirm nothing fires (acceptance only)
 - [ ] Create a release work item targeting this project and request it

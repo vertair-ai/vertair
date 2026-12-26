@@ -6,7 +6,7 @@ with neither a session nor a token is answered 401, not 404 (REQ-11)."""
 
 from django.urls import path, re_path
 
-from . import chat, decisions, prototypes, semantics, statuses, views, work_items
+from . import activity, chat, decisions, prototypes, search, semantics, statuses, views, work_items
 
 urlpatterns = [
     path('api/me', views.me),
@@ -17,6 +17,7 @@ urlpatterns = [
     path('api/work-items', work_items.list_work_items),
     path('api/work-items/<uuid:work_item_id>', work_items.work_item),
     path('api/work-items/<str:work_item_id>/comments', work_items.comment_on_work_item),
+    path('api/work-items/<str:work_item_id>/resume', work_items.resume_work_item),
     path('api/decisions', decisions.decisions),
     path('api/decisions/<uuid:decision_id>', decisions.decision),
     path('api/decisions/<uuid:decision_id>/answer', decisions.answer),
@@ -31,8 +32,10 @@ urlpatterns = [
     path('api/semantics/assertions/<int:assertion_id>', semantics.assertion),
     path('api/semantics/assertion-calls', semantics.assertion_calls),
     path('api/semantics/lifecycle', semantics.lifecycle),
+    path('api/projects/<str:project>/activity', activity.read),
     path('api/projects/<str:project>/statuses', statuses.read),
     path('api/projects/<str:project>/statuses/<str:status>', statuses.write),
     path('api/prototypes', prototypes.read),
+    path('api/search', search.search),
     re_path(r'^api(?:/.*)?$', views.unknown),
 ]
