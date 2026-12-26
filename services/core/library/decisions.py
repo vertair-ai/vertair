@@ -9,6 +9,8 @@ A person's decision calls through the library API (Decision Card):
   POST /api/decisions/<id>/answer  answer it, or relay the answer its User
                                    Assignee gave in chat (REQ-06, REQ-08,
                                    REQ-10)
+  POST /api/decisions/<id>/done    close an answered decision, as its User
+                                   Assignee (Decision Affects REQ-06)
 
 Each is authenticated as every library API call is (``library.auth``): a
 person's session holding ``artifacts.change_artifact``, else 401 with
@@ -20,7 +22,7 @@ A **decision** is what ``library.decision_state`` says it is. Who **put** it is
 the actor of its first status history row. An agent's actor has the form
 ``<agentId>:<sessionId>``, so it never equals a username.
 
-Both writes use the origin ``ADMIN_UI``, under which the write gate records
+Every write uses the origin ``ADMIN_UI``, under which the write gate records
 the write or refuses it, and never forwards it.
 """
 
@@ -338,6 +340,56 @@ def answer(request, caller, decision_id):
     except Refused as refusal:
         return refusal.response
     except write_gate.WriteGateRejectedError as err:
+        return JsonResponse({'error': err.code, 'message': str(err)}, status=409)
+
+
+# --------------------------------------------------------------------- done
+
+def _empty_body(request) -> None:
+    """Decision Affects REQ-06: the close's body is ``{}``. An empty body is
+    not a JSON object, so it is refused too."""
+    if not request.body:
+        raise _malformed('The request body must be the JSON object {}.')
+    _body(request, set())
+
+
+@library_view(['POST'])
+def done(request, caller, decision_id):
+    """Decision Affects REQ-06: the User Assignee closes an answered decision.
+    The checks after the body's run under the locks the answer takes
+    (``decision_state.lock_with_record_tasks``), in the order of REQ-06's
+    table, and the move to ``done`` commits with them. A second close, also
+    one that waited for the first, finds the decision closed and writes
+    nothing.
+
+    The close never reads the menu or the answer's text: an answer, or a
+    record, is enough (REQ-07 keeps the record task's own close, which then
+    changes nothing)."""
+    try:
+        _empty_body(request)
+        with transaction.atomic():
+            item, tasks = decision_state.lock_with_record_tasks(decision_id)
+            state = item and decision_state.decision_state(item, tasks)
+            if state is None:
+                raise _not_a_decision()
+            assignee = item.assignee_user.get_username()
+            if caller.username != assignee:
+                raise Refused(403, 'NOT_THE_ASSIGNEE', f'Only {assignee} can mark this decision done.')
+            body = _decision_body(item.id)
+            if body is None:
+                raise _not_a_decision()
+            if state == decision_state.CLOSED:
+                return JsonResponse(body)
+            if body['answer'] is None and body['record'] is None:
+                raise Refused(409, 'NOT_ANSWERED_YET', 'This decision has no answer yet, so it cannot be '
+                                                       'marked done.')
+            if write_gate.route(item.project, write_gate.Origins.ADMIN_UI) != write_gate.RECORD:
+                write_gate.refuse(write_gate.Origins.ADMIN_UI, 'closing a decision')
+            store.transition_status(item.id, 'done', actor=caller.username, origin=write_gate.Origins.ADMIN_UI)
+            return JsonResponse(_decision_body(item.id))
+    except Refused as refusal:
+        return refusal.response
+    except (write_gate.WriteGateRejectedError, store.ValidationError, store.DependencyGateError) as err:
         return JsonResponse({'error': err.code, 'message': str(err)}, status=409)
 
 
