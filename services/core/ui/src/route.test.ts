@@ -141,3 +141,11 @@ test('the Parked filter has its own key, apart from a custom status named parked
   const route = parseHash('#/tasks?project=alpha&mine=1&parked=1&status=done&item=w1');
   expect(parseHash(formatRoute(route))).toEqual(route);
 });
+
+test('the New PRD form has its own route, with the project it opens with', () => {
+  expect(parseHash('#/new-prd')).toEqual({ view: 'new-prd', project: undefined });
+  expect(parseHash('#/new-prd?project=alpha')).toEqual({ view: 'new-prd', project: 'alpha' });
+  expect(formatRoute({ view: 'new-prd', project: 'a b' })).toBe('#/new-prd?project=a+b');
+  expect(formatRoute({ view: 'new-prd' })).toBe('#/new-prd');
+  expect(parseHash(formatRoute({ view: 'new-prd', project: 'a b', item: 'w1' }))).toEqual({ view: 'new-prd', project: 'a b', item: 'w1' });
+});
