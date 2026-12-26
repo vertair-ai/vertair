@@ -16,7 +16,7 @@ from typing import Optional
 
 from django.db import transaction
 
-from . import acceptance, audit_story, project_config, releases, status_vocabulary, store, write_gate
+from . import acceptance, audit_story, project_config, release_check, releases, status_vocabulary, store, write_gate
 from .models import AcceptanceEntry, AcceptanceRecord, WorkItem, WorkItemReleaseDetail
 from .serializers import serialize_release_detail
 
@@ -111,16 +111,6 @@ def cancel(release_id, *, status: str, person: str) -> WorkItem:
 # REQ-07: the approval
 # ---------------------------------------------------------------------------
 
-def verdict_refusal(release: WorkItem, entries: list[dict], check_id: Optional[str],
-                    verdict_at: Optional[str]) -> Optional[str]:
-    """Why the check of the release's candidate refuses this approval, or None.
-    Release Candidate Verdict REQ-05 adds its rule here, and until then no
-    check refuses one. It is asked while the release's row is locked;
-    ``entries`` match the release's criteria, and the last two are the check
-    and the time of its verdict as the person saw them."""
-    return None
-
-
 def _version_refusal(release: WorkItem, detail: WorkItemReleaseDetail, version: str,
                      others: list[WorkItem]) -> Optional[str]:
     parsed = releases.parse_version(version) if len(version) <= _MAX_VERSION_LENGTH else None
@@ -148,12 +138,15 @@ def approve(release_id, *, person: str, status: str, candidate_sha: str, version
     Every release of the project is locked, in the order of the ids, so of two
     approvals at once the second sees the first one's status and version. A
     deleted release is among them, because its version may already be a tag.
-    An exception leaves nothing written: ``ReleaseNotFoundError``,
+    The lock is `no_key`: a verdict holds the check while its comment refers to
+    the release, and the record refers to the check, so a full lock could
+    deadlock with it. An exception leaves nothing written: ``ReleaseNotFoundError``,
     ``AcceptanceConflictError``, ``CriteriaMismatchError``, or the gate's or
     the transition's own refusal."""
     refuse = acceptance.AcceptanceConflictError
     project = WorkItem.objects.filter(id=release_id, type='release').values_list('project', flat=True).first()
-    locked = list(WorkItem.all_objects.select_for_update().filter(project=project, type='release').order_by('id'))
+    locked = list(WorkItem.all_objects.select_for_update(no_key=True).filter(project=project, type='release')
+                  .order_by('id'))
     release = _check_seen(
         next((each for each in locked if str(each.id) == str(release_id) and each.deleted_at is None), None),
         release_id, status)
@@ -164,7 +157,7 @@ def approve(release_id, *, person: str, status: str, candidate_sha: str, version
         raise refuse('ALREADY_APPROVED', 'The release was approved before, and an approval never changes. Cancel it '
                                          'and request a new one.')
     detail = _detail(release)
-    if detail is None or detail.contents is None:
+    if not releases.has_contents(detail):
         raise refuse('NO_CONTENTS', 'The release has no recorded contents. Cancel it and request a new one.')
     if candidate_sha != detail.candidate_sha:
         raise refuse('CANDIDATE_CHANGED', 'The candidate is not the one that was shown. Read the release again.')
@@ -176,13 +169,13 @@ def approve(release_id, *, person: str, status: str, candidate_sha: str, version
     reason = _version_refusal(release, detail, version, locked)
     if reason is not None:
         raise refuse('VERSION_REFUSED', reason)
-    reason = verdict_refusal(release, matched, check_id, verdict_at)
-    if reason is not None:
-        raise refuse('VERDICT_REFUSED', reason)
+    check = release_check.checked_approval(detail, matched, check_id, verdict_at)
 
     record = acceptance.record_acceptance(
         release, person=person, criteria=criteria, entries=matched, revision=detail.candidate_sha,
-        build_identifier=detail.build_identifier, beta_url=detail.preview_url)
+        build_identifier=detail.build_identifier, beta_url=detail.preview_url,
+        **({'check_id': check.id, 'verdict': check.verdict, 'verdict_at': check.verdict_at,
+            'verifier_verdicts': check.verifier_verdicts} if check else {}))
     detail.version, detail.release_notes = version, notes
     detail.save(update_fields=['version', 'release_notes'])
     store._transition_status_core(release.id, 'done', actor=person, origin=write_gate.Origins.ADMIN_UI,
@@ -194,7 +187,8 @@ def approve(release_id, *, person: str, status: str, candidate_sha: str, version
 # REQ-01: what the interface shows
 # ---------------------------------------------------------------------------
 
-def _approval_refusal(release: WorkItem, detail: Optional[WorkItemReleaseDetail], user) -> Optional[str]:
+def _approval_refusal(release: WorkItem, detail: Optional[WorkItemReleaseDetail],
+                      check: Optional[acceptance.CurrentCheck], user) -> Optional[str]:
     """Why this account cannot approve the release now, in one sentence, or
     None when the approval's form can be offered."""
     if release.status != 'in-review':
@@ -204,18 +198,19 @@ def _approval_refusal(release: WorkItem, detail: Optional[WorkItemReleaseDetail]
                 f'a release.')
     if acceptance.newest_accepting(release.id) is not None:
         return 'The release was approved before. Cancel it and request a new one.'
-    if detail is None or detail.contents is None:
+    if not releases.has_contents(detail):
         return 'The release has no recorded contents. Cancel it and request a new one.'
-    return None
+    return release_check.unfinished(detail, check)
 
 
 def read_release(release: WorkItem, user) -> dict:
     """The whole answer of the read. The interface offers an act when its
     ``can...`` value is true and repeats no rule of its own."""
     detail = _detail(release)
+    check = release_check.current(detail)
     recorded = audit_story.records_in_local_mode(release.project)
     shown = serialize_release_detail(detail or WorkItemReleaseDetail(work_item=release))
-    reason = (_approval_refusal(release, detail, user) if recorded else
+    reason = (_approval_refusal(release, detail, check, user) if recorded else
               "The project's statuses are kept in its external tracker, so change the release's status there.")
     return {
         'id': str(release.id),
@@ -227,6 +222,7 @@ def read_release(release: WorkItem, user) -> dict:
         'canCancel': (recorded and _baseline(release, release.status) != 'cancelled'
                       and transition_refusal(release, 'cancelled') is None),
         'canApprove': reason is None,
+        'canCheck': recorded and release_check.run_again_refusal(release, check) is None,
         'reason': reason,
         'notes': shown['release_notes'],
         'candidateSha': shown['candidate_sha'],
@@ -234,6 +230,11 @@ def read_release(release: WorkItem, user) -> dict:
         'previewUrl': shown['preview_url'],
         **{key: shown[key] for key in ('baseSha', 'contents', 'lastVersionTag', 'proposedVersion', 'proposalRule',
                                        'version', 'mergeSha', 'deployedAt', 'tag')},
-        'criteria': [{'position': position, 'criterion': criterion}
-                     for position, criterion in enumerate(shown['criteria'] or [], start=1)],
+        'check': {
+            'id': str(check.id), 'status': check.status, 'verdict': check.verdict,
+            'verdictAt': acceptance.timestamp(check.verdict_at) if check.verdict_at else None,
+        } if check else None,
+        'criteria': [
+            acceptance._serialize_criterion(position, criterion, check.criteria.get(criterion) if check else None)
+            for position, criterion in enumerate(shown['criteria'] or [], start=1)],
     }

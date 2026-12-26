@@ -20,9 +20,9 @@ from tests.test_library_app_support import agent_client, bearer, csrf, issue, pe
 from tests.test_library_work_item import person
 from tests.test_release_cut import CUT, at_the_same_time, delete, detail, release_kinds, through_the_lock
 from tests.test_subtask_completion import (
-    BASE, CANDIDATE, PROJECT, cut, history, jira_mode, make, make_story, move, status,
+    BASE, CANDIDATE, PROJECT, STORY_DETAIL, cut, history, jira_mode, make, make_story, move, status,
 )
-from workitems import project_config, release_approval, store
+from workitems import project_config, release_approval, releases, store
 from workitems.models import (
     AcceptanceEntry, AcceptanceRecord, AccessLog, OutboxEvent, WorkItem, WorkItemComment, WorkItemHistory,
     WorkItemReleaseDetail,
@@ -77,6 +77,25 @@ def in_review(name='A release', *pull_requests, **facts):
                            content_type='application/json')
     assert answer.status_code == 200 and status(release) == 'in-review', answer.content
     return release
+
+
+def create_check(release, *, at='in-progress', assignee='quality-engineer-agent'):
+    """The check of the release's candidate, as ScrumMaster creates it."""
+    recorded = WorkItemReleaseDetail.objects.get(work_item_id=release)
+    check = releases.check_id(recorded)
+    store.create_work_item({
+        'id': check, 'project': PROJECT, 'type': 'story', 'displayName': f'Verify release: {release}',
+        'assigneeAgentId': assignee,
+        'storyDetail': {**STORY_DETAIL, 'acceptanceCriteria': '\n'.join(f'- {each}' for each in recorded.criteria)},
+    }, actor='scrummaster')
+    store.create_link(check, release, 'verifies', actor='scrummaster')
+    move(check, 'ready', *([at] if at != 'ready' else []), actor='scrummaster')
+    return check
+
+
+def ended_check(release):
+    """A check that ended with no verdict, so it does not stand in the way."""
+    return create_check(release, at='failed', assignee=None)
 
 
 def approval(**changed):
@@ -344,7 +363,9 @@ def test_req01_a_release_of_an_external_tracker_is_shown_and_not_acted_on(alice,
     shown, before = read(alice, release), stored()
     assert not (shown['recorded'] or shown['canRequest'] or shown['canCancel'] or shown['canApprove'])
     assert 'external tracker' in shown['reason']
+    assert not shown['canCheck']
     for name, body in (('request', {'status': 'in-review'}), ('cancel', {'status': 'in-review'}),
+                       ('check', {'status': 'failed'}),
                        ('approve', approval())):
         assert_refused(act(alice, release, name, **body), before, 409, 'WRITE_GATE_REJECTED')
     assert requests_to('POST', '/issue/TP-1/transitions') == []
@@ -360,11 +381,15 @@ def test_req01_the_read_shows_what_the_interface_needs(alice):
     recorded = detail(release)
     assert shown == {
         'id': str(release), 'project': PROJECT, 'name': 'Spring', 'status': 'in-review', 'recorded': True,
-        'canRequest': False, 'canCancel': True, 'canApprove': True, 'reason': None, 'notes': '- Checkout',
+        'canRequest': False, 'canCancel': True, 'canApprove': False,
+        'reason': "The release's check has not started. The comments on the release hold the reason when there is one.",
+        'notes': '- Checkout',
         'candidateSha': CANDIDATE, 'buildIdentifier': 'build-7', 'previewUrl': REPORT['previewUrl'],
         'baseSha': BASE, 'contents': recorded['contents'], 'lastVersionTag': 'v1.2.3', 'proposedVersion': 'v1.2.4',
         'proposalRule': 'patch', 'version': None, 'mergeSha': None, 'deployedAt': None, 'tag': None,
-        'criteria': [{'position': at, 'criterion': text} for at, text in enumerate(criteria, start=1)]}
+        'canCheck': False, 'check': None,
+        'criteria': [{'position': at, 'criterion': text, 'verdict': None, 'proof': None, 'needs': None,
+                      'readings': None} for at, text in enumerate(criteria, start=1)]}
 
 
 @pytest.mark.parametrize('at', ['proposed', 'in-progress', 'done', 'cancelled'])
@@ -382,8 +407,9 @@ def test_req01_the_read_offers_no_approval_outside_in_review(alice, at):
 
 def test_req07_an_approval_records_the_release_and_publishes_one_done_event(alice):
     release = in_review('Spring', 1, definitionOfDone=DEFINITION)
+    check = ended_check(release)
 
-    answer = approve(alice, release, entries=[
+    answer = approve(alice, release, checkId=str(check), entries=[
         entry(CRITERIA[1], 'accepted-with-qualification', note='One old page.', acceptedRisk='Low'), entry(CRITERIA[0])])
 
     assert answer.status_code == 200, answer.content
@@ -433,6 +459,17 @@ def test_req07_a_release_without_recorded_contents_is_not_approved(alice):
     before, shown = stored(), read(alice, release)
     assert_refused(approve(alice, release), before, 409, 'NO_CONTENTS')
     assert not shown['canApprove'] and 'contents' in shown['reason'] and shown['canCancel']
+
+
+def test_req07_a_candidate_with_the_contents_of_another_commit_is_not_approved(alice):
+    """After a rollback, an older version's report changes the candidate and
+    leaves the rest of the cut."""
+    release = in_review(definitionOfDone=DEFINITION)
+    WorkItemReleaseDetail.objects.filter(work_item_id=release).update(candidate_sha='d' * 40)
+    before, shown = stored(), read(alice, release)
+    assert_refused(approve(alice, release, candidateSha='d' * 40), before, 409, 'NO_CONTENTS')
+    assert not shown['canApprove'] and 'no recorded contents' in shown['reason'] and shown['canCancel']
+    assert releases.check_id(WorkItemReleaseDetail.objects.get(work_item_id=release)) is None, 'no check starts'
 
 
 def test_req07_a_release_with_no_detail_is_not_approved(alice):
@@ -517,21 +554,6 @@ def test_req07_the_version_the_notes_and_the_record_never_change_after_an_approv
     assert not read(alice, release)['canApprove']
     assert_refused(approve(alice, release, version='v9.0.0', notes='Other'), stored(), 409, 'ALREADY_APPROVED')
     assert stored()[:3] == kept
-
-
-def test_req07_the_check_can_refuse_an_approval_and_gets_what_the_person_saw(alice, monkeypatch):
-    """The one place where the candidate's check adds its rule."""
-    release = in_review(definitionOfDone=DEFINITION)
-    before, asked = stored(), []
-
-    def refusing(item, entries, check_id, verdict_at):
-        asked.append((item.id, [each['criterion'] for each in entries], check_id, verdict_at))
-        return 'The check is not finished.'
-
-    monkeypatch.setattr(release_approval, 'verdict_refusal', refusing)
-    assert_refused(approve(alice, release, entries=[entry(text) for text in reversed(CRITERIA)], checkId='c-1',
-                           verdictAt='2026-01-01T00:00:00Z'), before, 409, 'VERDICT_REFUSED', 'not finished')
-    assert asked == [(release, CRITERIA, 'c-1', '2026-01-01T00:00:00Z')]
 
 
 @pytest.mark.parametrize('changed', [

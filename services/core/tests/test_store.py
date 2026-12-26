@@ -336,7 +336,8 @@ def test_release_done_req05_publishes_release_event_kind_done(clean_db):
     release_id = _make_release(clean_db)
     store.transition_status(release_id, 'in-progress', actor='tester')
     store.transition_status(release_id, 'in-review', actor='tester')
-    WorkItemReleaseDetail.objects.create(work_item_id=release_id, candidate_sha='c' * 40, contents={})
+    WorkItemReleaseDetail.objects.create(work_item_id=release_id, candidate_sha='c' * 40,
+                                         contents={'candidateSha': 'c' * 40})
     approve_as(release_id)
     assert store.get_work_item(release_id).status == 'done'
 

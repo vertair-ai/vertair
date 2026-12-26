@@ -46,8 +46,9 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       REQ-05; ``library.acceptance``)
   POST /api/releases                  create a release (Release in Vertair REQ-01;
                                       ``library.releases``)
-  /api/work-items/<id>/release...     read, request, cancel and approve a release
-                                      (Release in Vertair REQ-01, REQ-07;
+  /api/work-items/<id>/release...     read, request, cancel and approve a release,
+                                      and run its check again (Release in Vertair
+                                      REQ-01, REQ-07;
                                       ``library.releases`` lists them)
   /api/decisions...                   the decisions: the list, one decision, a put
                                       and an answer (Decision Card REQ-01, REQ-06,

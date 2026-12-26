@@ -431,6 +431,7 @@ def test_req05_the_release_lists_exactly_the_contained_stories_and_the_loose_pul
                     {'id': str(second), 'name': 'Second', 'status': 'done'},
                     {'id': str(third), 'name': 'Third', 'status': 'cancelled'}],
         'items': [],
+        'candidateSha': CANDIDATE,
         'pullRequests': [{'url': PR.format(7), 'commit': f'{7:040x}', 'branch': 'bugfix/a-repair'}],
         'commits': [OTHER],
     }
@@ -441,7 +442,7 @@ def test_req05_a_commit_that_an_item_recorded_is_listed_too(clean_db):
 
     contents = released(commits=[OTHER])['contents']
 
-    assert contents == {'stories': [], 'items': [], 'pullRequests': [], 'commits': [OTHER]}
+    assert contents == {'candidateSha': CANDIDATE, 'stories': [], 'items': [], 'pullRequests': [], 'commits': [OTHER]}
 
 
 def test_req05_an_item_with_no_story_is_listed_apart(clean_db):
