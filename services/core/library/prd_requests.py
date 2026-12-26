@@ -63,7 +63,7 @@ def _request_body(request) -> dict:
         value = body[key]
         if not isinstance(value, str) or not value.strip() or not _is_storable(value):
             raise _malformed(f'The key {key} must be text that is not blank.')
-        if key in ONE_LINE_TEXTS and len(value.splitlines()) != 1:
+        if key in ONE_LINE_TEXTS and value.splitlines() != [value]:
             raise _malformed(f'The key {key} must be one line.')
         asked[key] = value
     return asked

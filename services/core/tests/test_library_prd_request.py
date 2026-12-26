@@ -322,7 +322,9 @@ def test_req02_an_agent_or_a_caller_without_either_permission_answers_403(librar
     assert Client().post(URL, data=json.dumps(request_body()), content_type='application/json',
                          headers=bearer(token)).status_code == 403
     refused(ask(library_person('alice'), request_body()), 403, 'MAY_NOT_REQUEST')
-    assert ask(library_person('bob', permitted=False), request_body()).status_code == 403
+    unpermitted = ask(library_person('bob', permitted=False), request_body(), token='any')
+    assert unpermitted.status_code == 403
+    assert 'change_artifact' in unpermitted.json()['error']
     assert counts() == before
 
 
