@@ -34,6 +34,7 @@ urlpatterns = [
     path('api/decisions/<uuid:decision_id>/answer', decisions.answer),
     path('api/decisions/<uuid:decision_id>/done', decisions.done),
     path('api/prd-requests', prd_requests.prd_requests),
+    path('api/prd-requests/projects', prd_requests.projects),
     path('api/chat/sessions', chat.sessions),
     path('api/chat/sessions/<uuid:session_id>', chat.session),
     path('api/chat/sessions/<uuid:session_id>/messages', chat.messages),
