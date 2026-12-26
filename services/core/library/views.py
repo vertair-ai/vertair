@@ -20,7 +20,7 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       person (REQ-24; Governing PRD Link REQ-05)
   POST /api/merge                     Merge to main (REQ-16, REQ-17)
 
-``library/urls.py`` routes eight more groups, each listed in its own module:
+``library/urls.py`` routes more groups, each listed in its own module:
 
   /api/semantics/...                  the relays to Memory: the graph query, the
                                       vocabulary and the assertion reads
@@ -54,6 +54,9 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       an answer and the close (Decision Card REQ-01,
                                       REQ-06, REQ-09; Decision Affects REQ-06;
                                       ``library.decisions`` lists them)
+  POST /api/prd-requests              request a new PRD: its step item, drafting task
+                                      and link (New PRD REQ-01, REQ-02;
+                                      ``library.prd_requests``)
   /api/chat/sessions...               the six chat routes (Chat Panel REQ-02;
                                       ``library.chat`` lists them)
   GET  /api/search                    decisions, work items and documents by the
