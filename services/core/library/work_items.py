@@ -8,6 +8,9 @@ A person's work-item calls through the library API:
                                       Item Modal REQ-05)
   POST /api/work-items/<id>/resume    a parked item, resumed by the session's
                                       person (Verdict Check and Rework REQ-10)
+  POST /api/work-items/<id>/review    a PRD review task, finished or its draft
+                                      sent back (New PRD REQ-06,
+                                      ``library.prd_reviews``)
 
 Each is authenticated as every library API call is (``library.auth``): a
 person's session holding ``artifacts.change_artifact``, else 401 with
@@ -36,7 +39,7 @@ from workitems.models import WorkItem, WorkItemComment, WorkItemSpecificationLin
 from workitems.serializers import serialize_comment, serialize_work_item
 from workitems.write_gate import Origins, WriteGateRejectedError
 
-from . import decision_state
+from . import decision_state, prd_reviews
 from .views import _is_storable, _json_object, library_view
 
 # Query parameter -> the read store's keyword. ``assignee`` is handled apart.
@@ -143,15 +146,22 @@ def work_item(request, caller, work_item_id):
     item = readstore.get_work_item(work_item_id, actor=caller.username)
     if item is None:
         return _not_found()
+    return JsonResponse(work_item_body(item, caller))
+
+
+def work_item_body(item, caller) -> dict:
+    """The single read's answer, also the answer of a PRD review
+    (``library.prd_reviews``). ``prdReview`` is New PRD REQ-05's."""
     tasks = decision_state.record_tasks(item.id)
     comments = WorkItemComment.objects.filter(work_item_id=item.id).order_by('created_at', 'id')
     [body] = library_work_items([item])
-    return JsonResponse({
+    return {
         **body,
         'comments': [serialize_comment(comment) for comment in comments],
         'decision': decision_state.decision_state(item, tasks),
         'commentable': decision_state.comment_refusal(item, tasks) is None,
-    })
+        'prdReview': prd_reviews.prd_review(item, caller.username),
+    }
 
 
 @library_view(['POST'])
