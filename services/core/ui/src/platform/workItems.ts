@@ -99,8 +99,8 @@ export interface PrdReview {
   draftingTask: { id: string; name: string; status: string };
   /** The drafting task's newest comment, or null when it has none. */
   lastComment: { author: string; body: string; createdAt: string } | null;
-  /** Each document linked to the step item. */
-  documents: { id: string; title: string; path: string; status: string }[];
+  /** Each document linked to the step item. `status` is null for a document that has none. */
+  documents: { id: string; title: string; path: string; status: string | null }[];
   /** Whether the reader is the task's assignee, the task is open, and the draft is not running. */
   mayAct: boolean;
 }
