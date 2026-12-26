@@ -44,9 +44,10 @@ RUN pip install --no-cache-dir \
     pylint \
     ipython
 
-# Set working directory
+# Where the agent runtime finds the global redis package
 ENV NODE_PATH=/usr/lib/node_modules
 
+# Set working directory
 WORKDIR /workspace
 
 # Optional: Copy requirements and install dependencies
@@ -57,7 +58,8 @@ WORKDIR /workspace
 # The user of a verifier's session. The runtime starts it through the one rule
 # below, and it has no rule of its own. The runtime's user joins the verifier's
 # group, never the reverse, and its home lets other users pass, to reach the
-# transcript folder.
+# transcript folder. The runtime ends a verifier's processes with /bin/kill,
+# which a slim Debian image has only with procps.
 # scripts/init-project.sh prints these lines for a project that lacks them.
 RUN if command -v apk > /dev/null; then \
         apk add --no-cache sudo \
@@ -66,7 +68,7 @@ RUN if command -v apk > /dev/null; then \
         && addgroup vertair verifier; \
     else \
         apt-get update \
-        && apt-get install -y --no-install-recommends sudo \
+        && apt-get install -y --no-install-recommends sudo procps \
         && rm -rf /var/lib/apt/lists/* \
         && useradd --system --user-group --no-create-home --shell /bin/sh verifier \
         && usermod -aG verifier vertair; \
