@@ -1049,8 +1049,11 @@ def _transition_status_core(work_item_id, new_status: str, *, actor: Optional[st
     if changed and item.parent_id:
         _recompute_parent_rollup(item.parent_id, actor, deploying=deploying)
     if changed and validity['baseline'] == 'done':
+        from . import release_check  # it imports this module
+
         _unblock_dependents(work_item_id, actor)
         story_gate.after_done(item)
+        release_check.after_done(item)
     if changed and item.type == 'release' and origin != write_gate.Origins.JIRA_WEBHOOK:
         # The first of `publish_release_event`'s two callers (REQ-10). The
         # other is `webhook_consumer.py`'s release handlers, which apply a

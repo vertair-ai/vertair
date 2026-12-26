@@ -23,6 +23,7 @@ urlpatterns = [
     path('api/work-items/<str:work_item_id>/release/request', releases.request_release),
     path('api/work-items/<str:work_item_id>/release/cancel', releases.cancel),
     path('api/work-items/<str:work_item_id>/release/approve', releases.approve),
+    path('api/work-items/<str:work_item_id>/release/check', releases.check),
     path('api/releases', releases.create),
     path('api/decisions', decisions.decisions),
     path('api/decisions/<uuid:decision_id>', decisions.decision),

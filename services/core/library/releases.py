@@ -1,6 +1,6 @@
 """
 A person's acts on a release through the library API (Release in Vertair
-REQ-01, REQ-07):
+REQ-01, REQ-07; Release Candidate Verdict REQ-06):
 
   POST /api/releases                          a release at `proposed`, from
                                               ``project`` and ``name``
@@ -10,6 +10,8 @@ REQ-01, REQ-07):
   POST /api/work-items/<id>/release/approve   the approval: the version, the
                                               notes and a decision on each
                                               criterion
+  POST /api/work-items/<id>/release/check     the candidate's check runs again;
+                                              ``status`` is the check's
 
 Each is authenticated as every library API call is (``library.auth``), and the
 actor is the session's person. ``status`` of a body is what the person saw, so
@@ -27,7 +29,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
 from workitems import acceptance as story_acceptance
-from workitems import readstore, release_approval, store
+from workitems import readstore, release_approval, release_check, store
 from workitems.assignment import ASSIGNABLE_USERS_GROUP
 from workitems.write_gate import WriteGateRejectedError
 
@@ -122,6 +124,11 @@ def request_release(request, caller, work_item_id):
 @library_view(['POST'])
 def cancel(request, caller, work_item_id):
     return _act(request, caller, work_item_id, release_approval.cancel)
+
+
+@library_view(['POST'])
+def check(request, caller, work_item_id):
+    return _act(request, caller, work_item_id, release_check.run_again)
 
 
 @csrf_exempt
