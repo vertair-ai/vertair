@@ -326,6 +326,22 @@ test("release-candidate takes the decision and the candidate from release-cut.sh
   assert.doesNotMatch(p.script, /rev-parse origin\/beta/);
 });
 
+test("release-candidate's failure comment names the build log and quotes the reason, such as the other release (Release in Vertair REQ-11)", async () => {
+  const p = pipelineOf(await renderedJobs(), 'release-candidate');
+  const post = p.script.slice(p.script.indexOf('failure {'));
+  assert.match(post, /reasonFile = "\$\{PROJECT_DIR\}\/\.git\/vertair-failure"/);
+  assert.match(post, /reason = fileExists\(reasonFile\) \? readFile\(reasonFile\)\.trim\(\) : ''/);
+  assert.match(fs.readFileSync(path.join(JENKINS_DIR, 'scripts', 'release-cut.sh'), 'utf8'), /> \.git\/vertair-failure/);
+  assert.match(post,
+    /env\.FAILURE_BODY = "Failed to cut a release candidate\. Build log: \$\{env\.BUILD_URL\}" \+ \(reason \? "\\n\\n" \+ reason : ''\)\n/);
+  const steps = p.sh.filter((s) => s.path[0] === 'post');
+  assert.equal(steps.length, 1);
+  assert.ok(!steps[0].values.includes('FAILURE_BODY') && !steps[0].values.includes('env.FAILURE_BODY'),
+    `the failure step interpolates the body into its sh text: ${shText(steps[0])}`);
+  assert.match(shText(steps[0]), /^\s*jq -n --arg body "\$FAILURE_BODY" '\{body: \$body\}' \| curl -sf -X POST\s/);
+  assert.match(shText(steps[0]), /"<WORKITEM_SERVICE_URL>\/admin\/work-items\/<WORK_ITEM_ID>\/comments"\s+-d @- \|\| true\s*$/);
+});
+
 test("pull-request-rebuild starts the pull request's build without waiting, or publishes its failure (Delivery Monitoring REQ-07)", async () => {
   const out = await renderedJobs();
   const p = pipelineOf(out, 'pull-request-rebuild');
