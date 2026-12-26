@@ -65,6 +65,31 @@ describe('REQ-05: one panel, by the drafting task’s status', () => {
     expect(within(p).getByRole('link', { name: 'PRD: Orders' })).toBeInTheDocument();
   });
 
+  it('done without a document: shows the last comment and says that no document is linked', async () => {
+    setup({ documents: [], lastComment: { ...QUESTION, body: 'I could not write the file.' } });
+    const p = await panel('The draft is ready to review');
+    expect(p.querySelector('[data-field="last-comment"]')).toHaveTextContent('I could not write the file.');
+    expect(within(p).getByText('No document yet.')).toBeInTheDocument();
+    expect(within(p).getByRole('button', { name: 'Send back' })).toBeInTheDocument();
+  });
+
+  it('done with a document: shows the document and no comment', async () => {
+    setup({ lastComment: { ...QUESTION, body: 'Here is the draft.' } });
+    const p = await panel('The draft is ready to review');
+    expect(within(p).getByRole('link', { name: 'PRD: Orders' })).toBeInTheDocument();
+    expect(p.querySelector('[data-field="last-comment"]')).toBeNull();
+    expect(within(p).queryByText('Here is the draft.')).toBeNull();
+  });
+
+  it('a document without a status: shows its path and no brackets', async () => {
+    setup({ documents: [{ ...DOC, status: null }] });
+    const p = await panel('The draft is ready to review');
+    const line = p.querySelector(`[data-document="${DOC.id}"]`)!;
+    expect(line).toHaveTextContent(`${DOC.title} ${DOC.path}`);
+    expect(line.textContent).not.toContain('(');
+    expect(line.querySelector('[data-field="status"]')).toBeNull();
+  });
+
   it.each(['in-progress', 'ready', 'proposed'])('%s: says the agent is working on the draft and offers no action', async (status) => {
     setup({ draftingTask: { ...REVIEW.draftingTask, status }, mayAct: false });
     const p = await panel('The agent is working on the draft');
@@ -150,7 +175,7 @@ describe('REQ-06: Finish review and Send back', () => {
     await user.click(send);
     await panel('The agent is working on the draft');
     expect(JSON.parse(String(posts(api)[0].body))).toEqual({ action: 'send-back', text: 'Add the risks.' });
-    expect(api.reviewWrites[0].comment).toBe(`Sent back by alice.\n${DOC.path} ${DOC.id}\nAdd the risks.`);
+    expect(api.reviewWrites[0].comment).toBe(`Sent back by alice.\n${DOC.path} (${DOC.id})\nAdd the risks.`);
     expect(screen.getByRole('dialog').querySelector('[data-field="status"]')).toHaveTextContent('done');
   });
 

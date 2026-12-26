@@ -34,10 +34,15 @@ function Documents({ documents }: { documents: PrdReview['documents'] }) {
           </a>{' '}
           <span data-field="path" className="break-all text-muted-foreground">
             {d.path}
-          </span>{' '}
-          <span data-field="status" className="text-muted-foreground">
-            ({d.status})
           </span>
+          {d.status !== null && (
+            <>
+              {' '}
+              <span data-field="status" className="text-muted-foreground">
+                ({d.status})
+              </span>
+            </>
+          )}
         </li>
       ))}
     </ul>
@@ -129,7 +134,10 @@ export function PrdReviewPanel({
         </a>{' '}
         <span data-field="drafting-status">({review.draftingTask.status})</span>
       </p>
-      {(state === 'question' || state === 'stopped') && <LastComment comment={review.lastComment} />}
+      {/* A finished draft with no document linked shows the comment too, so the person can see why and send it back. */}
+      {(state === 'question' || state === 'stopped' || (state === 'ready' && review.documents.length === 0)) && (
+        <LastComment comment={review.lastComment} />
+      )}
       {state !== 'working' && <Documents documents={review.documents} />}
       {offer && (
         <div className="flex flex-col gap-1">

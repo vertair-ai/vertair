@@ -324,12 +324,12 @@ export function mockApi(options: MockOptions = {}) {
       try {
         body = JSON.parse(String(req.body)) as typeof body;
       } catch {
-        return { status: 400, body: { error: 'BAD_REQUEST', message: 'Send a JSON object.' } };
+        return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send a JSON object.' } };
       }
       const sendBack = body.action === 'send-back';
       if ((body.action !== 'finish' && !sendBack) || (sendBack && (typeof body.text !== 'string' || body.text.trim() === '')))
-        return { status: 400, body: { error: 'BAD_REQUEST', message: 'Send {"action": "finish"}, or {"action": "send-back"} with a text that is not blank.' } };
-      if (index < 0 || found === undefined) return { status: 404, body: { error: 'NOT_A_REVIEW', message: 'There is no review task with this id.' } };
+        return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send {"action": "finish"}, or {"action": "send-back"} with a text that is not blank.' } };
+      if (index < 0 || found === undefined) return { status: 404, body: { error: 'NOT_A_REVIEW_TASK', message: 'There is no PRD review task with this id.' } };
       const listed = workItems[index];
       if (listed.assignee_user !== username) return { status: 403, body: { error: 'NOT_THE_ASSIGNEE', message: `Only ${listed.assignee_user ?? 'its assignee'} can review this draft.` } };
       const detail = () => ({ description: null, decision: null, commentable: true, ...options.details?.[id], ...workItems[index], comments: comments[id] ?? [], prdReview: reviews[id] }) as WorkItemDetail;
@@ -342,7 +342,7 @@ export function mockApi(options: MockOptions = {}) {
       let comment: string | null = null;
       let next = found;
       if (sendBack) {
-        comment = [`Sent back by ${username}.`, ...found.documents.map((d) => `${d.path} ${d.id}`), String(body.text)].join('\n');
+        comment = [`Sent back by ${username}.`, ...found.documents.map((d) => `${d.path} (${d.id})`), String(body.text)].join('\n');
         next = { ...found, draftingTask: { ...found.draftingTask, status: 'ready' }, lastComment: { author: username, body: comment, createdAt: '2026-12-26T10:00:00Z' } };
       }
       reviews[id] = { ...next, mayAct: false };
