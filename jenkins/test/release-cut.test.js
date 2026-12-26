@@ -654,6 +654,41 @@ test("REQ-11: a candidate that another release holds fails the job, and changes 
   assert.deepEqual(p.prs(), prs);
 });
 
+// The job's failure comment quotes .git/vertair-failure (jenkins-yaml-render.test.js).
+const failureFile = (p) => path.join(p.clone, '.git', 'vertair-failure');
+
+test("REQ-11: the job's failure comment gets the reason, with the title of the release that holds the pull request", async (t) => {
+  const p = project(t);
+  const pin = p.merged(1, 'feature/one');
+  p.beta(pin);
+  const first = await job(p, { release: OTHER_RELEASE });
+  assert.equal(first.open.status, 0, first.open.stderr);
+  assert.equal(fs.existsSync(failureFile(p)), false, 'a cut that succeeds leaves no reason');
+  const r = await job(p);
+  assert.notEqual(r.open.status, 0);
+  const reason = `cannot use release/${pin} for release ${RELEASE}: `
+    + `its open pull request #1 belongs to another release: Release ${OTHER_RELEASE}: release/${pin}`;
+  assert.equal(fs.readFileSync(failureFile(p), 'utf8'), `${reason}\n`);
+  assert.ok(r.open.stderr.endsWith(`\nrelease-cut.sh: ${reason}\n`), `the build log keeps the same line: ${r.open.stderr}`);
+});
+
+test('REQ-11: a reason given inside a command substitution reaches the failure comment too', async (t) => {
+  const p = project(t);
+  const tip = p.merged(1, 'feature/one');
+  p.beta(tip);
+  p.deployed(tip);
+  const git = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  p.checkout();
+  fs.writeFileSync(path.join(p.root, 'bin', 'git'), `#!/usr/bin/env bash
+if [[ $1 == ls-remote && "$*" == *${DEPLOYED_REF}* ]]; then echo "fatal: unable to access" >&2; exit 128; fi
+exec ${git} "$@"
+`, { mode: 0o755 });
+  const r = await job(p);
+  assertNoCallAndNoCut(p, r);
+  assert.equal(fs.readFileSync(failureFile(p), 'utf8'),
+    `could not read ${DEPLOYED_REF} from origin (git ls-remote exited 128)\n`);
+});
+
 test('REQ-11: a second release can cut the same candidate once the first is cancelled and torn down', async (t) => {
   const p = project(t);
   const pin = p.merged(1, 'feature/one');

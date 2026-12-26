@@ -230,11 +230,16 @@ jobs:
                 post {
                   failure {
                     script {
+                      // The comment quotes the reason that release-cut.sh left in the
+                      // clone, such as the other release that holds the pull request.
+                      def reasonFile = "^${PROJECT_DIR}/.git/vertair-failure"
+                      def reason = fileExists(reasonFile) ? readFile(reasonFile).trim() : ''
+                      env.FAILURE_BODY = "Failed to cut a release candidate. Build log: ^${env.BUILD_URL}" + (reason ? "\\n\\n" + reason : '')
                       sh """
-                        curl -sf -X POST \\
+                        jq -n --arg body "\\$FAILURE_BODY" '{body: \\$body}' | curl -sf -X POST \\
                           -H 'Content-Type: application/json' \\
                           "\$WORKITEM_SERVICE_URL/admin/work-items/^${WORK_ITEM_ID}/comments" \\
-                          -d '{"body": "Failed to cut a release candidate. Build log: ^${env.BUILD_URL}"}' || true
+                          -d @- || true
                       """
                     }
                   }

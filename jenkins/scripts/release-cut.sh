@@ -24,6 +24,9 @@
 # Every fact that cannot be read ends the script with an error, so that the job
 # fails and cuts nothing.
 #
+# A step that stops writes its reason to .git/vertair-failure in the clone. The
+# job's failure comment quotes it.
+#
 # Requires: git, gh, jq and curl.
 set -euo pipefail
 export LC_ALL=C GIT_TERMINAL_PROMPT=0
@@ -32,7 +35,11 @@ DEPLOYED_REF=refs/vertair/beta-deployed
 DEFINITION_OF_DONE=docs/release-definition-of-done.md
 DESKTOP_WORKFLOW=.github/workflows/build-desktop.yml
 
+# The reason goes to a file and not to stdout, so it is kept when fail runs
+# inside a command substitution: the subshell writes the same file. A file that
+# cannot be written changes neither the output nor the exit code.
 fail() {
+  { printf '%s\n' "$*" > .git/vertair-failure; } 2> /dev/null || true
   printf 'release-cut.sh: %s\n' "$*" >&2
   exit 1
 }
