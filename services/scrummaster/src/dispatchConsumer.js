@@ -132,7 +132,20 @@ function issueLikeFromCanonical(full, mode = null) {
       ? { artifactId: full.specification_link.artifact_id, requirementId: full.specification_link.requirement_id }
       : null,
     artifactLinks: (full.artifact_links || []).map(l => l.artifact_id),
+    // Decisions in the UI REQ-08: the answered decisions that affect the item,
+    // from Core's full read. An absent array is an empty one.
+    affectedByDecisions: affectedByDecisionsOf(full),
   };
+}
+
+function affectedByDecisionsOf(full) {
+  return Array.isArray(full && full.affectedByDecisions) ? full.affectedByDecisions : [];
+}
+
+// Whether the read shows a `blocks` link to the item: the item admission reads
+// the blockers of (admission.js's readBlockers).
+function hasBlockerLink(full) {
+  return (full.links || []).some(link => link.link_type === 'blocks' && String(link.to_work_item_id) === String(full.id));
 }
 
 // Whether every dispatch of the work item gets the full task prompt. The
@@ -641,6 +654,16 @@ async function passGate(full, refusalKey, attempt) {
 // `## DISPATCH` block's terms and, for a PM Agent, its own sections.
 async function preparedIssueLike(full, prepared) {
   const issueLike = await issueLikeFor(full);
+  // The first read is older than admission's read of the blockers, so a
+  // decision that closed between the two, and so released the item, is not in
+  // its array. When the item has a blocker, it is read once more, after
+  // admission, and only the array is taken from that read; everything else in
+  // the prompt stays from the first (Decisions in the UI REQ-08). A second
+  // read that finds no item keeps the first read's array.
+  if (hasBlockerLink(full)) {
+    const again = await canonicalWorkItems.getWorkItem(full.id, { full: true });
+    if (again) issueLike.affectedByDecisions = affectedByDecisionsOf(again);
+  }
   issueLike.dispatch = prepared.dispatch;
   if (prepared.pm) issueLike.pm = prepared.pm;
   if (prepared.beta) issueLike.beta = prepared.beta;
