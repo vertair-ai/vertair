@@ -222,7 +222,7 @@ export default function App() {
         <main className="min-h-0 flex-1 overflow-auto">
           {route.view === 'overview' && <Overview username={username} />}
           {route.view === 'tasks' && <TaskView route={route} go={go} />}
-          {route.view === 'decisions' && <DecisionsView route={route} go={go} answers={answers} />}
+          {route.view === 'decisions' && <DecisionsView route={route} go={go} answers={answers} username={username} onClosed={onAnswered} />}
           {route.view === 'graph' && <OntologyView route={route} go={go} />}
           {route.view === 'workflow' && <WorkflowView route={route} go={go} />}
           {route.view === 'prototypes' && <PrototypeView route={route} go={go} />}

@@ -25,6 +25,9 @@ const card = () =>
     return el!;
   });
 
+/** The list behind the modal shows the same controls, so the queries stay inside the card. */
+const inCard = () => within(document.querySelector<HTMLElement>('[data-slot="decision-card"]')!);
+
 const follows = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
 const clipboard = (writeText: (text: string) => Promise<void>) => Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
@@ -53,7 +56,7 @@ describe('REQ-05: the card shows the affected items', () => {
   it('opens the affected item from its name, and Back returns to the decision', async () => {
     const { user } = setup(decision('d1', { affects: [STORY] }));
     await card();
-    await user.click(screen.getByRole('link', { name: STORY.name }));
+    await user.click(inCard().getByRole('link', { name: STORY.name }));
     expect(await screen.findByRole('dialog', { name: STORY.name })).toBeInTheDocument();
     expect(window.location.hash).toContain(`item=${STORY.id}`);
     window.history.back();
@@ -66,7 +69,7 @@ describe('REQ-05: the card shows the affected items', () => {
     await card();
     const writeText = vi.fn(() => Promise.resolve());
     clipboard(writeText);
-    const control = screen.getByRole('button', { name: `Copy the UUID of ${STORY.name}` });
+    const control = inCard().getByRole('button', { name: `Copy the UUID of ${STORY.name}` });
     await user.click(control);
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(writeText).toHaveBeenCalledWith(STORY.id);
@@ -77,7 +80,7 @@ describe('REQ-05: the card shows the affected items', () => {
     const { user } = setup(decision('d1', { affects: [STORY] }));
     const el = await card();
     clipboard(() => Promise.reject(new DOMException('denied', 'NotAllowedError')));
-    const control = screen.getByRole('button', { name: `Copy the UUID of ${STORY.name}` });
+    const control = inCard().getByRole('button', { name: `Copy the UUID of ${STORY.name}` });
     await user.click(control);
     await waitFor(() => expect(control).toHaveTextContent('Copy refused: select the UUID'));
     expect(el.querySelector('[data-field="uuid"]')!.textContent).toBe(STORY.id);
@@ -94,7 +97,7 @@ describe('REQ-05: the card shows the affected items', () => {
   it('puts no interactive element inside another', async () => {
     setup(answered('d1', '2', 'ready', { affects: [STORY, TASK] }));
     const el = await card();
-    await screen.findByRole('button', { name: 'Mark done' });
+    await inCard().findByRole('button', { name: 'Mark done' });
     const interactive = [...el.querySelectorAll('a, button, input, select, textarea')];
     expect(interactive.length).toBeGreaterThan(4);
     for (const e of interactive) expect(e.parentElement!.closest('a, button')).toBeNull();

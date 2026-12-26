@@ -22,7 +22,9 @@ const card = () =>
     return el!;
   });
 const outcome = () => screen.getByRole('region', { name: 'Outcome' });
-const markDone = () => screen.queryByRole('button', { name: 'Mark done' });
+/** The list behind the modal shows the same controls, so the queries stay inside the card. */
+const inCard = () => within(document.querySelector<HTMLElement>('[data-slot="decision-card"]')!);
+const markDone = () => inCard().queryByRole('button', { name: 'Mark done' });
 
 describe('canMarkDone: the one reading that the card and the list share', () => {
   const absent: [string, Decision, string?, boolean?][] = [
@@ -66,13 +68,13 @@ describe('REQ-06: the card offers "Mark done"', () => {
   ])('is present for %s', async (_, seed) => {
     setup(seed);
     await card();
-    expect(await screen.findByRole('button', { name: 'Mark done' })).toBeEnabled();
+    expect(await inCard().findByRole('button', { name: 'Mark done' })).toBeEnabled();
   });
 
   it('closes at once with an empty object, keeps "Answer taken", says the decision is closed, and the control goes', async () => {
     const { core, user } = setup(answered('d1', '2'));
     await card();
-    await user.click(await screen.findByRole('button', { name: 'Mark done' }));
+    await user.click(await inCard().findByRole('button', { name: 'Mark done' }));
     await waitFor(() => expect(outcome()).toHaveTextContent('This decision is closed.'));
     expect(core.closes).toEqual([{ id: 'd1', body: {} }]);
     expect(outcome()).toHaveTextContent('Answer taken: option 2.');
@@ -84,7 +86,7 @@ describe('REQ-06: the card offers "Mark done"', () => {
     const { core, user } = setup(answered('d1', '2', 'done'));
     await card();
     expect(outcome()).toHaveTextContent('No decision record was written.');
-    await user.click(await screen.findByRole('button', { name: 'Mark done' }));
+    await user.click(await inCard().findByRole('button', { name: 'Mark done' }));
     await waitFor(() => expect(outcome()).toHaveTextContent('This decision is closed.'));
     expect(core.closes).toHaveLength(1);
     expect(outcome()).toHaveTextContent('Answer taken: option 2. No decision record was written.');
@@ -99,7 +101,7 @@ describe('REQ-06: the card offers "Mark done"', () => {
       if (req.path.endsWith('/done')) await held;
       return undefined;
     });
-    const control = await screen.findByRole('button', { name: 'Mark done' });
+    const control = await inCard().findByRole('button', { name: 'Mark done' });
     await user.click(control);
     await waitFor(() => expect(control).toBeDisabled());
     await user.click(control);
@@ -117,8 +119,8 @@ describe('REQ-06: the card offers "Mark done"', () => {
     const { core, user } = setup(answered('d1', '2'));
     await card();
     core.first((req) => (req.path.endsWith('/done') ? { status: 409, body: { error: 'GATE', message: 'The project write gate is closed.' } } : undefined));
-    await user.click(await screen.findByRole('button', { name: 'Mark done' }));
-    const slot = document.querySelector<HTMLElement>('[data-slot="mark-done"]')!;
+    await user.click(await inCard().findByRole('button', { name: 'Mark done' }));
+    const slot = document.querySelector<HTMLElement>('[data-slot="decision-card"] [data-slot="mark-done"]')!;
     expect(await within(slot).findByRole('alert')).toHaveTextContent('The project write gate is closed.');
     expect(markDone()).toBeEnabled();
     expect(outcome()).not.toHaveTextContent('This decision is closed.');
@@ -131,7 +133,7 @@ describe('REQ-06: the card offers "Mark done"', () => {
       if (req.path.endsWith('/done')) throw new TypeError('Failed to fetch');
       return undefined;
     });
-    await user.click(await screen.findByRole('button', { name: 'Mark done' }));
+    await user.click(await inCard().findByRole('button', { name: 'Mark done' }));
     expect(await screen.findByText(/No reply arrived, so the decision may not have been closed/)).toBeInTheDocument();
   });
 });
