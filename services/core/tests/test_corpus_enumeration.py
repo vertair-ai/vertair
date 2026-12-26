@@ -158,7 +158,7 @@ def test_affects_req08_an_item_with_an_answered_closed_decision_keeps_its_record
     affected = make_work_item(project=PROJECT)
     decision = make_work_item(project=PROJECT, status='ready', assigneeUser='decider',
                               description='Question key: k-1\n### Decision 1: Which store?')
-    task = make_work_item(project=PROJECT, status='proposed', assigneeAgentId='pm-adjudicating-agent')
+    task = make_work_item(project=PROJECT)
     store.create_link(task.id, decision.id, 'records')
     store.create_link(decision.id, affected.id, 'blocks')
     store.append_comment(decision.id, 'decider', '1. keep it')

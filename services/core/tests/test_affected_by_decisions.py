@@ -20,6 +20,7 @@ from django.test import Client
 from django.test.utils import CaptureQueriesContext
 
 from library.decision_affects import affected_by_decisions, block_of
+from tests.test_library_app_support import lib  # noqa: F401 (fixture)
 from tests.test_library_decisions import describe, re_present, read_decision, record_answer
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status
 from workitems import project_config, store
@@ -284,15 +285,19 @@ def test_req08_the_full_serializer_does_not_add_the_key(alice):
     assert 'affectedByDecisions' not in serialize_work_item_full(readstore.get_work_item_full(item))
 
 
-def test_req08_no_workitems_module_imports_library_when_it_loads():
-    """``library`` imports ``workitems``, so ``workitems`` imports ``library``
-    only inside a function."""
+def test_req08_no_workitems_module_imports_the_decision_modules_when_it_loads():
+    """``library.decisions`` and ``library.decision_affects`` import
+    ``workitems``, so ``workitems`` imports them only inside a function."""
     root = Path(__file__).resolve().parents[1] / 'workitems'
     offenders = []
     for path in root.rglob('*.py'):
         for node in ast.parse(path.read_text()).body:
-            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                     else [node.module or ''] if isinstance(node, ast.ImportFrom) else [])
-            if any(name == 'library' or name.startswith('library.') for name in names):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [f'{node.module}.{alias.name}' for alias in node.names] + [node.module or '']
+            else:
+                continue
+            if any(name.startswith('library.decision') for name in names):
                 offenders.append(str(path.relative_to(root)))
     assert offenders == []
