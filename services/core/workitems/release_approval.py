@@ -157,7 +157,7 @@ def approve(release_id, *, person: str, status: str, candidate_sha: str, version
         raise refuse('ALREADY_APPROVED', 'The release was approved before, and an approval never changes. Cancel it '
                                          'and request a new one.')
     detail = _detail(release)
-    if detail is None or detail.contents is None:
+    if not releases.has_contents(detail):
         raise refuse('NO_CONTENTS', 'The release has no recorded contents. Cancel it and request a new one.')
     if candidate_sha != detail.candidate_sha:
         raise refuse('CANDIDATE_CHANGED', 'The candidate is not the one that was shown. Read the release again.')
@@ -198,7 +198,7 @@ def _approval_refusal(release: WorkItem, detail: Optional[WorkItemReleaseDetail]
                 f'a release.')
     if acceptance.newest_accepting(release.id) is not None:
         return 'The release was approved before. Cancel it and request a new one.'
-    if detail is None or detail.contents is None:
+    if not releases.has_contents(detail):
         return 'The release has no recorded contents. Cancel it and request a new one.'
     return release_check.unfinished(detail, check)
 

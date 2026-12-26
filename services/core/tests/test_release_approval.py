@@ -461,6 +461,17 @@ def test_req07_a_release_without_recorded_contents_is_not_approved(alice):
     assert not shown['canApprove'] and 'contents' in shown['reason'] and shown['canCancel']
 
 
+def test_req07_a_candidate_with_the_contents_of_another_commit_is_not_approved(alice):
+    """After a rollback, an older version's report changes the candidate and
+    leaves the rest of the cut."""
+    release = in_review(definitionOfDone=DEFINITION)
+    WorkItemReleaseDetail.objects.filter(work_item_id=release).update(candidate_sha='d' * 40)
+    before, shown = stored(), read(alice, release)
+    assert_refused(approve(alice, release, candidateSha='d' * 40), before, 409, 'NO_CONTENTS')
+    assert not shown['canApprove'] and 'no recorded contents' in shown['reason'] and shown['canCancel']
+    assert releases.check_id(WorkItemReleaseDetail.objects.get(work_item_id=release)) is None, 'no check starts'
+
+
 def test_req07_a_release_with_no_detail_is_not_approved(alice):
     release = make('A release', type_='release', status='in-review')
     before = stored()

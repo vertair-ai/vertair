@@ -214,6 +214,7 @@ def _contents(found: Contained, facts: CutFacts) -> dict:
         return {'id': str(item.id), 'name': item.display_name, 'status': item.status}
 
     return {
+        'candidateSha': facts.candidate_sha,
         'stories': [entry(story) for story in found.stories],
         'items': [entry(item) for item in found.items],
         'pullRequests': [{'url': each.url, 'commit': each.commit, 'branch': each.branch}
@@ -306,10 +307,19 @@ def criteria_of(stories: list[WorkItem], definition_of_done: Optional[str]) -> l
     return list(dict.fromkeys(lines))
 
 
+def has_contents(detail: Optional[WorkItemReleaseDetail]) -> bool:
+    """Whether the release's recorded contents are those of its candidate. A
+    release of Vertair from before the cut writes a candidate alone, so after a
+    rollback the contents can be another commit's, and then they count as none."""
+    return (detail is not None and detail.contents is not None
+            and detail.contents.get('candidateSha') == detail.candidate_sha)
+
+
 def check_id(detail: Optional[WorkItemReleaseDetail]) -> Optional[uuid.UUID]:
     """The id of the check of this release's candidate, or None when there is
-    no candidate or no criterion to check. Every reader takes it from here."""
-    if detail is None or not detail.candidate_sha or not detail.criteria:
+    no candidate with recorded contents or no criterion to check. Every reader
+    takes it from here."""
+    if not has_contents(detail) or not detail.candidate_sha or not detail.criteria:
         return None
     return uuid.uuid5(detail.work_item_id, detail.candidate_sha)
 
