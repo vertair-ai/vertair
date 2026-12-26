@@ -14,6 +14,18 @@ export interface DecisionAnswer {
   relayedBy: string | null;
 }
 
+/** How a decision bears on an item it affects. */
+export type AffectsLink = 'blocks' | 'relates-to';
+
+/** One item a decision affects, as the decision read gives it. */
+export interface AffectedItem {
+  id: string;
+  name: string;
+  type: string;
+  status: string;
+  link: AffectsLink;
+}
+
 /** A decision as GET /api/decisions and GET /api/decisions/<id> return it: the work item's fields and these. */
 export interface Decision extends WorkItem {
   /** The number a person says and types (REQ-13): 1, 2, 3 across the installation. An older Core sends none. */
@@ -29,6 +41,8 @@ export interface Decision extends WorkItem {
   record: { id: string; chosenOptionNumber: number; whatHappens: string; reason: string } | null;
   /** The id of the decision that puts this one again, or null. */
   rePresentedBy: string | null;
+  /** The items the decision affects, in Core's order. An older Core sends none. */
+  affects?: AffectedItem[];
 }
 
 export interface DecisionQuery {
@@ -64,6 +78,11 @@ export type DecisionChoice = { option: number; reason: string } | { own: string 
 export function answerDecision(id: string, choice: DecisionChoice): Promise<Decision> {
   const body = 'own' in choice ? { own: choice.own } : choice.reason.trim() === '' ? { option: choice.option } : choice;
   return postJson<Decision>(`/api/decisions/${encodeURIComponent(id)}/answer`, body);
+}
+
+/** Closes a decision that its User Assignee has answered (REQ-06 of the affects brief). Resolves the decision as it then reads. */
+export function markDecisionDone(id: string): Promise<Decision> {
+  return postJson<Decision>(`/api/decisions/${encodeURIComponent(id)}/done`, {});
 }
 
 /** "Decision N" for a decision that has a number, else null: an older Core sends none (REQ-13). */

@@ -1,0 +1,137 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import type { Decision } from '../../platform/decisions';
+import { mockApi, renderApp } from '../../testing/mockApi';
+import { canMarkDone } from './MarkDone';
+import { answered, decision, mockDecisions } from './mockDecisions';
+
+/** REQ-06 of the affects brief, the interface's part: who sees "Mark done", and what the card does with a close. */
+
+const RECORD = { id: 'r1', chosenOptionNumber: 2, whatHappens: 'Move to Postgres', reason: 'fits' };
+
+function setup(seed: Decision) {
+  const api = mockApi();
+  const core = mockDecisions(api, [seed]);
+  const user = renderApp(`#/decisions?item=${seed.id}`);
+  return { api, core, user };
+}
+
+const card = () =>
+  waitFor(() => {
+    const el = document.querySelector<HTMLElement>('[data-slot="decision-card"]');
+    expect(el?.querySelector('[data-field="outcome"]')).toBeInstanceOf(HTMLElement);
+    return el!;
+  });
+const outcome = () => screen.getByRole('region', { name: 'Outcome' });
+const markDone = () => screen.queryByRole('button', { name: 'Mark done' });
+
+describe('canMarkDone: the one reading that the card and the list share', () => {
+  const absent: [string, Decision, string?, boolean?][] = [
+    ['an open outcome', decision('o')],
+    ['Need more info', answered('n', '4')],
+    ['Need more info with a reason', answered('n', '4. What does it cost?')],
+    ['an answer that names no option', answered('x', 'Whatever is cheaper')],
+    ['another person', answered('b', '2'), 'bob'],
+    ['a closed decision', answered('c', '2', 'done', { status: 'done' }), 'alice', true],
+  ];
+  it.each(absent)('withholds the control for %s', (_, d, user = 'alice', closed = false) => expect(canMarkDone(d, user, closed)).toBe(false));
+
+  const present: [string, Decision][] = [
+    ['option 2', answered('p', '2. It fits the budget.')],
+    ['an own answer', answered('p', 'Own answer: Postgres, but only after the audit')],
+    ['a recorded decision that is still open', answered('p', '2', 'done', { outcome: 'recorded', record: RECORD })],
+    ['a re-presented one', answered('p', '4', 'done', { outcome: 're-presented', rePresentedBy: 'newer' })],
+    ['option 2 after the record task ended without a record', answered('p', '2', 'done')],
+  ];
+  it.each(present)('offers the control for %s', (_, d) => expect(canMarkDone(d, 'alice', false)).toBe(true));
+});
+
+describe('REQ-06: the card offers "Mark done"', () => {
+  it.each([
+    ['an open outcome', decision('d1')],
+    ['Need more info', answered('d1', '4')],
+    ['an answer that names no option', answered('d1', 'maybe later')],
+    ['another person', answered('d1', '2', 'ready', { assignee_user: 'bob' })],
+    ['a closed decision', answered('d1', '2', 'done', { status: 'done' })],
+  ])('is absent for %s', async (_, seed) => {
+    setup(seed);
+    await card();
+    expect(markDone()).toBeNull();
+  });
+
+  it.each([
+    ['option 2', answered('d1', '2')],
+    ['an own answer', answered('d1', 'Own answer: later')],
+    ['a recorded decision that is still open', answered('d1', '2', 'done', { outcome: 'recorded', record: RECORD })],
+    ['a re-presented one', answered('d1', '4', 'done', { outcome: 're-presented', rePresentedBy: 'd2' })],
+  ])('is present for %s', async (_, seed) => {
+    setup(seed);
+    await card();
+    expect(await screen.findByRole('button', { name: 'Mark done' })).toBeEnabled();
+  });
+
+  it('closes at once with an empty object, keeps "Answer taken", says the decision is closed, and the control goes', async () => {
+    const { core, user } = setup(answered('d1', '2'));
+    await card();
+    await user.click(await screen.findByRole('button', { name: 'Mark done' }));
+    await waitFor(() => expect(outcome()).toHaveTextContent('This decision is closed.'));
+    expect(core.closes).toEqual([{ id: 'd1', body: {} }]);
+    expect(outcome()).toHaveTextContent('Answer taken: option 2.');
+    expect(markDone()).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('stays for option 2 after the record task ended without a record, and the close then succeeds', async () => {
+    const { core, user } = setup(answered('d1', '2', 'done'));
+    await card();
+    expect(outcome()).toHaveTextContent('No decision record was written.');
+    await user.click(await screen.findByRole('button', { name: 'Mark done' }));
+    await waitFor(() => expect(outcome()).toHaveTextContent('This decision is closed.'));
+    expect(core.closes).toHaveLength(1);
+    expect(outcome()).toHaveTextContent('Answer taken: option 2. No decision record was written.');
+  });
+
+  it('is disabled while the write runs, and then reads the decision, the item and the list again', async () => {
+    const { api, core, user } = setup(answered('d1', '2'));
+    await card();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    core.first(async (req) => {
+      if (req.path.endsWith('/done')) await held;
+      return undefined;
+    });
+    const control = await screen.findByRole('button', { name: 'Mark done' });
+    await user.click(control);
+    await waitFor(() => expect(control).toBeDisabled());
+    await user.click(control);
+    const before = api.requests.length;
+    release();
+    await waitFor(() => expect(outcome()).toHaveTextContent('This decision is closed.'));
+    expect(core.closes).toHaveLength(1);
+    await waitFor(() => {
+      const paths = api.requests.slice(before).map((r) => `${r.method} ${r.path.split('?')[0]}`);
+      for (const p of ['GET /api/decisions/d1', 'GET /api/work-items/d1', 'GET /api/decisions']) expect(paths).toContain(p);
+    });
+  });
+
+  it("shows Core's refusal beside the control, and the decision stays open", async () => {
+    const { core, user } = setup(answered('d1', '2'));
+    await card();
+    core.first((req) => (req.path.endsWith('/done') ? { status: 409, body: { error: 'GATE', message: 'The project write gate is closed.' } } : undefined));
+    await user.click(await screen.findByRole('button', { name: 'Mark done' }));
+    const slot = document.querySelector<HTMLElement>('[data-slot="mark-done"]')!;
+    expect(await within(slot).findByRole('alert')).toHaveTextContent('The project write gate is closed.');
+    expect(markDone()).toBeEnabled();
+    expect(outcome()).not.toHaveTextContent('This decision is closed.');
+  });
+
+  it('says so when no reply arrives', async () => {
+    const { core, user } = setup(answered('d1', '2'));
+    await card();
+    core.first((req) => {
+      if (req.path.endsWith('/done')) throw new TypeError('Failed to fetch');
+      return undefined;
+    });
+    await user.click(await screen.findByRole('button', { name: 'Mark done' }));
+    expect(await screen.findByText(/No reply arrived, so the decision may not have been closed/)).toBeInTheDocument();
+  });
+});

@@ -2,7 +2,7 @@ import { MENU } from './mockDecisions';
 
 /**
  * One answered decision, key for key and in the order in which Core sends it: `library_work_items` and
- * `serialize_comment`, and what the two reads add to them (`library/work_items.py`, `library/decisions.py`). The mocks
+ * `serialize_comment`, and what the two reads add to them, `affects` last as the contract of the affects brief gives it (`library/work_items.py`, `library/decisions.py`). The mocks
  * hold only the fields that the UI uses; this holds them all.
  */
 const ID = '6f1d2c3b-4a59-4e68-8f70-1b2c3d4e5f60';
@@ -49,6 +49,7 @@ export const CORE_DECISION = {
   recordTask: { id: 'd4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70', status: 'ready', statusSince: '2026-12-21T09:30:00.654321+00:00' },
   record: null,
   rePresentedBy: null,
+  affects: [{ id: '8b9c0d1e-2f3a-4b4c-9d5e-6f7a8b9c0d1e', name: 'Orders survive a restart', type: 'story', status: 'blocked', link: 'blocks' as const }],
 };
 
 /** `GET /api/work-items/<id>` for the same decision. */
