@@ -50,9 +50,10 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       and run its check again (Release in Vertair
                                       REQ-01, REQ-07;
                                       ``library.releases`` lists them)
-  /api/decisions...                   the decisions: the list, one decision, a put
-                                      and an answer (Decision Card REQ-01, REQ-06,
-                                      REQ-09; ``library.decisions`` lists them)
+  /api/decisions...                   the decisions: the list, one decision, a put,
+                                      an answer and the close (Decision Card REQ-01,
+                                      REQ-06, REQ-09; Decision Affects REQ-06;
+                                      ``library.decisions`` lists them)
   /api/chat/sessions...               the six chat routes (Chat Panel REQ-02;
                                       ``library.chat`` lists them)
   GET  /api/search                    decisions, work items and documents by the
