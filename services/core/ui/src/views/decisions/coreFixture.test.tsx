@@ -30,6 +30,9 @@ describe("what Core's serializers send", () => {
     expect(text).not.toHaveTextContent('Question key');
     expect(within(d).getByRole('region', { name: 'Earlier comments' }).querySelectorAll('[data-comment]')).toHaveLength(1);
     expect(d.querySelectorAll('[data-option]')).toHaveLength(0);
+    const affected = within(d).getByRole('region', { name: 'Affected items' });
+    expect(within(affected).getByRole('link', { name: 'Orders survive a restart' })).toBeInTheDocument();
+    expect(affected).toHaveTextContent(/Blocks.*story.*blocked.*8b9c0d1e-2f3a-4b4c-9d5e-6f7a8b9c0d1e/);
     expect(within(d).queryByRole('form', { name: 'Add a comment' })).toBeNull();
     expect(await screen.findByRole('link', { name: /Which database/, hidden: true })).toHaveTextContent('Answer taken: option 2. Waiting to be recorded');
   });

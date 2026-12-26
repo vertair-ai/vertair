@@ -5,7 +5,7 @@ import type { MockApi } from '../../testing/mockApi';
 /**
  * A stand-in for Core's decision routes as Decision Card REQ-01, REQ-02, REQ-06, REQ-13 and REQ-14 state them: the list
  * and its three parameters, the one read with its number, and the answer write, by option or in the person's own words,
- * with its refusals. It also serves each decision's work item read, whose
+ * with its refusals, and the close by its User Assignee (REQ-06 of the affects brief), with the refusals in Core's order. It also serves each decision's work item read, whose
  * `decision` and `commentable` follow Work Item Modal REQ-03 and REQ-05. The card and its calls run for real; only Core is replaced.
  */
 export const MENU = [
@@ -62,6 +62,7 @@ export const decision = (id: string, patch: Partial<Decision> = {}): Decision =>
   recordTask: { id: `${id}-task`, status: 'proposed', statusSince: '2026-12-20T09:00:00Z' },
   record: null,
   rePresentedBy: null,
+  affects: [],
   ...patch,
 });
 
@@ -83,6 +84,8 @@ export function mockDecisions(api: MockApi, seed: Decision[], options: { closedS
   const isClosed = (d: Decision) => [...CLOSED, ...(options.closedStatuses ?? [])].includes(d.status);
   /** The body of each answer request, in order. */
   const answers: { id: string; body: unknown }[] = [];
+  /** The body of each close request, in order. */
+  const closes: { id: string; body: unknown }[] = [];
 
   /** Answers that a test puts ahead of these; the mocked API asks its overrides in the order they were added. */
   type Override = Parameters<MockApi['on']>[0];
@@ -116,11 +119,24 @@ export function mockDecisions(api: MockApi, seed: Decision[], options: { closedS
       decisions.set(d.id, { ...d, comments: [...d.comments, c] });
       return json(201, c);
     }
-    const one = /^\/api\/decisions\/([^/]+)(\/answer)?$/.exec(url.pathname);
+    const one = /^\/api\/decisions\/([^/]+)(\/answer|\/done)?$/.exec(url.pathname);
     if (one === null) return undefined;
     const d = decisions.get(one[1]);
     if (d === undefined) return refuse(404, 'NOT_A_DECISION', 'There is no decision with this id.');
     if (one[2] === undefined) return json(200, d);
+    if (one[2] === '/done') {
+      const body = JSON.parse(String(req.body)) as unknown;
+      closes.push({ id: d.id, body });
+      if (req.headers.get('X-CSRFToken') === null) return json(403, { error: 'CSRF' });
+      // Core's order: the body, the person, a decision already closed, then one with neither answer nor record.
+      if (typeof body !== 'object' || body === null || Array.isArray(body) || Object.keys(body).length > 0) return refuse(400, 'BAD_REQUEST', 'Send an empty JSON object.');
+      if (d.assignee_user !== api.username) return refuse(403, 'NOT_THE_ASSIGNEE', `Only ${d.assignee_user} can close this decision.`);
+      if (isClosed(d)) return json(200, d);
+      if (d.answer === null && d.record === null) return refuse(409, 'NOT_ANSWERED_YET', 'This decision has no answer yet, so it cannot be closed.');
+      const next: Decision = { ...d, status: 'done' };
+      decisions.set(d.id, next);
+      return json(200, next);
+    }
     const body = JSON.parse(String(req.body)) as { option?: unknown; reason?: unknown; own?: unknown };
     answers.push({ id: d.id, body });
     if (req.headers.get('X-CSRFToken') === null) return json(403, { error: 'CSRF' });
@@ -147,6 +163,7 @@ export function mockDecisions(api: MockApi, seed: Decision[], options: { closedS
 
   return {
     answers,
+    closes,
     first: (o: Override) => void ahead.push(o),
     /** Changes a decision behind the page's back, as another session or tab does. */
     change: (id: string, patch: Partial<Decision>) => void decisions.set(id, { ...decisions.get(id)!, ...patch }),
