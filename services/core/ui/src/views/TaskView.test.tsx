@@ -594,6 +594,13 @@ describe('REQ-01: create a release', () => {
 });
 
 describe('the New PRD control (New PRD REQ-03)', () => {
+  test('shows without any work item, and then names no project', async () => {
+    mockApi({ username: 'alice', workItems: [] });
+    renderApp('#/tasks');
+    await screen.findByText('No work items.');
+    expect(screen.getByRole('link', { name: 'New PRD' })).toHaveAttribute('href', '#/new-prd');
+  });
+
   test("opens the form at #/new-prd with the board's project", async () => {
     const { api, user } = await open('#/tasks?project=beta');
     const link = screen.getByRole('link', { name: 'New PRD' });
