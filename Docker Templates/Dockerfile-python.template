@@ -23,6 +23,7 @@ RUN apt-get update && apt-get install -y \
     git \
     vim \
     nano \
+    tini \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
       | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
@@ -34,7 +35,7 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Claude Code CLI globally
-RUN npm install -g @anthropic-ai/claude-code redis
+RUN npm install -g @anthropic-ai/claude-code redis pm2
 
 # Install common Python development tools
 RUN pip install --no-cache-dir \
@@ -44,7 +45,7 @@ RUN pip install --no-cache-dir \
     ipython
 
 # Set working directory
-ENV NODE_PATH=/usr/local/lib/node_modules
+ENV NODE_PATH=/usr/lib/node_modules
 
 WORKDIR /workspace
 
