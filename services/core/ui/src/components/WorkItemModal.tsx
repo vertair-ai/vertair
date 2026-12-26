@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type FormEvent, type KeyboardEvent } from 'react';
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
-import { announceWorkItem, parkedOf, postComment, readWorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
+import { announceWorkItem, parkedOf, postComment, readWorkItem, type WorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
 import { AcceptancePanel } from './AcceptancePanel';
 import { ParkedPanel } from './ParkedPanel';
+import { PrdReviewPanel } from './PrdReviewPanel';
 import { ReleasePanel } from './ReleasePanel';
 import { MarkdownView } from './MarkdownView';
 import { sidewaysScroll } from './ui/sidewaysScroll';
@@ -140,6 +141,12 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
   );
 }
 
+/** The item as `GET /api/work-items` gives it, for the view behind: the single read's own fields are left out. */
+export function listedOf(item: WorkItemDetail): WorkItem {
+  const { description, comments, decision, commentable, prdReview, ...listed } = item;
+  return listed;
+}
+
 /** `stale` is why a later read of a shown item failed; the item stays, so that text typed over it is not lost. */
 type Read = { state: 'loading' } | { state: 'ok'; item: WorkItemDetail; stale?: string } | { state: 'missing' } | { state: 'failed'; message: string };
 
@@ -179,10 +186,7 @@ export function WorkItemModal({
       const item = await readWorkItem(itemId);
       if (!live.current || mine !== latest.current) return;
       setRead({ state: 'ok', item });
-      if (announce) {
-        const { description, comments, decision, commentable, ...listed } = item;
-        announceWorkItem(listed);
-      }
+      if (announce) announceWorkItem(listedOf(item));
     } catch (e) {
       if (!live.current || mine !== latest.current || e instanceof GateError) return;
       if (e instanceof ApiError && e.status === 404) return setRead({ state: 'missing' });
@@ -304,6 +308,19 @@ export function WorkItemModal({
             )}
             {item.type === 'story' && <AcceptancePanel key={item.id} itemId={item.id} status={item.status} onChanged={() => void load(true)} />}
             {item.type === 'release' && <ReleasePanel key={item.id} itemId={item.id} status={item.status} onChanged={() => void load(true)} />}
+            {item.prdReview != null && (
+              <PrdReviewPanel
+                key={item.id}
+                itemId={item.id}
+                review={item.prdReview}
+                onDone={(next) => {
+                  // The answer is the review task as the single read gives it; the board behind is told, so that its card moves.
+                  setRead({ state: 'ok', item: next });
+                  announceWorkItem(listedOf(next));
+                }}
+                onRefused={() => void load(true)}
+              />
+            )}
             {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={() => load()} onAnswered={onAnswered} />}
             {item.decision === null && <Comments comments={item.comments} />}
             {item.commentable && (

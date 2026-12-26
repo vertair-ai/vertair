@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import type { Decision } from '../../platform/decisions';
 import type { WorkItemDetail } from '../../platform/workItems';
 import { mockApi, renderApp } from '../../testing/mockApi';
-import { CORE_DECISION, CORE_STORY, CORE_WORK_ITEM } from './coreFixture';
+import { CORE_DECISION, CORE_REVIEW_TASK, CORE_STORY, CORE_WORK_ITEM } from './coreFixture';
 import { comment, decision } from './mockDecisions';
 
 /** The card and the modal from what Core really sends, and the mock against it. */
@@ -44,6 +44,24 @@ describe("what Core's serializers send", () => {
     expect(d.querySelector('[data-comment]')).toHaveTextContent('Seen on the test host.');
     expect(d.querySelector('[data-slot="decision-card"]')).toBeNull();
     expect(within(d).getByRole('form', { name: 'Add a comment' })).toBeInTheDocument();
+  });
+
+  it('renders a review task as the review panel, chosen by the drafting task’s baseline status', async () => {
+    const d = await setup(CORE_REVIEW_TASK);
+    const panel = within(d).getByRole('region', { name: 'The agent needs an answer' });
+    expect(panel).toHaveTextContent('Which market comes first?');
+    expect(within(panel).getByRole('link', { name: 'PRD: Orders' })).toHaveAttribute('href', `#/documents?ref=${CORE_REVIEW_TASK.prdReview.documents[0].id}`);
+    expect(within(panel).getByRole('link', { name: '2 Draft the PRD: orders' })).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Finish review' })).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Send back' })).toBeInTheDocument();
+  });
+
+  it('agrees with the mock on the keys of a single read, prdReview with them', async () => {
+    const api = mockApi({ workItems: [{ ...CORE_STORY, parked: null }] });
+    const mocked = (await (await fetch(`/api/work-items/${CORE_STORY.id}`)).json()) as Record<string, unknown>;
+    expect(Object.keys(CORE_STORY)).toEqual(expect.arrayContaining(Object.keys(mocked).filter((k) => k !== 'parked')));
+    expect(mocked.prdReview).toBeNull();
+    expect(api.requests).toHaveLength(1);
   });
 
   it('agrees with the mock on the keys of a comment, and on the type, status and description of a put decision', () => {

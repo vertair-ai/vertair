@@ -86,6 +86,34 @@ export interface WorkItemDetail extends WorkItem {
   decision: 'open' | 'closed' | null;
   /** Whether a comment is accepted (REQ-05); false for an open decision and for a closed one whose record task is still proposed. */
   commentable: boolean;
+  /**
+   * The review of a requested PRD (New PRD REQ-05): set for a review task, null for any other item. Core older than this
+   * release gives no field, which counts as null.
+   */
+  prdReview?: PrdReview | null;
+}
+
+/** What Core says of a review task's draft (New PRD REQ-05). */
+export interface PrdReview {
+  /** `status` is the baseline of the drafting task's own status, so the panel chooses what it says by it. */
+  draftingTask: { id: string; name: string; status: string };
+  /** The drafting task's newest comment, or null when it has none. */
+  lastComment: { author: string; body: string; createdAt: string } | null;
+  /** Each document linked to the step item. */
+  documents: { id: string; title: string; path: string; status: string }[];
+  /** Whether the reader is the task's assignee, the task is open, and the draft is not running. */
+  mayAct: boolean;
+}
+
+/** What a person does with a review task (New PRD REQ-06). */
+export type ReviewAction = { action: 'finish' } | { action: 'send-back'; text: string };
+
+/**
+ * Finishes a review or sends the draft back: `POST /api/work-items/<id>/review`. Resolves the review task as
+ * `GET /api/work-items/<id>` gives it. A refusal rejects with an ApiError whose message is Core's reason.
+ */
+export function reviewWorkItem(id: string, body: ReviewAction): Promise<WorkItemDetail> {
+  return postJson<WorkItemDetail>(`/api/work-items/${encodeURIComponent(id)}/review`, body);
 }
 
 /** Reads one work item. A 404 (an unknown or a malformed id) rejects with an ApiError of status 404. */

@@ -53,7 +53,7 @@ export const CORE_DECISION = {
 };
 
 /** `GET /api/work-items/<id>` for the same decision. */
-export const CORE_WORK_ITEM = { ...SHARED, comments: COMMENTS, decision: 'open' as const, commentable: false };
+export const CORE_WORK_ITEM = { ...SHARED, comments: COMMENTS, decision: 'open' as const, commentable: false, prdReview: null };
 
 /** The same read for a story: no decision, and a description that was never written. */
 export const CORE_STORY = {
@@ -68,4 +68,26 @@ export const CORE_STORY = {
   comments: [{ ...COMMENTS[0], id: 'e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7a8b', work_item_id: '7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d', author: 'bob', body: 'Seen on the test host.', relayed_by: null }],
   decision: null,
   commentable: true,
+  prdReview: null,
+};
+
+/**
+ * The same read for a review task (New PRD REQ-05): `prdReview` as the contract of the New PRD brief gives it, its drafting
+ * task's status the baseline, and one document linked to the step item.
+ */
+export const CORE_REVIEW_TASK = {
+  ...SHARED,
+  id: '9c8b7a6f-5e4d-4c3b-8a29-1f0e9d8c7b6a',
+  display_name: 'Review the PRD: orders',
+  description: null,
+  prd: null,
+  comments: [],
+  decision: null,
+  commentable: true,
+  prdReview: {
+    draftingTask: { id: '2b3c4d5e-6f70-4a81-9b2c-3d4e5f607182', name: '2 Draft the PRD: orders', status: 'needs-clarification' },
+    lastComment: { author: 'pm-drafting-agent', body: 'Which market comes first?', createdAt: '2026-12-25T10:00:00.123456+00:00' },
+    documents: [{ id: '5d6e7f80-91a2-4b3c-8d4e-5f60718293a4', title: 'PRD: Orders', path: 'git/library/prds/orders.md', status: 'Draft' }],
+    mayAct: true,
+  },
 };
