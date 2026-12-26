@@ -35,6 +35,11 @@ original incident exposed.
   (no `-a`) never remove an image/cache layer attached to an existing
   container, running or stopped, which gives the Docker side of this
   guarantee for free.
+  Jenkins shortens a long branch folder name from the front, so the
+  prune reads the job and the encoded branch name (`feat%2Fx`, as the
+  Jenkins API reports it) of each listed folder from Jenkins' own
+  `workspaces.txt` in the workspace root, which lets both the keep-5 rule
+  and this exclusion recognise those folders.
 
 Values are starting defaults, not yet tuned against this host's real disk
 size or churn.

@@ -13,6 +13,16 @@
 //                                                    an "@2" or "@tmp" suffix marks a concurrent
 //                                                    or temporary copy of the same branch)
 //   <root>/<singletonJobName>/                      (e.g. release-candidate)
+//   <root>/<shortenedFlatName>/                     (e.g. ce-pipeline_feat_assure2-records:
+//                                                    Jenkins shortens a long flat name from the
+//                                                    front, so the "<job>_" prefix is lost)
+//   <root>/workspaces.txt                           (written by Jenkins: pairs of lines, the full
+//                                                    item name, e.g.
+//                                                    vertair-source-pipeline/feat%2Fassure2-records,
+//                                                    then its folder name. A folder listed there
+//                                                    takes its job and branch from the full name,
+//                                                    with the branch kept encoded as the Jenkins
+//                                                    API reports it. The file is never a workspace.)
 //
 // Which top-level directory is which is NOT guessed from what's on disk —
 // a singleton job's own checkout can perfectly well contain subdirectories
@@ -43,6 +53,8 @@ function discoverWorkspaces(root, opts = {}) {
   // away from a job named "app-web".
   const multibranchByLength = [...multibranchJobNames].sort((a, b) => b.length - a.length);
 
+  const folderToFullName = readWorkspacesFile(root);
+
   const results = [];
   for (const jobName of fs.readdirSync(root)) {
     const jobPath = path.join(root, jobName);
@@ -63,7 +75,9 @@ function discoverWorkspaces(root, opts = {}) {
         });
       }
     } else {
-      const flat = matchFlatBranchWorkspace(jobName, multibranchByLength);
+      const flat =
+        matchListedWorkspace(jobName, folderToFullName, multibranchByLength) ||
+        matchFlatBranchWorkspace(jobName, multibranchByLength);
       if (flat) {
         results.push({
           job: flat.job,
@@ -82,6 +96,54 @@ function discoverWorkspaces(root, opts = {}) {
     }
   }
   return results;
+}
+
+/**
+ * Read Jenkins' own `<root>/workspaces.txt`: pairs of lines, the full item
+ * name (`<job>/<encoded branch>`) then the folder name it was given. An
+ * incomplete last pair is ignored; a missing or unreadable file yields an
+ * empty map.
+ *
+ * @param {string} root
+ * @returns {Map<string, string>} folder name -> full item name
+ */
+function readWorkspacesFile(root) {
+  const map = new Map();
+  let text;
+  try {
+    text = fs.readFileSync(path.join(root, 'workspaces.txt'), 'utf8');
+  } catch {
+    return map;
+  }
+  const lines = text.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  for (let i = 0; i + 1 < lines.length; i += 2) {
+    const fullName = lines[i];
+    const folder = lines[i + 1];
+    if (fullName && folder) map.set(folder, fullName);
+  }
+  return map;
+}
+
+/**
+ * Look a top-level folder up in the workspaces.txt map, with an `@<suffix>`
+ * removed first. Only a full name that starts with a known multibranch job
+ * and `/` matches; the branch is the rest of the full name, unchanged.
+ *
+ * @param {string} dirName
+ * @param {Map<string, string>} folderToFullName
+ * @param {string[]} multibranchJobNamesLongestFirst
+ * @returns {{job: string, branch: string}|null}
+ */
+function matchListedWorkspace(dirName, folderToFullName, multibranchJobNamesLongestFirst) {
+  const fullName = folderToFullName.get(dirName.replace(/@[^@]*$/, ''));
+  if (!fullName) return null;
+  for (const job of multibranchJobNamesLongestFirst) {
+    const prefix = `${job}/`;
+    if (!fullName.startsWith(prefix) || fullName.length === prefix.length) continue;
+    return { job, branch: fullName.slice(prefix.length) };
+  }
+  return null;
 }
 
 /**
