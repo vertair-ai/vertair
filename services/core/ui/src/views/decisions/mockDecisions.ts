@@ -6,7 +6,7 @@ import type { MockApi } from '../../testing/mockApi';
  * A stand-in for Core's decision routes as Decision Card REQ-01, REQ-02, REQ-06, REQ-13 and REQ-14 state them: the list
  * and its three parameters, the one read with its number, and the answer write, by option or in the person's own words,
  * with its refusals, and the close by its User Assignee (REQ-06 of the affects brief), with the refusals in Core's order. It also serves each decision's work item read, whose
- * `decision` and `commentable` follow Work Item Modal REQ-03 and REQ-05. The card and its calls run for real; only Core is replaced.
+ * `decision` and `commentable` follow Work Item Modal REQ-03 and REQ-05, and whose `prdReview` is null, as a decision is no review task (New PRD REQ-05). The card and its calls run for real; only Core is replaced.
  */
 export const MENU = [
   '### Decision 1: Which database?',
@@ -110,7 +110,7 @@ export function mockDecisions(api: MockApi, seed: Decision[], options: { closedS
       const closed = isClosed(d);
       const { id, project, type, display_name, status, assignee_user, assignee_agent_id, priority, description, comments } = d;
       const fields = { id, project, type, display_name, status, assignee_user, assignee_agent_id, priority, description, comments };
-      return json(200, { ...fields, decision: closed ? 'closed' : 'open', commentable: closed && d.recordTask.status !== 'proposed' } satisfies WorkItemDetail);
+      return json(200, { ...fields, decision: closed ? 'closed' : 'open', commentable: closed && d.recordTask.status !== 'proposed', prdReview: null } satisfies WorkItemDetail);
     }
     const added = /^\/api\/work-items\/([^/]+)\/comments$/.exec(url.pathname);
     if (added !== null && decisions.has(added[1])) {

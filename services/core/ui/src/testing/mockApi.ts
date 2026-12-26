@@ -7,7 +7,7 @@ import type { Acceptance, AcceptanceRecord, AcceptanceWrite } from '../platform/
 import type { Release } from '../platform/releases';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
 import type { SearchAnswer } from '../platform/search';
-import type { WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
+import type { PrdReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
 
 /**
  * An in-memory stand-in for Core's library API, installed as `fetch`. It answers the calls the UI makes with
@@ -31,7 +31,7 @@ export interface MockOptions {
   artifacts?: { id: string; originalFilename: string; bytes: Uint8Array }[];
   workItems?: WorkItem[];
   /** What `GET /api/work-items/<id>` adds to a listed item (Work Item Modal REQ-03), by id; the default is a plain item, commentable, with no comments and the null that Core sends for no description. */
-  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable'>>>;
+  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview'>>>;
   unmerged?: Record<string, number>;
   /**
    * What `GET /api/work-items/<id>/acceptance` answers (Story Acceptance REQ-07), by id; an item with none answers 404, as one that
@@ -100,6 +100,11 @@ export function mockApi(options: MockOptions = {}) {
   const releases: Record<string, Release> = { ...(options.releases ?? {}) };
   /** The release writes that Core accepted, in order: the act, the item's id (the new one, for a create) and the body. */
   const releaseWrites: { act: 'request' | 'cancel' | 'create'; id: string; body: Record<string, string> }[] = [];
+  /** Each review task's `prdReview` (New PRD REQ-05), copied so that a review changes this mock's answer and never the test's own. */
+  const reviews: Record<string, PrdReview> = {};
+  for (const [id, d] of Object.entries(options.details ?? {})) if (d.prdReview) reviews[id] = d.prdReview;
+  /** The review writes that Core accepted and that wrote something, in order, with the comment a send-back left on the drafting task. */
+  const reviewWrites: { id: string; body: { action: string; text?: string }; comment: string | null }[] = [];
 
   function tree(repo: string): TreeEntry[] {
     const root: TreeEntry[] = [];
@@ -263,6 +268,44 @@ export function mockApi(options: MockOptions = {}) {
       workItems.push({ id, project: body.project, type: 'release', display_name: body.name, status: 'proposed', assignee_user: null, assignee_agent_id: null, priority: 0, parked: null });
       return { status: 201, body: made };
     }
+    // A review (New PRD REQ-06), with Core's refusals in the order of its table. A finish moves the review task to `done`; a
+    // send-back leaves a comment on the drafting task, moves it to `ready`, then moves the review task to `done`.
+    const review = /^\/api\/work-items\/([^/?]+)\/review$/.exec(path);
+    if (review) {
+      const id = decodeURIComponent(review[1]);
+      const index = workItems.findIndex((i) => i.id === id);
+      const found = reviews[id];
+      if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
+      let body: { action?: unknown; text?: unknown };
+      try {
+        body = JSON.parse(String(req.body)) as typeof body;
+      } catch {
+        return { status: 400, body: { error: 'BAD_REQUEST', message: 'Send a JSON object.' } };
+      }
+      const sendBack = body.action === 'send-back';
+      if ((body.action !== 'finish' && !sendBack) || (sendBack && (typeof body.text !== 'string' || body.text.trim() === '')))
+        return { status: 400, body: { error: 'BAD_REQUEST', message: 'Send {"action": "finish"}, or {"action": "send-back"} with a text that is not blank.' } };
+      if (index < 0 || found === undefined) return { status: 404, body: { error: 'NOT_A_REVIEW', message: 'There is no review task with this id.' } };
+      const listed = workItems[index];
+      if (listed.assignee_user !== username) return { status: 403, body: { error: 'NOT_THE_ASSIGNEE', message: `Only ${listed.assignee_user ?? 'its assignee'} can review this draft.` } };
+      const detail = () => ({ description: null, decision: null, commentable: true, ...options.details?.[id], ...workItems[index], comments: comments[id] ?? [], prdReview: reviews[id] }) as WorkItemDetail;
+      if (['done', 'cancelled', 'failed'].includes(listed.status)) {
+        if (!sendBack) return { status: 200, body: detail() };
+        return { status: 409, body: { error: 'REVIEW_CLOSED', message: 'This review is already closed.' } };
+      }
+      if (!['done', 'needs-clarification', 'failed', 'cancelled'].includes(found.draftingTask.status))
+        return { status: 409, body: { error: 'DRAFT_RUNNING', message: 'The agent is still working on the draft.' } };
+      let comment: string | null = null;
+      let next = found;
+      if (sendBack) {
+        comment = [`Sent back by ${username}.`, ...found.documents.map((d) => `${d.path} ${d.id}`), String(body.text)].join('\n');
+        next = { ...found, draftingTask: { ...found.draftingTask, status: 'ready' }, lastComment: { author: username, body: comment, createdAt: '2026-12-26T10:00:00Z' } };
+      }
+      reviews[id] = { ...next, mayAct: false };
+      workItems[index] = { ...listed, status: 'done' };
+      reviewWrites.push({ id, body: body as { action: string; text?: string }, comment });
+      return { status: 200, body: detail() };
+    }
     const one = /^\/api\/work-items\/([^/?]+)(\/comments)?$/.exec(path);
     if (one) {
       const id = decodeURIComponent(one[1]);
@@ -271,7 +314,7 @@ export function mockApi(options: MockOptions = {}) {
       const extra = (comments[id] ??= [...(options.details?.[id]?.comments ?? [])]);
       if (one[2] === undefined) {
         const d = options.details?.[id] ?? {};
-        const detail: WorkItemDetail = { description: null, decision: null, commentable: true, ...d, ...listed, comments: extra } as WorkItemDetail;
+        const detail: WorkItemDetail = { description: null, decision: null, commentable: true, ...d, ...listed, comments: extra, prdReview: reviews[id] ?? null } as WorkItemDetail;
         return { status: 200, body: detail };
       }
       if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
@@ -366,6 +409,11 @@ export function mockApi(options: MockOptions = {}) {
     resumes,
     acceptanceWrites,
     releaseWrites,
+    reviewWrites,
+    /** Replaces a review task's `prdReview`, as Core's would change behind the page: the next read gives it. */
+    setReview(id: string, r: PrdReview) {
+      reviews[id] = r;
+    },
     /** Replaces a release, as Core's would change behind the page: the next read gives it. */
     setRelease(id: string, r: Release) {
       releases[id] = r;
