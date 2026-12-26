@@ -360,6 +360,66 @@ there fails with `working_tree_failed`. For each existing project:
    left uncommitted from before the upgrade is not picked up by them. Commit
    it or move it on yourself.
 
+### Upgrading to story checks and the verifier's engine
+
+This release adds the story check, the verifier's container engine and the
+verifier's user. Upgrade Core, ScrumMaster, the runtime and the project
+images first. Then, while no session runs, for each existing project:
+
+1. Run `init-project.sh` with a configuration file and no terminal input:
+
+   ```bash
+   ./scripts/init-project.sh --config <file> < /dev/null
+   ```
+
+   The file holds the project's `name`, `type` and `stack`, the same values
+   it was created with, and **no `repository`**. With a repository and a
+   token, setup commits, pushes and rewrites the branch protection.
+
+   The type `web` copies the web template into `projects/<name>/src` again,
+   over files of the same name. Afterwards, check that the project's own
+   files are as they were with `git -C projects/<name>/src status --short`,
+   and restore what the script changed.
+2. Add the lines that it prints to the project's `Dockerfile`: the user
+   `verifier`, and anything else it says is missing.
+3. In the project's folder, run `docker compose up -d --build`. This
+   rebuilds the containers with the verifier's user, which must exist before
+   ScrumMaster restarts and can start a verifier.
+4. Restart ScrumMaster, and Core's `api` and `consumers`. They read the
+   project list only when they start.
+
+Once for the installation, after every part runs the new version, run
+`python manage.py evaluate_story_checks` in Core. It starts the checks of
+stories whose work was already delivered.
+
+### The verifier's engine and user, and their limits
+
+**The container engine.** Setup adds to each project a container engine
+that a verifier uses to start containers. It needs:
+
+- A 6 GB disk file for each project, in `projects/<name>/engine-disk`.
+  Setup adds the engine only when 7 GB are free. An archive of the project
+  can leave this folder out.
+- One loop device for each project. A host has about eight unless the loop
+  module's `max_loop` option is raised.
+- Free host user and group numbers 300000 to 365536, in `/etc/passwd`,
+  `/etc/group`, `/etc/subuid` and `/etc/subgid`.
+- After each restart of the host, `docker compose up -d` in each project.
+
+`ENGINE_BLOCK_ALSO` in the project's compose file adds networks that the
+engine must not reach. If the host has a public address, name it there.
+When the host cannot carry the engine, setup leaves it out with a warning
+that says why, and a verifier then reports what needs a running image as
+`unverifiable`.
+
+**The verifier's user.** A verifier runs as the user `verifier`, and cannot
+read a writer's environment. A project image built before this release ends
+each verification with `verifier_user_unavailable` until it is rebuilt with
+the lines from step 2 above. Limits:
+
+- Files that a verifier leaves in `/tmp` stay there.
+- All verifiers of a project share one user.
+
 ---
 
 ## Running Vertair behind a reverse proxy
@@ -442,6 +502,16 @@ a password, then on the next page tick **Staff status** to let that person
 into the admin and grant the permissions they need. Core has no signup,
 email or password-reset page: an operator creates users and resets
 passwords.
+
+**Let a person accept stories.** Only an active member of the group
+`assignable-users` can accept a finished story or send it back. The
+account that startup creates is not in the group, and an administrator
+needs the group too. To add an account, open it under **Authentication and
+Authorization → Users** in the admin, and add `assignable-users` under
+**Groups**. A person who is not an administrator also needs the permission
+**Artifacts | artifact | Can change artifact** (`artifacts.change_artifact`)
+under **User permissions**. That is the only permission the check asks
+for. Keep every account that an agent session uses out of the group.
 
 **Enrol.** A new person's first login leads to enrolment, as described under
 "Writing your first story". The password alone leaves the admin closed.
@@ -618,6 +688,58 @@ The command lists every file it will register before it writes anything.
 It skips symbolic links and anything under a `.git` directory.
 
 Running it a second time on an unchanged folder changes nothing: no commit and no new record.
+
+---
+
+## Story checks on Beta
+
+In a project where Vertair records status (no external tracker), a story
+no longer moves to `in-review` when its subtasks are `done`. When every
+subtask is `done` and Beta runs them, ScrumMaster creates a check named
+`Verify story: <id>` for the Quality Engineer. The check judges the running
+application at the Beta address against the story's acceptance criteria.
+It uses the code of the revision that Beta runs only to read it. A pass
+moves the story to `in-review`, where it waits for you to accept it.
+Open the story, and its card shows the acceptance view. Read each
+criterion with the check's verdict, then accept the story or send it back.
+Only that acceptance moves a delivered story to `done`.
+To accept, your account must be in the group `assignable-users` (see
+[Accounts](#accounts)).
+
+A failed check creates a subtask "Fix story check: <story>" for an agent,
+at most two for one story. A pull request's own check works the same way:
+a failure sends the pull request back to its agent, and parks it at the
+limit.
+
+Neither check publishes a commit status, and no branch protection depends
+on its verdict. A green build merges whatever the verdict says.
+
+A project with an external tracker keeps the earlier behaviour.
+
+### Continuing a parked story
+
+The next failed check after the second fix subtask parks the story. So does
+a failure that names no failed criterion, or that no agent can be given.
+The story keeps its status, and its card and its parking comment list three
+ways to continue:
+
+1. Add a subtask to the story. When it is delivered, it starts a new check.
+2. Move the story by hand to `in-review`, then accept it in the
+   acceptance view on its card. That overrides the check.
+3. Cancel the story.
+
+A story parked by its check has no **Resume** control. An item parked for
+any other cause, such as a pull request at its limit, shows one: send a
+comment first if you want to give the agent your words, then click
+**Resume**.
+
+### Running a failed check again
+
+A check that ends without a verdict leaves one comment on the story, and
+the story keeps its status. To run the check again, move the check
+(`Verify story: <id>`) to `ready`. Or move the story by hand to
+`in-review`, then accept it in the acceptance view on its card. That
+overrides the check.
 
 ---
 

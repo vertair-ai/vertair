@@ -69,9 +69,22 @@ async function listChildren(parentId, { client = axios } = {}) {
   return data;
 }
 
+// The work items of a project that record a pull request, in the order in which
+// they recorded it, at any status (`GET /work-items?project=&pullRequest=`, Pull
+// Request Verification REQ-04). Core normalizes the reference. The rows are
+// those of listChildren, and a failed read raises.
+async function listWorkItemsForPullRequest(project, reference, { client = axios } = {}) {
+  const { data } = await client.get(`${baseUrl()}/work-items`, { params: { project, pullRequest: reference }, timeout: READ_TIMEOUT_MS });
+  if (!Array.isArray(data)) {
+    throw new Error(`Core's work-item list for pull request ${reference} did not return an array`);
+  }
+  return data;
+}
+
 // One Task's durable A2A record from Core's archive (`GET /a2a/tasks/<id>`,
 // Durable A2A Message Record REQ-06): its messages in stream order, each with
-// the `metadata` it was sent with. Read before a redispatch to compare the
+// the `metadata` it was sent with, its `steps`, and in `values` the thread's
+// `qe-verdict` and `qe-report`. Read before a redispatch to compare the
 // previous dispatch's recorded versions with the new ones (Agent Definitions
 // REQ-07). Null when Core holds no record for the Task; any other failure
 // raises, so the caller can say the versions could not be compared.
@@ -87,17 +100,38 @@ async function getA2ATask(taskId, { client = axios } = {}) {
   }
 }
 
+// Every item of the project that is parked or was once (`GET
+// /projects/<project>/parked-items`), each { workItemId, parked, lastCleared }:
+// its open marker and its newest clearing, or null (Verdict Check and Rework
+// REQ-08).
+async function listParkedItems(project, { client = axios } = {}) {
+  const { data } = await client.get(`${baseUrl()}/projects/${encodeURIComponent(registry.normalizeProjectName(project))}/parked-items`, { timeout: READ_TIMEOUT_MS });
+  if (!Array.isArray(data)) throw new Error(`Core's parked items of ${project} did not come as an array`);
+  return data;
+}
+
+// The newest Beta deployment record of the project, or null for none (`GET
+// /projects/<project>/newest-beta-deployment`, Story Gate REQ-04):
+// { deployedSha, buildIdentifier, betaUrl, recordedAt }, with a `betaUrl` of
+// null when the project has no address. A failed read raises.
+async function getNewestBetaDeployment(project, { client = axios } = {}) {
+  const { data } = await client.get(`${baseUrl()}/projects/${encodeURIComponent(registry.normalizeProjectName(project))}/newest-beta-deployment`, { timeout: READ_TIMEOUT_MS });
+  return data || null;
+}
+
 // Publish a command onto the internal API's Streams command
 // channel. `payload` is the same { command, actor, ... } shape
 // services/core/workitems/command_consumer.py expects.
-async function publishCommand(project, payload, { redisClient, dedupeKey } = {}) {
+// `dedupeTtlSeconds` is how long `dedupeKey` holds back the same command, and
+// is streams.publish's seven days when it is not given.
+async function publishCommand(project, payload, { redisClient, dedupeKey, dedupeTtlSeconds } = {}) {
   const client = redisClient || redis.getClient();
   const envelope = buildEnvelope({
     kind: KIND.WORK_ITEM_COMMAND,
     project: registry.normalizeProjectName(project),
     payload,
   });
-  return streams.publish(client, commandStreamName(project), envelope, { dedupeKey });
+  return streams.publish(client, commandStreamName(project), envelope, { dedupeKey, dedupeTtlSeconds });
 }
 
-module.exports = { READ_TIMEOUT_MS, commandStreamName, getMode, getWorkItem, getA2ATask, listChildren, publishCommand };
+module.exports = { READ_TIMEOUT_MS, commandStreamName, getMode, getWorkItem, getA2ATask, listChildren, listWorkItemsForPullRequest, listParkedItems, getNewestBetaDeployment, publishCommand };
