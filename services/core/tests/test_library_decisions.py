@@ -298,7 +298,7 @@ def affected(item_id: str, link: str) -> dict:
 def test_affects_req04_the_links_show_oldest_first_in_both_reads(lib):
     alice = person()
     decision, _ = new_decision()
-    older = new_item(type='story', status='ready')
+    older = new_item(type='story')
     newer = new_item(status='in-progress')
     store.create_link(decision, older, 'relates-to', actor='tester')
     store.create_link(decision, newer, 'blocks', actor='an-admin')
