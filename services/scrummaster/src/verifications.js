@@ -29,10 +29,12 @@ const { criteriaOf } = require('./criteria');
 const { readChangeRequest } = require('./changeRequests');
 const rework = require('./rework');
 const storyChecks = require('./storyChecks');
+const releaseChecks = require('./releaseChecks');
 
 const QUALITY_ENGINEER_ID = 'quality-engineer-agent';
 const VERIFY_PULL_REQUEST = /^Verify pull request: (\S+)$/;
 const VERIFY_STORY = /^Verify story: (\S+)$/;
+const VERIFY_RELEASE = /^Verify release: (\S+)$/;
 const PULL_REQUEST_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)$/;
 
 // The actor of every command below. A status history then tells ScrumMaster's
@@ -63,7 +65,7 @@ const summaryOf = full => String(full.display_name || '').trim();
 // REQ-03: each of its dispatches gets the full task prompt.
 function isVerifyItem(full) {
   return full.assignee_agent_id === QUALITY_ENGINEER_ID
-    && (VERIFY_PULL_REQUEST.test(summaryOf(full)) || VERIFY_STORY.test(summaryOf(full)));
+    && [VERIFY_PULL_REQUEST, VERIFY_STORY, VERIFY_RELEASE].some(form => form.test(summaryOf(full)));
 }
 
 // An id in the form of a UUID that always comes out the same for the same text.
@@ -79,11 +81,15 @@ const verificationId = (deliveredId, url, commit) => derivedId(`verification\n${
 // What an item that Core gave in full verifies, or null:
 //   { kind: 'pull-request', deliveredId, url, commit }   ScrumMaster's own
 //   { kind: 'story', storyId }                           a story check
+//   { kind: 'release', releaseId }                       ScrumMaster's own
 //
 // A person can write the same summary, so the summary proves nothing. The id of
 // ScrumMaster's own derives from what it judges, and only that id counts. The
 // delivered item is on the link, or in the description while the link is still
-// missing. A story check has its `verifies` link (Story Gate REQ-03).
+// missing. A story check has its `verifies` link (Story Gate REQ-03). A
+// release has one check in its life, whose id only Core derives, so there the
+// actor of its creation tells it from a person's (Release Candidate Verdict
+// REQ-03).
 function verificationOf(full) {
   if (!isVerifyItem(full) || full.type !== 'story') return null;
   const linked = (full.links || [])
@@ -92,6 +98,12 @@ function verificationOf(full) {
 
   const story = VERIFY_STORY.exec(summaryOf(full));
   if (story) return linked.includes(story[1]) ? { kind: 'story', storyId: story[1] } : null;
+
+  const release = VERIFY_RELEASE.exec(summaryOf(full));
+  if (release) {
+    const [created] = statusRows(full);
+    return created && !created.old_value && created.actor === ACTOR ? { kind: 'release', releaseId: release[1] } : null;
+  }
 
   const { normalizeReference } = require('./conflictRecovery');
   const url = normalizeReference(VERIFY_PULL_REQUEST.exec(summaryOf(full))[1]);
@@ -212,7 +224,8 @@ async function moveWithComment(full, status, reason) {
 // alike. Every caller ends a verification here and nowhere else, so rework.js
 // gets each verdict of a pull request here, and storyChecks.js each verdict of
 // a story check. They come first, because a stop after the move is not
-// repeated.
+// repeated. rework.js does nothing with the verdict of a release check, which
+// Core reads itself.
 async function close(full, verdict, task) {
   const verifies = verificationOf(full);
   if (verifies.kind === 'story') await storyChecks.actOnVerdict(full, verifies, verdict, task);
@@ -478,7 +491,8 @@ async function checkVerifications(project, { open, requestedAt, now }) {
     // Read before the items, for the reason stallChecks.js's checkVerifications
     // gives.
     const holds = await require('./admission').readHolds(project);
-    const rows = await listVerifyItems(project);
+    const items = await require('./admission').listProjectWorkItems(project);
+    const rows = items.filter(isVerifyItem);
     const touched = new Set();
     const waiting = [];
     for (const row of rows.filter(isOpen)) {
@@ -507,6 +521,11 @@ async function checkVerifications(project, { open, requestedAt, now }) {
       });
     }
 
+    // Release Candidate Verdict REQ-06.
+    for (const { id } of items.filter(item => item.type === 'release' && statusOf(item) === 'in-review')) {
+      await attempt(id, async () => { touched.add(await releaseChecks.createMissing(id)); });
+    }
+
     for (const read of waiting) {
       if (touched.has(String(read.full.id))) continue;
       await attempt(read.full.id, () => endWithoutVerdict(read, holds, now));
@@ -521,6 +540,10 @@ async function settle(project, row, touched, now) {
   const full = await readFull(row.id);
   const verifies = full && verificationOf(full);
   if (!verifies || !isOpen(full)) return null;
+  if (verifies.kind === 'release' && await releaseChecks.cancelWithRelease(full, await readFull(verifies.releaseId))) {
+    touched.add(String(full.id));
+    return null;
+  }
   const task = await canonicalWorkItems.getA2ATask(String(full.id));
   const verdict = verdictOf(full, task);
   if (verdict) {
@@ -545,12 +568,17 @@ async function settle(project, row, touched, now) {
 
 // REQ-07: the second try of a failed verification of a pull request, and the
 // time limit of every verification. A story check has no second try (Story Gate
-// REQ-09).
+// REQ-09), and a release check neither has one nor parks anything (Release
+// Candidate Verdict REQ-06).
 async function endWithoutVerdict({ full, verifies, task, verdict }, holds, now) {
   if (verdict) return;
   if (statusOf(full) === 'failed') {
     if (verifies.kind === 'story') {
       await storyChecks.reportWithoutVerdict(full, verifies, { isOverTime: statusRows(full).at(-1).actor === ACTOR });
+      return;
+    }
+    if (verifies.kind === 'release') {
+      await releaseChecks.reportWithoutVerdict(full, verifies);
       return;
     }
     if (!hasSecondTry(full)) {
@@ -566,13 +594,15 @@ async function endWithoutVerdict({ full, verifies, task, verdict }, holds, now) 
     'This verification has had neither a verdict nor a failure for 60 minutes since its newest dispatch, or since its move to `ready` when it was not dispatched. '
     + 'ScrumMaster makes no second try, because the first dispatch may still be waiting to start. A person must see why no verdict came, and can move this item to `ready` to try again.');
   if (verifies.kind === 'story') await storyChecks.reportWithoutVerdict(full, verifies, { isOverTime: true });
-  else await rework.parkWithoutVerdict(full, verifies);
+  // The next check, which finds a release check `failed`, says so on its release.
+  else if (verifies.kind === 'pull-request') await rework.parkWithoutVerdict(full, verifies);
 }
 
 module.exports = {
   QUALITY_ENGINEER_ID,
   VERIFY_PULL_REQUEST,
   VERIFY_STORY,
+  VERIFY_RELEASE,
   PULL_REQUEST_URL,
   isVerifyItem,
   verificationOf,
@@ -586,9 +616,11 @@ module.exports = {
   verifyReported,
   closeAtTurnEnd,
   checkVerifications,
-  // What storyChecks.js shares with this module.
+  // What storyChecks.js and releaseChecks.js share with this module.
   ACTOR,
   derivedId,
+  isOpen,
+  canVerify,
   inTurn,
   publishStep,
   CREATION_STEP,

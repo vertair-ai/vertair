@@ -148,7 +148,7 @@ async function assertRefused(t, options, named, extra = {}) {
   return comment;
 }
 
-const FORMS = ['`Verify pull request: https://github.com/<owner>/<repo>/pull/<number>`', '`Verify story: <work item id>`'];
+const FORMS = ['`Verify pull request: https://github.com/<owner>/<repo>/pull/<number>`', '`Verify story: <work item id>`', '`Verify release: <release id>`'];
 
 // ---------------------------------------------------------------------------
 // REQ-02 — the summary forms and their Pin
@@ -217,7 +217,7 @@ test('REQ-02: a task assigned to the Quality Engineer is refused once, with a re
   await assertRefused(t, { type: 'task' }, ['this work item is a `task`']);
 });
 
-test('REQ-02: a story whose summary is in neither form is refused once, naming the expected forms', async (t) => {
+test('REQ-02: a story whose summary is in none of the forms is refused once, naming the expected forms', async (t) => {
   await assertRefused(t, { summary: 'Please check PR 12' }, FORMS);
   await assertRefused(t, { summary: `Verify pull request: ${PR_URL}/files` }, FORMS);
 });
@@ -228,7 +228,7 @@ test('REQ-02: a `Verify story` id that is not a work item of the project is refu
     { 'wi-9': item('wi-9', 'backend-agent', { project: 'other' }) });
 });
 
-test("REQ-02: a `Verify pull request` url of another repository is refused once as in neither form", async (t) => {
+test("REQ-02: a `Verify pull request` url of another repository is refused once as in none of the forms", async (t) => {
   const comment = await assertRefused(t, { summary: 'Verify pull request: https://github.com/acme-org/gadget/pull/12' }, FORMS);
   assert.ok(!comment.body.includes('unknown'));
   await assertRefused(t, { summary: 'Verify pull request: https://example.com/acme-org/widget/pull/12' }, FORMS);
@@ -237,6 +237,40 @@ test("REQ-02: a `Verify pull request` url of another repository is refused once 
 test("REQ-02: a pull request url for a project whose repository cannot be read is refused, saying the repository is unknown", async (t) => {
   await assertRefused(t, { project: 'norepo', summary: PR_URL.replace(/^/, 'Verify pull request: ') }, [...FORMS, "this project's repository is unknown"]);
 });
+
+// ---------------------------------------------------------------------------
+// Release Candidate Verdict REQ-03 — a release's candidate
+// ---------------------------------------------------------------------------
+
+// `dev` is ahead of the candidate, and Beta runs DEPLOYED, another commit.
+const CANDIDATE = 'c'.repeat(40);
+const releaseItem = (over = {}, detail = {}) => item('wi-r', null, {
+  type: 'release', summary: 'Release 7', status: 'in-review', storyDetail: null,
+  releaseDetail: { recorded: true, candidate_sha: CANDIDATE, build_identifier: 'rc-7', preview_url: 'https://preview.acme.test', criteria: ['Release: It starts.'], checkId: 'wi-check', ...detail },
+  ...over,
+});
+const FOR_RELEASE = { summary: 'Verify release: wi-r' };
+
+test("Release Candidate Verdict REQ-03: `Verify release: <id>` is dispatched with the release's candidate as its Pin, which the runtime's own launch reads, while Beta runs another commit", async (t) => {
+  const out = await dispatchOne(t, QE, FOR_RELEASE, { 'wi-r': releaseItem() });
+  assert.equal(out.dispatched.length, 1);
+  assert.equal(out.comments.length, 0);
+  const { prompt } = out.dispatched[0];
+  assert.equal(subscriberLaunch(prompt).ok.pin, CANDIDATE);
+  for (const text of [`Candidate: ${CANDIDATE}`, 'Build: rc-7', 'Preview address: https://preview.acme.test']) assert.ok(prompt.includes(text), text);
+});
+
+for (const [what, target] of [
+  ['a story', item('wi-r', 'backend-agent')],
+  ["another project's release", releaseItem({ project: 'other' })],
+  ['a release with no candidate', releaseItem({}, { candidate_sha: null, criteria: [], checkId: null })],
+  ['a release with no criteria', releaseItem({}, { criteria: [], checkId: null })],
+  ['no work item', null],
+]) {
+  test(`Release Candidate Verdict REQ-03: a \`Verify release\` id of ${what} is refused once, with the three forms in the message`, async (t) => {
+    await assertRefused(t, FOR_RELEASE, [...FORMS, '`wi-r` is not a release of project acme'], target ? { 'wi-r': target } : {});
+  });
+}
 
 // ---------------------------------------------------------------------------
 // REQ-01, REQ-03, REQ-06 — the dispatch block and the recorded configuration
