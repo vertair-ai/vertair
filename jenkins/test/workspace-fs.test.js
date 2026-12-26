@@ -213,3 +213,99 @@ test('discoverWorkspaces + selectWorkspacesToPrune: nested and flat workspaces s
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Jenkins shortens a long flat folder name from the front, so the
+// "<job>_" prefix is lost; the true names are in <root>/workspaces.txt.
+const JOB = 'vertair-source-pipeline';
+const SHORT = 'ce-pipeline_feat_assure2-records';
+
+function writeWorkspacesFile(root, lines) {
+  fs.writeFileSync(path.join(root, 'workspaces.txt'), lines.join('\n') + '\n');
+}
+
+test('discoverWorkspaces: a shortened folder and its @tmp and @2 copies take job and encoded branch from workspaces.txt', () => {
+  const root = mkTempRoot();
+  try {
+    writeWorkspacesFile(root, [
+      `${JOB}/dev`, `${JOB}_dev`,
+      `${JOB}/feat%2Fassure2-records`, SHORT,
+    ]);
+    touch(path.join(root, SHORT, 'f'));
+    touch(path.join(root, `${SHORT}@tmp`, 'f'));
+    touch(path.join(root, `${SHORT}@2`, 'f'));
+    touch(path.join(root, `${JOB}_dev`, 'f'));
+
+    const found = discoverWorkspaces(root, { multibranchJobNames: [JOB] });
+    const byPath = Object.fromEntries(found.map((w) => [path.basename(w.path), `${w.job}/${w.branch}`]));
+    assert.deepEqual(byPath, {
+      [SHORT]: `${JOB}/feat%2Fassure2-records`,
+      [`${SHORT}@tmp`]: `${JOB}/feat%2Fassure2-records`,
+      [`${SHORT}@2`]: `${JOB}/feat%2Fassure2-records`,
+      [`${JOB}_dev`]: `${JOB}/dev`,
+    });
+    assert.ok(!found.some((w) => path.basename(w.path) === 'workspaces.txt'), 'workspaces.txt is never a workspace');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('discoverWorkspaces: a folder outside workspaces.txt keeps the prefix rule, then becomes a job of its own', () => {
+  const root = mkTempRoot();
+  try {
+    writeWorkspacesFile(root, [`${JOB}/feat%2Fassure2-records`, SHORT]);
+    touch(path.join(root, `${JOB}_PR-7`, 'f'));
+    touch(path.join(root, 'ce-pipeline_other', 'f'));
+
+    const found = discoverWorkspaces(root, { multibranchJobNames: [JOB] });
+    const keys = found.map((w) => `${w.job}/${w.branch}`).sort();
+    assert.deepEqual(keys, ['ce-pipeline_other/null', `${JOB}/PR-7`], 'the listed folder does not exist, so it is not returned');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('discoverWorkspaces: a workspaces.txt entry of an unknown job is ignored', () => {
+  const root = mkTempRoot();
+  try {
+    writeWorkspacesFile(root, ['other-pipeline/feat%2Fx', SHORT]);
+    touch(path.join(root, SHORT, 'f'));
+
+    const found = discoverWorkspaces(root, { multibranchJobNames: [JOB] });
+    assert.deepEqual(found.map((w) => `${w.job}/${w.branch}`), [`${SHORT}/null`]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('discoverWorkspaces: a missing workspaces.txt gives the present behavior and no error', () => {
+  const root = mkTempRoot();
+  try {
+    touch(path.join(root, SHORT, 'f'));
+    touch(path.join(root, `${JOB}_dev`, 'f'));
+
+    const found = discoverWorkspaces(root, { multibranchJobNames: [JOB] });
+    const keys = found.map((w) => `${w.job}/${w.branch}`).sort();
+    assert.deepEqual(keys, [`${SHORT}/null`, `${JOB}/dev`]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('discoverWorkspaces: an incomplete last pair in workspaces.txt is ignored', () => {
+  const root = mkTempRoot();
+  try {
+    // The last full name has no folder line after it.
+    fs.writeFileSync(
+      path.join(root, 'workspaces.txt'),
+      [`${JOB}/feat%2Fassure2-records`, SHORT, `${JOB}/feat%2Flong-name`].join('\n'),
+    );
+    touch(path.join(root, SHORT, 'f'));
+    touch(path.join(root, 'ce-pipeline_feat_long-name', 'f'));
+
+    const found = discoverWorkspaces(root, { multibranchJobNames: [JOB] });
+    const keys = found.map((w) => `${w.job}/${w.branch}`).sort();
+    assert.deepEqual(keys, ['ce-pipeline_feat_long-name/null', `${JOB}/feat%2Fassure2-records`]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
