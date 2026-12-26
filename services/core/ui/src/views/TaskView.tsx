@@ -4,7 +4,7 @@ import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { createRelease } from '../platform/releases';
 import { onWorkItemChanged, parkedOf, readWorkItems, type GoverningDocument, type WorkItem } from '../platform/workItems';
-import { itemHref, type Route } from '../route';
+import { formatRoute, itemHref, type Route } from '../route';
 import { projectsOf, statusOrder } from './counts';
 import { sidewaysScroll } from '../components/ui/sidewaysScroll';
 import { button } from '../components/WorkItemModal';
@@ -365,6 +365,13 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
           </>
         )}
       </FilterPanel>
+      {/* The "New PRD" control (New PRD REQ-03): a link to the form, which opens with this project chosen. It does not wait for a
+          project, because a project without work items can need its first PRD. */}
+      <div className="mb-3">
+        <a href={formatRoute({ view: 'new-prd', project })} className={`${button} inline-flex items-center text-foreground no-underline`}>
+          New PRD
+        </a>
+      </div>
       {ready && (
         <>
           <NewRelease

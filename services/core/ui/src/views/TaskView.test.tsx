@@ -592,3 +592,23 @@ describe('REQ-01: create a release', () => {
     expect(newRelease()).toBeInTheDocument();
   });
 });
+
+describe('the New PRD control (New PRD REQ-03)', () => {
+  test('shows without any work item, and then names no project', async () => {
+    mockApi({ username: 'alice', workItems: [] });
+    renderApp('#/tasks');
+    await screen.findByText('No work items.');
+    expect(screen.getByRole('link', { name: 'New PRD' })).toHaveAttribute('href', '#/new-prd');
+  });
+
+  test("opens the form at #/new-prd with the board's project", async () => {
+    const { api, user } = await open('#/tasks?project=beta');
+    const link = screen.getByRole('link', { name: 'New PRD' });
+    expect(link).toHaveAttribute('href', '#/new-prd?project=beta');
+    api.on((req) => (req.path === '/api/prd-requests/projects' ? { status: 200, body: [{ project: 'alpha', folder: null, repository: null, reason: null }, { project: 'beta', folder: 'beta/prds', repository: 'beta', reason: null }] } : undefined));
+    await user.click(link);
+    expect(await screen.findByRole('form', { name: 'New PRD' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Project')).toHaveValue('beta');
+    expect(screen.getByLabelText('Folder')).toHaveValue('beta/prds');
+  });
+});
