@@ -226,7 +226,7 @@ def test_req06_send_back_leaves_one_comment_a_ready_draft_and_a_closed_review(li
         .last().actor == REQUESTER
     assert not WorkItemHistory.objects.filter(work_item_id=step_id, field='status', new_value='done').exists(), \
         'the step item never closes in between'
-    status_events = OutboxEvent.objects.filter(event_type='work_item.status_changed').order_by('id')
+    status_events = OutboxEvent.objects.filter(event_type='work_item.status_changed').order_by('created_at')
     moved = [(event.payload['id'], event.payload['status'], event.payload['origin']) for event in status_events
              if event.payload['id'] in (task_id, review_id)]
     assert moved[-2:] == [(task_id, 'ready', write_gate.Origins.ADMIN_UI),
