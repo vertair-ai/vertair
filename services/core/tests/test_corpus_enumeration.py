@@ -144,6 +144,35 @@ def test_req11_a_work_items_record_carries_all_its_links(clean_db):
     assert parent_record['storyDetail']['behavior'] == 'b'
 
 
+def test_affects_req08_an_item_with_an_answered_closed_decision_keeps_its_record_keys(clean_db):
+    """Decision Affects REQ-08: the full read of one item carries
+    ``affectedByDecisions``, and Memory's read of changed work items, which
+    shares its serializer, returns the same keys as before."""
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.models import Group
+    from workitems import assignment
+
+    user = get_user_model().objects.create_user(username='decider')
+    user.groups.add(Group.objects.get_or_create(name=assignment.ASSIGNABLE_USERS_GROUP)[0])
+    plain = make_work_item(project=PROJECT)
+    affected = make_work_item(project=PROJECT)
+    decision = make_work_item(project=PROJECT, status='ready', assigneeUser='decider',
+                              description='Question key: k-1\n### Decision 1: Which store?')
+    task = make_work_item(project=PROJECT, status='proposed', assigneeAgentId='pm-adjudicating-agent')
+    store.create_link(task.id, decision.id, 'records')
+    store.create_link(decision.id, affected.id, 'blocks')
+    store.append_comment(decision.id, 'decider', '1. keep it')
+    store.transition_status(decision.id, 'done')
+
+    full = read(f'/work-items/{affected.id}', full='true')
+    assert [entry['id'] for entry in full['affectedByDecisions']] == [str(decision.id)]
+
+    records, _ = enumerate_all(WORK_ITEMS, 'workItems', limit=10)
+    by_id = {r['id']: r for r in records}
+    assert 'affectedByDecisions' not in by_id[str(affected.id)]
+    assert set(by_id[str(affected.id)]) == set(by_id[str(plain.id)])
+
+
 def test_req11_a_child_row_written_later_moves_its_work_items_record(clean_db):
     item = make_work_item(project=PROJECT)
     spec, library = make_artifact(), make_artifact()
