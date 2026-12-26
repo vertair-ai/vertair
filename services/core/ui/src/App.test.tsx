@@ -1,6 +1,9 @@
 import { screen, within } from '@testing-library/react';
 import { mockApi, renderApp } from './testing/mockApi';
 
+// The overview's activity read (Delivery Monitoring REQ-08) answers no rows here.
+vi.mock('./platform/activity', async (actual) => ({ ...(await actual<typeof import('./platform/activity')>()), readActivity: () => Promise.resolve([]) }));
+
 const WORK = [
   { id: 'w1', project: 'alpha', type: 'story', display_name: 'Story one', status: 'ready', assignee_user: 'alice', assignee_agent_id: null, priority: 2 },
 ];
@@ -110,4 +113,92 @@ test('the overview, tasks and documents views call only the library API', async 
   await screen.findByTestId('editor');
   expect(api.requests.length).toBeGreaterThan(4);
   for (const r of api.requests) expect(r.path.startsWith('/api/')).toBe(true);
+});
+
+describe('the view links on a narrow window (BF-091)', () => {
+  afterEach(() => {
+    // jsdom has no scrollTo on elements; the test lends one.
+    delete (Element.prototype as Partial<Element>).scrollTo;
+  });
+
+  test('the current link is marked and brought into sight by scrolling the list of links, not the page', async () => {
+    const scrollTo = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollTo', { value: scrollTo, configurable: true, writable: true });
+    const pageScroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    mockApi({ workItems: WORK });
+    const user = renderApp('#/overview');
+    const nav = await screen.findByRole('navigation', { name: 'Views' });
+    await vi.waitFor(() => expect(scrollTo.mock.contexts).toContain(nav));
+    scrollTo.mockClear();
+    await user.click(within(nav).getByRole('link', { name: 'Prototypes' }));
+    expect(await screen.findByRole('heading', { name: 'Prototypes' })).toBeInTheDocument();
+    expect(within(nav).getByRole('link', { name: 'Prototypes' })).toHaveAttribute('aria-current', 'page');
+    await vi.waitFor(() => expect(scrollTo).toHaveBeenCalled());
+    expect(scrollTo.mock.contexts.every((c) => c === nav)).toBe(true);
+    expect(scrollTo.mock.calls[0][0]).toEqual(expect.objectContaining({ left: expect.any(Number) }));
+    expect(pageScroll).not.toHaveBeenCalled();
+    pageScroll.mockRestore();
+  });
+
+  test('without scroll functions, as in jsdom, changing the view still works', async () => {
+    mockApi({ workItems: WORK });
+    const user = renderApp('#/overview');
+    await screen.findByRole('heading', { name: 'Overview' });
+    await user.click(screen.getByRole('link', { name: 'Tasks' }));
+    expect(await screen.findByRole('heading', { name: 'Tasks' })).toBeInTheDocument();
+  });
+
+  test('the links keep their order and names, and never wrap or shrink', async () => {
+    mockApi({ workItems: WORK });
+    renderApp('#/overview');
+    const nav = await screen.findByRole('navigation', { name: 'Views' });
+    const links = within(nav).getAllByRole('link');
+    expect(links.map((l) => l.textContent?.split(' ')[0])).toEqual(['Overview', 'Tasks', 'Decisions', 'Documents', 'Ontology', 'Workflow', 'Prototypes']);
+    for (const l of links) expect(l).toHaveClass('shrink-0', 'whitespace-nowrap');
+    expect(nav).toHaveClass('overflow-x-auto', 'min-w-0');
+  });
+});
+
+describe('the Search button (Universal Search REQ-01)', () => {
+  const views = ['#/overview', '#/tasks', '#/decisions', '#/documents', '#/graph', '#/workflow', '#/prototypes'];
+
+  test.each(views)('%s has exactly one button named Search, in the header, directly after the product name and outside the list of views', async (hash) => {
+    mockApi({ workItems: WORK, files: { 'git/library/strategy/a.md': 'Hi\n' } });
+    renderApp(hash);
+    const header = await screen.findByRole('banner');
+    await screen.findByLabelText('Signed in as');
+    const buttons = within(header).getAllByRole('button', { name: 'Search' });
+    expect(buttons).toHaveLength(1);
+    const [button] = buttons;
+    // Any other button of that name is a view's own: the ontology view submits its graph search with one.
+    for (const other of screen.getAllByRole('button', { name: 'Search' })) if (other !== button) expect(screen.getByRole('main').contains(other)).toBe(true);
+    expect(screen.getByRole('navigation', { name: 'Views' }).contains(button)).toBe(false);
+    expect(button.previousElementSibling).toHaveTextContent('Vertair');
+    // Before the list of views, so that it stands before it on a wide window and in the first row on a narrow one.
+    expect(button.compareDocumentPosition(screen.getByRole('navigation', { name: 'Views' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(button).toHaveClass('shrink-0', 'whitespace-nowrap');
+  });
+
+  test('the first row of a narrow header cannot wrap: the username starts from no width and grows, and the spacer takes no part', async () => {
+    mockApi({ username: 'a-username-of-thirty-chars-xyz' });
+    renderApp('#/overview');
+    const name = await screen.findByLabelText('Signed in as');
+    expect(name).toHaveTextContent('a-username-of-thirty-chars-xyz');
+    expect(name).toHaveClass('basis-0', 'grow', 'min-w-0', 'truncate', 'text-right', 'md:basis-auto', 'md:grow-0');
+    const spacer = name.previousElementSibling!;
+    expect(spacer).toHaveClass('hidden', 'md:block', 'md:flex-1');
+    // The product name, Search, Admin and Log out are never cut.
+    for (const el of [screen.getByText('Vertair'), screen.getByRole('button', { name: 'Search' }), screen.getByRole('link', { name: 'Admin' }), screen.getByRole('link', { name: 'Log out' })]) {
+      expect(el).toHaveClass('shrink-0');
+    }
+  });
+
+  test('the button opens the search panel, and the view behind stays mounted', async () => {
+    mockApi({ workItems: WORK });
+    const user = renderApp('#/tasks?project=alpha');
+    const story = await screen.findByRole('link', { name: 'Story one' });
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByRole('dialog', { name: 'Search' })).toBeInTheDocument();
+    expect(story.isConnected).toBe(true);
+  });
 });

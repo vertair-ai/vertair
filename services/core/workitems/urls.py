@@ -6,15 +6,24 @@ unchanged:
 
   GET  /health
   GET  /projects/<project>/mode
+  GET  /projects/<project>/parked-items  — verdict-check-and-rework.md
+    REQ-08: each item that is parked or was ever cleared, with its open
+    marker and its newest clearing. Access-logged.
   GET  /work-items/<uuid>[?full=true]  — work-items.md REQ-01/REQ-02/REQ-05:
     both the specification link and the ordered artifact links appear on
     this read, bare or full.
   GET  /work-items?project=&status=&assigneeAgentId=&assigneeUser=&parentId=
-       [&specArtifactId=&requirementId=]  — the trailing pair is
+       [&specArtifactId=&requirementId=][&pullRequest=]  — the
+    specArtifactId/requirementId pair is
     work-items.md REQ-06's forward query: every work item recording that
     (artifact id, requirement id) specification link, each with its own
     REQ-06 delivery associations included. A direct read (REQ-04), not a
     Streams command — same access-logging as every other read here.
+    `pullRequest` is Pull Request Verification REQ-04's filter: the
+    project's items that record that pull request (the reference
+    normalized, the pull-request association kind only), in the order in
+    which they recorded it, in the same row shape. It needs `project`
+    (400 without it); an empty or unknown reference gives `[]`.
   GET  /work-item-artifacts/<uuid>/specification-link  — work-items.md
     REQ-06's backward query (AC-04): resolve the specification link of the
     work item a `work_item_artifact` delivery association belongs to, in
@@ -46,7 +55,11 @@ unchanged:
   project's token as a bearer token. Core derives the project from the token
   and refuses a thread of another project with 403. `GET /a2a/tasks/<task
   id>` above also answers the thread's `steps`, and `GET /work-items/<uuid>`
-  its status's `baseline`.
+  its status's `baseline`. `GET /a2a/tasks/<task id>` also answers `values`
+  (Verdict Check and Rework REQ-01): the thread's `qe-report` and
+  `qe-verdict` only, keyed by name, each as `{"value", "recordedAt"}`; an
+  unset value has no key, and a Task with neither, or with no thread, has
+  `{}`. No other field of that read changes.
   POST   /a2a/tasks/<task id>/steps  — record a step's start
   PATCH  /a2a/tasks/<task id>/steps/<step id>  — record its end, once
   POST, PUT, DELETE /a2a/tasks/<task id>/lease  — take, renew, release the
@@ -92,6 +105,7 @@ from . import views
 urlpatterns = [
     path('health', views.health),
     path('projects/<str:project>/mode', views.project_mode),
+    path('projects/<str:project>/parked-items', views.parked_items),
     path('work-items', views.list_work_items),
     path('work-items/changes', views.changed_work_items),
     path('work-item-comments/changes', views.changed_work_item_comments),

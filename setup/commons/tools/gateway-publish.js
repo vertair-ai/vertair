@@ -10,9 +10,9 @@
  *   node /agent-docs/commons/tools/gateway-publish.js <project-name> -   (read JSON from stdin)
  *
  * This is the raw entry point: it takes a message the producer already holds,
- * which is Jenkins' case (setup/Jenkinsfile.template's pipeline-failure
- * handler). An agent names an operation and its fields instead, through
- * a2a-submit.js, and authors no message.
+ * which is Jenkins' case (setup/Jenkinsfile.template and
+ * jenkins/scripts/merged-branches.sh). An agent names an operation and its
+ * fields instead, through a2a-submit.js, and authors no message.
  *
  * Wraps the raw payload in the versioned envelope and durably XADDs
  * it to vertair:gateway:{project}. Exits non-zero (and prints to stderr) on
@@ -30,15 +30,11 @@
  *   { state, message: { taskId, contextId, ... }, artifacts?: [...] }
  * taskId/contextId for the transport envelope come from that message —
  * never from agent-supplied top-level fields, so an agent cannot misroute a
- * submission by writing a different id at the top level. The
- * ticket_key/parent_ticket_key/parentWorkItemId fallbacks below exist only for
- * the operations that define their own structured-data contract outside A2A
- * Message shape: materializeDecomposition, whose id field is the parent work
- * item's canonical id (v5.1 REQ-06).
+ * submission by writing a different id at the top level.
  *
- * Jenkins' two messages, `pipeline_retry` and `beta_deployed`, name no work
- * item at all from v5.2: they carry the promoted pull requests, and core
- * resolves each to a canonical work item (V5.2 Canonical Delivery State
+ * Jenkins' three messages, `pipeline_retry`, `beta_deployed` and
+ * `late_branch_push`, name no work item at all: they carry pull requests, and
+ * core resolves each to a canonical work item (V5.2 Canonical Delivery State
  * REQ-01, REQ-02). One message can resolve to several work items, so there is
  * no single id for the transport envelope's `taskId` to carry and it is null
  * — which the envelope allows, since `gateway_operation` is not one of the
@@ -109,7 +105,7 @@ async function main() {
   const envelope = buildEnvelope({
     kind: KIND.GATEWAY_OPERATION,
     project,
-    taskId: payload.message?.taskId || payload.parent_ticket_key || payload.parentWorkItemId || null,
+    taskId: payload.message?.taskId || null,
     contextId: payload.message?.contextId || null,
     payload,
   });

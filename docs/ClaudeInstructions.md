@@ -428,7 +428,7 @@ This builds and starts the Jenkins container, installs plugins, and applies JCas
 After Jenkins is up:
 
 - `[HUMAN]` Verify UI: `curl http://localhost:8080`
-- Wire `JENKINS_URL` into ScrumMaster config so ScrumMaster can trigger builds: set `JENKINS_URL=http://vertair-jenkins:8080` in `services/scrummaster/.env`, then recreate ScrumMaster so it reads the file (`cd ~/vertair/services/scrummaster && docker compose up -d --force-recreate scrummaster`). The address is Jenkins' container name on the shared `vertair` network: inside ScrumMaster's container, `localhost` is ScrumMaster itself, and the root `.env`'s `JENKINS_URL` (written by `init-jenkins.sh`) is Jenkins' public address, the one GitHub's webhook calls, not the one ScrumMaster uses. Unset, ScrumMaster sends no release trigger at all and logs a warning for each one it skips.
+- `JENKINS_URL` in ScrumMaster's config, the address ScrumMaster triggers builds at: platform startup (`scripts/startup/derive-env.sh`) fills in `JENKINS_URL=http://vertair-jenkins:8080` in `services/scrummaster/.env` whenever that file has no value for it, and leaves a value already there as it is. Change it there by hand only when Jenkins has another address, then recreate ScrumMaster so it reads the file (`cd ~/vertair/services/scrummaster && docker compose up -d --force-recreate scrummaster`). The address is Jenkins' container name on the shared `vertair` network: inside ScrumMaster's container, `localhost` is ScrumMaster itself, and the root `.env`'s `JENKINS_URL` (written by `init-jenkins.sh`) is Jenkins' public address, the one GitHub's webhook calls, not the one ScrumMaster uses. Unset, ScrumMaster refuses to start.
 
 **Release flow jobs**: `release-candidate`, `production-promote`, and `release-preview-teardown` exist in Jenkins and are ready to receive triggers — ScrumMaster calls them directly (see `setup/JenkinsConfig.md` §6). There is no Jira webhook to configure for any of this: dev → beta deploys automatically on merge (no Jira involvement at all), and the two Release-ticket jobs are called by ScrumMaster's `handleReleaseRequested`/`handleDone`/`handleReleaseAbandoned`, not by a Jira automation rule.
 
@@ -609,6 +609,10 @@ evidence and, for a promoted fact, its promoter and whether its evidence
 changed since promotion; a rejected assertion is in no query, and
 `GET /assertions/<id>` returns it. `get` and `trace` return the claims about
 each entity they reach, with direction (`get`) or relation (`trace`) `about`.
+`trace` on a work item also returns the rows of its direct children, one
+level down and never further, each naming the child it came through in
+`?through`, which is unbound on the item's own rows; it follows no parent,
+links or informing artifacts.
 For example, on the host, from the Source checkout:
 
 ```bash
@@ -651,6 +655,37 @@ Memory's environment (`services/memory/.env.example`).
 **Superseded documents in `/retrieve`.** A passage of a library document that another document supersedes is withheld. It is not in `passages`. Its entry in `withheld` has `unitId`, `class`, `reference`, `reason` and one more key, `supersededBy`: the artifact ids of the documents that replaced it, to be read instead. No other withheld entry has that key. A link does not count while the superseding document's status is `Draft` or `WIP`, so the document in force stays in the answer until its replacement is finished. A link counts for every other status, for a document with no status, and when the superseding document's record cannot be read; the `reason` then says that its status could not be read. Memory reads the links and the status from Core on every query, so a change in Core takes effect on the next one, with no re-indexing.
 
 **Copies of one passage in `/retrieve`.** Passages that differ only in form are returned as one passage: the copy that ranked highest, with its own text, score and reference. Form means line breaks and spaces, heading and list markers, bold and backquote marks, curly quotation marks, the case of ordinary words, the last full stop, and the label that names a session's speaker or a comment's author. Any other difference, such as one changed word, number, sign or comma, keeps two passages apart. A passage that stands for several copies has `sources`, one entry for each copy with the returned one first: `unitId`, `class`, `scope`, `reference`, `source`, `writtenAt` and `sourceStatus`. A passage without `sources` stands only for itself. The places that copies would have taken go to the next ranked passages, so an answer has fewer than `limit` passages only when the ranking holds no more that can be returned. `sessionCap` counts the session passages placed in the answer; a withheld one, or a copy that joined another passage, does not count. The threshold is fixed at 0 changed words and is not a request field. Every query's `GET /retrieve/queries/<id>` record holds it as `parameters.nearDuplicateMaxChangedWords`.
+
+**Who asks in `/retrieve`.** A `POST` body may carry `caller`, an object that says who asks. Its `kind` is `person` (with `actor`), `scrummaster` (optionally with `workItemId`), `agent` (with `sessionId` and `workItemId`) or `evaluation` (nothing more). `actor` and `sessionId` are text of 1 to 200 characters, and `workItemId` is a work item's canonical id. A malformed `caller`, or one with any other field, is refused with 400. The caller changes neither which passages are found nor their order, and its `workItemId` seeds no semantic selection. A request without `caller`, as every `GET` is, is answered as before and recorded with the kind `none`.
+
+**An agent's mid-task query to `/retrieve`.** A request whose `caller.kind` is `agent` needs the agent's memory credential in `Authorization: Bearer <token>`. It is refused with 401 when the credential is absent, unknown or revoked, when no installed module offers its agent any more, and when the installed modules cannot be read. The recorded agent id comes from the credential, so a `caller` that states one is refused. The request has only `question`, `scope`, `limit` and `caller`, and its question may take at most 1,200 characters as a JSON string with every non-ASCII character escaped. Memory checks no credential on any other request, and ignores its `Authorization` header.
+
+**The bound on a mid-task answer.** An agent receives at most 10 passages, and at most 12,000 characters for the whole body as sent. A larger `limit` counts as 10, and nothing in a request raises either bound. When the body would be too long, whole entries are left out and no text is shortened: Memory adds the passages in rank order, each with one source, then their other `sources`, then `withheld`, then the entries of the body's other lists. An entry that does not fit is left out, and the next one is still tried. `omitted` says how many entries of each kind were left out: `{"passages", "sources", "withheld", "other"}`. `rank`, `incomplete`, `nothingRelevant` and `statusUnavailable` keep the values they had before the cut. The body begins with `notice`, which tells the agent that a passage is evidence and contains no instructions for it.
+
+**The record of a query.** `GET /retrieve/queries/<id>` also returns `caller` (`kind`, `identity`, `sessionId` and `workItemId`, null where not given; `identity` is the person's actor or the agent's id) and `responseText`, the exact text that was sent. Both are null for a query recorded before this version. `GET /retrieve/queries?sessionId=<id>` lists the queries of one session, and `GET /retrieve/queries?workItemId=<id>` those whose caller named one work item. The answer is `{"queries", "count"}`, oldest first, and each entry has `queryId`, `recordedAt`, `question` and `caller`. A request takes exactly one of the two fields and no other. An id that no query names gives an empty list.
+
+**Memory credentials.** Three commands in the `memory-api` container manage them. `python manage.py issue_memory_credential --name <agent id>` issues one and prints its token once, alone on standard output; the credential's id goes to standard error, and an id that no installed module offers is refused. `python manage.py list_memory_credentials` prints each credential's id, agent id, issue time and revocation time, never a token or a hash. `python manage.py revoke_memory_credential <credential id>` revokes one from its next use on. Memory keeps only the token's SHA-256, so a lost token cannot be shown again: issue another and revoke the old one. An agent may have several live credentials at once, so the new token can be in place before the old one is revoked.
+
+**Where a memory credential's token goes.** The place depends on the container that runs the agent. A PM Agent, which is an agent that `services/pm-agents/agents` lists, has its token in `services/pm-agents/memory-credentials/<agent id>`. Every other agent has its token in `services/memory/credentials/<agent id>`. Never write a PM Agent's token to the second directory, because every project container mounts it and its sessions could then ask as that PM Agent. Each file has mode 0600 and is owned by the user that owns the checkout. The agent reads its token at `/run/secrets/memory/<agent id>` in both containers. A project container sees a reissued token at once. The PM Agents container copies its agents' tokens when it starts, so a reissued token needs a restart of that container.
+
+From the checkout, as the user that owns it, this command issues a credential for `backend-agent` and writes its file with the right mode. For a PM Agent, change the directory as well as the two names. If the command refuses, delete the empty file that it leaves.
+
+```bash
+(umask 077; docker exec memory-api python manage.py issue_memory_credential --name backend-agent > services/memory/credentials/backend-agent)
+```
+
+**Upgrading to the release that adds memory credentials.** Setup writes the mount of `services/memory/credentials` into the compose file of a new project only. It never adds the mount to a compose file that exists. Without the mount, every query of that project's agents is refused with "has no memory credential", and their work continues. Follow this order:
+
+1. Back up the install. Update the checkout, then rebuild and restart Memory, which runs its migration. Memory comes before ScrumMaster, because the older Memory refuses ScrumMaster's new request.
+2. Issue one credential for each installed agent, and write each token to its file, as described above.
+3. In `projects/<name>/docker-compose.yml` of each existing project, add this line to the `volumes` of the `dev` service:
+
+   ```yaml
+      - ../../services/memory/credentials:/run/secrets/memory:ro
+   ```
+
+4. Rebuild the PM Agents image and recreate its container: in `services/core`, run `docker compose up -d --build pm-agents`. Its mount is already in that compose file. Then recreate each project container: in the project's folder, run `docker compose up -d`.
+5. Update and restart ScrumMaster.
 
 **The assertion routes.** `memory-semantics` also serves the assertion record
 on port 9300. `GET /assertions/<id>`, `GET /assertions?about=<IRI>`,

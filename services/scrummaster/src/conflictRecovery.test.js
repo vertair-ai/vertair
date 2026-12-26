@@ -31,7 +31,7 @@ const admission = require('./admission');
 const conflictRecovery = require('./conflictRecovery');
 const { handleWorkItemEventEnvelope, offerHeldWork, _resetOffers } = require('./dispatchConsumer');
 const { buildArtifact, buildMessage, buildTextPart } = require('./a2a/parts');
-const { _handlePipelineRetry: handlePipelineRetry, _handleA2ASubmission: handleA2ASubmission } = require('./gateway');
+const { _handlePipelineRetry: handlePipelineRetry, _handleTaskStatus: handleTaskStatus, _handleA2ASubmission: handleA2ASubmission } = require('./gateway');
 
 // ---------------------------------------------------------------------------
 // The world
@@ -151,7 +151,11 @@ function world(t) {
     w.open = w.open.filter(request => request.url !== url(n));
     if (mergeState) w.open.push({ url: url(n), headCommit, mergeState });
   };
+  // How long after everything before it a check runs. By default the report of
+  // each session that has ended had its two minutes (REQ-07).
+  w.checkedAfter = 2 * 60 * 1000;
   w.check = () => conflictRecovery.checkProject(PROJECT, {
+    now: () => Date.now() + w.checkedAfter,
     read: async () => (w.sourceDown ? { ok: false, failure: 'network', cause: 'down' }
       : { ok: true, integrationHead: w.integrationHead, changeRequests: structuredClone(w.open) }),
   });
@@ -316,6 +320,21 @@ test('REQ-06: a hold that ends without a dispatch is finished by the next check'
   w.redis.delete(admission.recordsKey('holds', PROJECT));
   await w.checks(2);
   assert.deepEqual([w.got('A'), w.record(1).dispatches], [[1, 1], 1]);
+});
+
+test('REQ-06: a dispatch that was recorded and not published is sent once at a later check, also when the pull request has a new head commit', async t => {
+  for (const head of ['head-1', 'head-2']) {
+    const w = await conflicting(t);
+    w.failSend = true;
+    await w.check();
+    assert.deepEqual([w.got('A'), w.record(1).dispatched], [[0, 1], false]);
+    w.failSend = false;
+    w.restart();
+    w.reads(1, 'conflicting', head);
+    await w.checks(3);
+    // Each head commit is a conflict with a comment of its own (REQ-06).
+    assert.deepEqual([w.got('A'), w.stops('A')], [[1, head === 'head-1' ? 1 : 2], 0]);
+  }
 });
 
 test('REQ-06: the record ends when the pull request is no longer open, and when its item finishes or fails', async t => {
@@ -1006,3 +1025,139 @@ for (const file of ['setup/Jenkinsfile.template', 'Jenkinsfile']) {
     assert.doesNotMatch(code, /abortPrevious|milestone\s*[({]/);
   });
 }
+
+// ---------------------------------------------------------------------------
+// Delivery Monitoring REQ-04 — a conflict session that submits nothing
+// ---------------------------------------------------------------------------
+
+const silentReport = (w, id = 'A') => ({
+  kind: 'task_status', project: PROJECT, messageId: nextId(), taskId: id, contextId: 'ctx',
+  correlationId: w.archive[id].at(-1).envelope.messageId, payload: { status: 'completed', ticket_key: id, agent_name: 'backend-agent' },
+});
+
+test('Delivery Monitoring REQ-04: a conflict check within two minutes after a step ended dispatches nothing and posts nothing', async t => {
+  const w = await conflicting(t);
+  await w.check();
+  w.turn('A');
+  w.checkedAfter = 0;
+  await w.checks(3);
+  assert.deepEqual([w.got('A'), w.stops('A'), w.moves('A', 'needs-clarification')], [[1, 1], 0, 0]);
+  w.checkedAfter = 2 * 60 * 1000;
+  await w.check();
+  assert.deepEqual([w.got('A'), w.stops('A'), w.moves('A', 'needs-clarification')], [[1, 1], 1, 1]);
+});
+
+test('Delivery Monitoring REQ-04: a silent conflict session is re-prompted with its conflict, and its pull request keeps its attempts', async t => {
+  const w = await conflicting(t);
+  await w.check();
+  w.turn('A');
+  w.checkedAfter = 0;
+  await handleTaskStatus(silentReport(w), PROJECT);
+  assert.deepEqual(w.got('A'), [2, 1]);
+  assert.match(w.sent.at(-1).prompt, /pull\/1[\s\S]*## YOUR LAST SESSION DID NOT REPORT/);
+  assert.equal(w.record(1).dispatches, 1);
+  // The re-prompted session runs, so a check leaves the pull request alone.
+  w.startTurn('A');
+  w.checkedAfter = 2 * 60 * 1000;
+  await w.checks(3);
+  assert.deepEqual([w.got('A'), w.record(1).dispatches, w.stops('A')], [[2, 1], 1, 0]);
+});
+
+// ---------------------------------------------------------------------------
+// Delivery Monitoring REQ-01 — the stall checks run at every check
+// ---------------------------------------------------------------------------
+
+// Item A in review with pull request 1, which has no build, and a Quality
+// Engineer's item V whose dispatch never ended. Nothing conflicts.
+async function stalled(t) {
+  const w = world(t);
+  await delivered(w);
+  w.open = [{ url: url(1), headCommit: 'head-1', mergeState: 'mergeable', hasBuild: false }];
+  w.add('V', { agent: 'quality-engineer-agent', status: 'in-progress' });
+  const at = new Date().toISOString();
+  const flights = w.records('flights');
+  flights.V = {
+    workItemId: 'V', dispatchId: 'verify-1', admittedAt: at, publishedAt: at, writer: false, fromReview: false, statusRowId: null,
+    latestDispatch: { dispatchId: 'verify-1', at, path: 'arrival', evidence: null },
+  };
+  w.redis.set(admission.recordsKey('flights', PROJECT), JSON.stringify(flights));
+  w.reported = () => [w.comments('A', /no build for/).length, w.comments('V', /no verdict for/).length];
+  return w;
+}
+const HOURS = 60 * 60 * 1000;
+
+test('Delivery Monitoring REQ-01: both stall checks run when no pull request conflicts and no conflict record exists', async t => {
+  const w = await stalled(t);
+  await w.check();
+  assert.deepEqual(w.reported(), [0, 0]);
+  w.checkedAfter = 2 * HOURS;
+  await w.checks(3);
+  assert.deepEqual(w.records('conflicts'), {});
+  assert.deepEqual(w.reported(), [1, 1]);
+});
+
+test('Delivery Monitoring REQ-01: the verification check runs when the source can\'t be read, and no pull request record changes', async t => {
+  const w = await stalled(t);
+  await w.check();
+  const builds = () => Object.values(w.records('stalls')).filter(record => record.kind === 'pull-request-build');
+  const before = builds();
+  assert.equal(before.length, 1);
+  w.sourceDown = true;
+  w.checkedAfter = 2 * HOURS;
+  await w.checks(3);
+  assert.deepEqual(w.reported(), [0, 1]);
+  assert.deepEqual(builds(), before);
+});
+
+test('Delivery Monitoring REQ-01: a stall check that fails stops neither the other one nor Conflict Recovery', async t => {
+  const stallChecks = require('./stallChecks');
+  for (const [broken, reported] of [['checkVerifications', [1, 0]], ['checkPullRequestBuilds', [0, 1]]]) {
+    const w = await stalled(t);
+    await delivered(w, 'B', 2);
+    w.reads(2, 'conflicting');
+    await w.check();
+    t.mock.method(stallChecks, broken, async () => { throw new Error('broken'); });
+    w.checkedAfter = 2 * HOURS;
+    await w.checks(2);
+    assert.deepEqual(w.reported(), reported, broken);
+    assert.deepEqual(w.got('B'), [1, 1]);
+    assert.ok(w.logs.some(line => /could not be checked \(broken\)/.test(line)));
+  }
+});
+
+test('Delivery Monitoring REQ-01: with a slow Core and 50 items in flight, a conflict fixed just after the reading is not sent to a person', async t => {
+  const w = await conflicting(t);
+  await w.check();
+  assert.deepEqual(w.got('A'), [1, 1]);
+  const flights = w.records('flights');
+  for (let i = 1; i < 50; i += 1) {
+    w.add(`I${i}`, { status: 'in-progress' });
+    flights[`I${i}`] = { ...flights.A, workItemId: `I${i}`, dispatchId: `d-${i}`, latestDispatch: null, statusRowId: null };
+  }
+  w.redis.set(admission.recordsKey('flights', PROJECT), JSON.stringify(flights));
+  w.restart();
+  // Each read of an item takes Core one second of the check's clock.
+  const getWorkItem = canonicalWorkItems.getWorkItem;
+  let reads = 0;
+  w.checkedAfter = 0;
+  t.mock.method(canonicalWorkItems, 'getWorkItem', async (...args) => { reads += 1; w.checkedAfter += 1000; return getWorkItem(...args); });
+  // The agent pushes its fix and ends its turn five seconds after the reading.
+  w.startTurn('A');
+  w.steps.A.at(-1).endedAt = new Date(Date.now() + 5000).toISOString();
+  await w.check();
+  assert.deepEqual([w.stops('A'), w.moves('A', 'needs-clarification')], [0, 0]);
+  assert.equal(reads, 100, 'the rebuild and one shared read of the items');
+});
+
+test('Delivery Monitoring REQ-01: the stall checks run when Conflict Recovery fails', async t => {
+  const w = await stalled(t);
+  await w.check();
+  const client = redis.getClient();
+  t.mock.method(redis, 'getClient', () => ({ ...client, get: async key => {
+    if (key === admission.recordsKey('conflicts', PROJECT)) throw new Error('conflict records unreadable');
+    return client.get(key);
+  } }));
+  w.checkedAfter = 2 * HOURS;
+  await assert.rejects(w.check(), /conflict records unreadable/);
+  assert.deepEqual(w.reported(), [1, 1]);
+});

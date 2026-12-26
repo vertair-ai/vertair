@@ -313,11 +313,14 @@ see The Full Lifecycle and Production Promotion below for the full flow.
      (canonical-delivery-state.md REQ-01). The message also carries the
      failing stage and the end of the build log, and ScrumMaster puts both
      in the redispatched agent's prompt. The work item's status is left
-     as it is. A PR build whose Jenkinsfile does not compile never reaches
-     this handler; a listener inside Jenkins
+     as it is. Two PR builds never reach this handler: one whose Jenkinsfile
+     does not compile, and one that a Jenkins restart ended before its
+     failure steps began. A listener inside Jenkins
      (`jenkins/init.groovy.d/pipeline-load-failure.groovy`) publishes the
-     same message for it, with stage `Jenkinsfile load` and the compile error
-     as the log
+     same message for each. For a Jenkinsfile that does not compile it
+     carries stage `Jenkinsfile load` and the compile error as the log. The
+     message for a build that a restart ended is marked `infrastructure`.
+     See `setup/JenkinsConfig.md`, "What a failed build tells the platform"
 
    ON SUCCESS (PR build):
    - Queues the PR for auto-merge; GitHub squash-merges it into dev as soon
@@ -384,7 +387,7 @@ release/<sha>  ← cut from beta's HEAD when a Release ticket is created;
                  its PR merges to prod
 ```
 
-Feature branches are short-lived and trace to a work item. They are deleted after merge to `dev`. The `dev`, `beta`, and `prod` branches are permanent and never deleted.
+Feature branches are short-lived and trace to a work item. They are deleted after merge to `dev`: the integration build that the merge starts deletes the branch, and only while its head is still the merged commit, so a commit pushed later is never lost (`setup/JenkinsConfig.md` §6, "Merged branches"). The `dev`, `beta`, and `prod` branches are permanent and never deleted.
 
 ### Jenkinsfile Branch Gates
 
@@ -396,7 +399,7 @@ canonical Release work item's release event, not by any branch event:
 | Trigger | Pipeline | On Success | On Failure |
 |---|---|---|---|
 | PR opened/updated against `dev` | Install, Test, Build, then queue auto-merge to `dev` | GitHub merges once the build's status lands; work item stays as it is | No tracker write; `pipeline_retry` names the promoted pull requests and carries the failing stage and the end of the build log, `core` resolves them and comments, ScrumMaster redispatches with both in the agent's prompt |
-| Push to `dev` (the merge above) | Install, Test, Build, then promote to beta + deploy | Publishes a canonical event naming the promoted pull requests; `core` comments the Beta URL + SHA and moves each resolved subtask of a story to Done, and any other resolved work item to In Review | No tracker write; `pipeline_retry` names the promoted pull requests and carries the failing stage and the end of the build log, `core` resolves them and comments, ScrumMaster redispatches with both in the agent's prompt |
+| Push to `dev` (the merge above) | Delete the merged branch, Install, Test, Build, then promote to beta + deploy | Publishes a canonical event naming the promoted pull requests; `core` comments the Beta URL + SHA and moves each resolved subtask of a story to Done, and any other resolved work item to In Review | No tracker write; `pipeline_retry` names the promoted pull requests and carries the failing stage and the end of the build log, `core` resolves them and comments, ScrumMaster redispatches with both in the agent's prompt |
 | Release requested (`release-candidate` job) | Pin SHA, cut `release/<sha>`, open frozen PR, deploy preview | Comment preview link + SHA on the Release work item in `core` | Comment failure on the Release work item |
 | Release abandoned (`release-preview-teardown` job) | Tear down preview, close the frozen PR into `prod`, delete `release/<sha>` | Nothing is left mergeable | Job fails; re-run it |
 | Release → done (`production-promote` job) | Merge frozen PR, redeploy same artifact, teardown preview | Comment confirmation on the Release work item | Comment failure naming the failed stage and the PR's actual state; a re-run completes the remaining stages |

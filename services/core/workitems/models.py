@@ -77,9 +77,16 @@ class WorkItem(models.Model):
     # database on every insert and update (migration 0010), never by code.
     change_xid = models.BigIntegerField(null=True, blank=True, editable=False)
 
+    # decision-card.md REQ-13: the number a person says for a decision, one
+    # series across the whole installation. Written nowhere but in
+    # `store.create_link`, for the item a `records` link points to, and in
+    # migration 0021. It never changes afterwards.
+    decision_number = models.PositiveIntegerField(null=True, blank=True, unique=True, editable=False)
+
     class Meta:
         db_table = 'work_item'
         indexes = [
+            models.Index(fields=['change_xid'], name='idx_work_item_change'),
             models.Index(fields=['project', 'status'], name='idx_work_item_project_status'),
             models.Index(fields=['parent'], name='idx_work_item_parent',
                          condition=models.Q(parent__isnull=False)),
@@ -132,6 +139,7 @@ class WorkItemStoryDetail(models.Model):
 
     class Meta:
         db_table = 'work_item_story_detail'
+        indexes = [models.Index(fields=['change_xid'], name='idx_wi_story_detail_change')]
 
     def __str__(self) -> str:
         return f'story detail for {self.work_item_id}'
@@ -162,6 +170,7 @@ class WorkItemReleaseDetail(models.Model):
 
     class Meta:
         db_table = 'work_item_release_detail'
+        indexes = [models.Index(fields=['change_xid'], name='idx_wi_release_detail_change')]
 
     def __str__(self) -> str:
         return f'release detail for {self.work_item_id}'
@@ -188,6 +197,7 @@ class WorkItemLink(models.Model):
     class Meta:
         db_table = 'work_item_link'
         indexes = [
+            models.Index(fields=['change_xid'], name='idx_work_item_link_change'),
             models.Index(fields=['from_work_item', 'link_type'], name='idx_work_item_link_from'),
             models.Index(fields=['to_work_item', 'link_type'], name='idx_work_item_link_to'),
         ]
@@ -229,6 +239,7 @@ class WorkItemHistory(models.Model):
     class Meta:
         db_table = 'work_item_history'
         indexes = [
+            models.Index(fields=['change_xid'], name='idx_wi_history_change'),
             models.Index(fields=['work_item', 'occurred_at'], name='idx_work_item_history_item'),
         ]
 
@@ -262,6 +273,7 @@ class WorkItemArtifact(models.Model):
     class Meta:
         db_table = 'work_item_artifact'
         indexes = [
+            models.Index(fields=['change_xid'], name='idx_wi_artifact_change'),
             models.Index(fields=['work_item'], name='idx_work_item_artifact_item'),
             # canonical-delivery-state.md REQ-02 — the reverse lookup. V4's
             # only index on this table is by `work_item`, which answers
@@ -325,6 +337,7 @@ class WorkItemSpecificationLink(models.Model):
     class Meta:
         db_table = 'work_item_specification_link'
         indexes = [
+            models.Index(fields=['change_xid'], name='idx_wi_spec_link_change'),
             # Backs the REQ-06 forward query: enumerate every work item
             # recording a given (artifact id, requirement id) pair.
             models.Index(fields=['artifact', 'requirement_id'], name='idx_wi_spec_link_artifact_req'),
@@ -367,6 +380,7 @@ class WorkItemArtifactLink(models.Model):
         db_table = 'work_item_artifact_link'
         ordering = ['position']
         indexes = [
+            models.Index(fields=['change_xid'], name='idx_wi_artifact_link_change'),
             models.Index(fields=['work_item', 'position'], name='idx_wi_artifact_link_item'),
         ]
         constraints = [
@@ -408,11 +422,69 @@ class WorkItemComment(models.Model):
     class Meta:
         db_table = 'work_item_comment'
         indexes = [
+            models.Index(fields=['change_xid'], name='idx_wi_comment_change'),
             models.Index(fields=['work_item', 'created_at'], name='idx_work_item_comment_item'),
         ]
 
     def __str__(self) -> str:
         return f'{self.author}: {self.body[:40]}'
+
+
+class WorkItemParking(models.Model):
+    """Verdict Check and Rework REQ-08: one time that a work item was parked.
+    The row whose `cleared_at` is null is the item's marker. A cleared row
+    stays, because it says when and how the marker was cleared, and because
+    its `cause_key` must never park the item a second time. Written only by
+    `workitems/parking.py`.
+
+    Two rules are the database's: an item has at most one open marker, and at
+    most one row for each cause key."""
+
+    REWORK_EXHAUSTED = 'rework-exhausted'
+    NO_VERDICT = 'no-verdict'
+    UNREPORTED_PULL_REQUEST = 'unreported-pull-request'
+    STORY_CHECK = 'story-check'
+    CAUSES = (REWORK_EXHAUSTED, NO_VERDICT, UNREPORTED_PULL_REQUEST, STORY_CHECK)
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    work_item = models.ForeignKey(
+        WorkItem, on_delete=models.CASCADE, db_column='work_item_id', related_name='parkings',
+    )
+    cause = models.TextField()
+    cause_key = models.TextField()
+    reason = models.TextField()
+    verification = models.ForeignKey(
+        WorkItem, null=True, on_delete=models.SET_NULL, db_column='verification_id', related_name='+',
+    )
+    pull_request = models.TextField(null=True)
+    # The status that parking gave the item, null when it changed none.
+    moved_to = models.TextField(null=True)
+    parked_at = models.DateTimeField(default=timezone.now)
+    cleared_at = models.DateTimeField(null=True)
+    cleared_how = models.TextField(null=True)
+    cleared_by = models.TextField(null=True)
+    # The `messageId` of the `unpark` command that cleared the marker.
+    cleared_message_id = models.TextField(null=True)
+
+    class Meta:
+        db_table = 'work_item_parking'
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(cause__in=['rework-exhausted', 'no-verdict', 'unreported-pull-request', 'story-check']),
+                name='ck_work_item_parking_cause',
+            ),
+            models.CheckConstraint(
+                check=(models.Q(cleared_at__isnull=True, cleared_how__isnull=True, cleared_by__isnull=True)
+                       | models.Q(cleared_at__isnull=False, cleared_how__isnull=False, cleared_by__isnull=False)),
+                name='ck_work_item_parking_cleared',
+            ),
+            models.UniqueConstraint(fields=['work_item'], condition=models.Q(cleared_at__isnull=True),
+                                    name='uq_work_item_parking_one_open'),
+            models.UniqueConstraint(fields=['work_item', 'cause_key'], name='uq_work_item_parking_cause_key'),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.work_item_id}: {self.cause}'
 
 
 class ProjectConfig(models.Model):
@@ -1336,3 +1408,32 @@ class ThreadLease(models.Model):
 
     def __str__(self) -> str:
         return f'lease on {self.thread_id} by {self.holder}'
+
+
+class ProjectActivity(models.Model):
+    """What happened in a project that no work item holds
+    (quota-aware-dispatch.md REQ-07; delivery-monitoring.md REQ-08). Rows are
+    written only by ``activity.record_activity`` and are append-only: a
+    trigger (migration 0019) rejects any UPDATE or DELETE, as migration 0002
+    does for ``work_item_history``.
+
+    ``kind`` has no closed list, so a new kind needs no migration.
+    ``source_message_id`` is unique: a repeated message adds no row."""
+
+    KIND_MAX_LENGTH = 64
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.TextField()
+    kind = models.CharField(max_length=KIND_MAX_LENGTH)
+    occurred_at = models.DateTimeField()
+    detail = models.JSONField()
+    source_message_id = models.TextField(unique=True)
+
+    class Meta:
+        db_table = 'project_activity'
+        indexes = [
+            models.Index(fields=['project', 'occurred_at'], name='idx_project_activity_project'),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.project}: {self.kind} at {self.occurred_at}'

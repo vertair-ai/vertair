@@ -326,10 +326,33 @@ which each project's container mounts from `projects/<name>/trees`. A
 project created before this change has no such mount, and a coding task
 there fails with `working_tree_failed`. For each existing project:
 
-1. Run `./scripts/init-project.sh` again with the project's own name. It
-   creates `projects/<name>/trees` and adds the one line
-   `- ./trees:/trees` to the project's `docker-compose.yml`, after the
-   `./src:/workspace` mount, and changes nothing else in that file.
+1. Run `./scripts/init-project.sh` again for the project, from the root of
+   the Vertair checkout, with exactly this command:
+
+   ```bash
+   printf '<name>\n\ny\n' | ./scripts/init-project.sh --deployment other
+   ```
+
+   The three lines are the script's three answers: the project's name, an
+   empty repository URL, and `y` to confirm. The script creates
+   `projects/<name>/trees` and adds the one line `- ./trees:/trees` to the
+   project's `docker-compose.yml`, after the `./src:/workspace` mount, and
+   changes nothing else in that file.
+
+   The answers matter:
+
+   - **The type is `other`, not `web`.** The type `web` copies the web
+     template over the project's own files in `src`. `other` copies
+     nothing. It prints that no boilerplate is defined for the target, and
+     that is expected here.
+   - **The repository URL is empty.** A repository URL makes the script
+     commit everything in `src`, push it and set branch protection.
+
+   The script's closing text also names a build, a remote and a push. They
+   are for a new project and do not apply here. Do not run them. Then check
+   that the project's own files are as they were: `git -C
+   projects/<name>/src status --short` prints what it printed before you
+   ran the script.
 2. Recreate the project's container so it gets the new mount:
    `cd projects/<name> && docker compose up -d --force-recreate`.
 3. Look for uncommitted work in `projects/<name>/src`, with `git -C
@@ -567,6 +590,78 @@ For quick debugging you can also run it directly:
 ```bash
 docker compose exec dev tini -s -- node /agent-docs/runtime/main.ts &
 ```
+
+---
+
+## Import an existing folder of documents
+
+Core's library can take in a folder of documents you already have, such as a `strategy/` folder.
+The import commits the files to the library and registers each one.
+
+The files go into a repository, and a repository belongs to the project of the same name.
+So pass your project's name as `--repo`.
+Without it the files go into the repository `library`, which belongs to no project.
+The command then prints a line saying so, and imports anyway.
+
+Run this in `services/core`:
+
+```bash
+cd ~/vertair/services/core
+docker compose run --rm -v <absolute path>:/import:ro api python manage.py library_import --from /import --folder <folder>/ --repo <project>
+```
+
+- `<absolute path>` is the folder on the host. It is mounted read-only, for this one run only.
+- `<folder>/` is where the files land inside the repository, for example `strategy/`.
+- `<project>` is the name of a registered project.
+
+The command lists every file it will register before it writes anything.
+It skips symbolic links and anything under a `.git` directory.
+
+Running it a second time on an unchanged folder changes nothing: no commit and no new record.
+
+---
+
+## Answering decisions
+
+A decision is a question that an agent or a manager puts to a person, with numbered options.
+The **Decisions** view, in the header beside **Tasks**, lists the open decisions. Open one to see its card.
+
+Each decision has a number, shown on its card as **Decision 7**, for example.
+One series of numbers covers every project. A decision keeps its number for good: an answer, a close or a new assignee does not change it.
+
+To answer with an option:
+
+1. Optionally write a reason in the box **Your words: a reason for the option you choose, or your own answer**.
+2. Click the option. One click sends your answer, with the text in the box as its reason.
+
+When no option fits, write your answer in the same box and click **None of these: send my own answer**.
+The button stays disabled while the box is empty.
+
+The **Outcome** part of the card then shows what became of your answer, and **Refresh** reads it again.
+
+---
+
+## Searching in Vertair
+
+The **Search** button is in the header of every view, directly after the product name.
+Type 2 to 200 characters and submit them.
+
+The search finds words, not meaning.
+A result holds every word you typed, in any order, and a word also matches inside a longer word.
+Upper and lower case do not matter for the letters A to Z. Every other character, such as `é` or `%`, matches only itself.
+
+This is what it searches:
+
+| Kind of record | What is searched |
+|---|---|
+| Decisions and work items | The id, the external key, the name, the description, a story's fields, and the comments |
+| Documents in the library's repositories | The document's id, its path, and its text, including saved changes that are not merged yet |
+| Documents outside the repositories, such as uploaded files | The document's id and its file name only, not its text |
+
+The results come in three groups: decisions, work items and documents.
+A group shows its first 20 results and the number of all its matches. Add a word to narrow a long list.
+
+The search does not cover agents' session transcripts and messages, chats, prototypes, ontology nodes, history or administration records.
 
 ---
 

@@ -226,11 +226,14 @@ function templateAssignedVariables() {
 }
 
 // Declared in .env.template but read by neither env-contract.sh nor
-// derive-env.sh — confirmed by grepping scripts/startup/ for each name and
-// finding it nowhere. Each belongs to a phase .env.template's own "PLATFORM
-// STARTUP" section says an operator adds later — Jira, Cloudflare, Jenkins,
-// the Beta VM — and reads instead through that phase's own script, named
-// below. A name does not belong on this list because it is inconvenient;
+// derive-env.sh — confirmed by searching scripts/startup/ for a read of each
+// name from the platform .env and finding none (platformEnvReads() below).
+// A name may still appear there in a comment, or as a key startup writes into
+// another service's own file (derive-env.sh fills ScrumMaster's JENKINS_URL
+// with Jenkins' container address): neither reads the platform's value.
+// Each belongs to a phase .env.template's own "PLATFORM STARTUP" section says
+// an operator adds later — Jira, Cloudflare, Jenkins, the Beta VM — and reads
+// instead through that phase's own script, named below. A name does not belong on this list because it is inconvenient;
 // it belongs here only once its one real reader is confirmed, the same way
 // copiedThroughVariables() above is read out of derive-env.sh rather than
 // asserted.
@@ -257,6 +260,43 @@ const DECLARED_FOR_A_LATER_PHASE = new Map([
   ['PREVIEW_DOMAIN', 'scripts/setup-beta-vm.sh'],
 ]);
 
+// The shell text of a startup script with its comments removed: whole-line
+// comments, and a trailing comment opened by an unquoted # at a word start
+// (shell's own rule, so ${#arr[@]} and a # inside quotes are kept).
+function withoutShellComments(text) {
+  return text.split('\n').map((line) => {
+    let single = false;
+    let double = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (c === '\\' && !single) { i++; continue; }
+      if (c === "'" && !double) single = !single;
+      else if (c === '"' && !single) double = !double;
+      else if (c === '#' && !single && !double && (i === 0 || /\s/.test(line[i - 1]))) {
+        return line.slice(0, i);
+      }
+    }
+    return line;
+  }).join('\n');
+}
+
+// Every way scripts/startup/ reads a name from the platform .env: env_value
+// NAME, env_file_get on the platform file ($VERTAIR_ENV_FILE, or
+// $VERTAIR_ROOT/.env spelled out), or a shell expansion of it ($NAME, ${NAME…}),
+// which is how a value the environment or a sourced .env provides is read.
+// A write of the key into another service's file (set_env_var "$SM_ENV" NAME
+// …), a grep for it there, or env_file_get on that file is none of these.
+function platformEnvReads(shellText, name) {
+  const q = `["']?`;
+  const platformFile = String.raw`"?(?:\$\{?VERTAIR_ENV_FILE\}?|\$\{?VERTAIR_ROOT\}?/\.env)"?`;
+  const patterns = [
+    new RegExp(String.raw`\benv_value\s+${q}${name}\b`),
+    new RegExp(String.raw`\benv_file_get\s+${platformFile}\s+${q}${name}\b`),
+    new RegExp(String.raw`\$\{?${name}\b`),
+  ];
+  return patterns.filter((re) => re.test(shellText)).map(String);
+}
+
 test('every .env.template variable is accounted for: contract, copied-through, or a named later-phase reader', () => {
   // The two tests above start from the contract and from derive-env.sh and
   // check outward to .env.template; nothing starts from .env.template and
@@ -272,7 +312,7 @@ test('every .env.template variable is accounted for: contract, copied-through, o
   const startupDir = path.join(REPO_ROOT, 'scripts', 'startup');
   const startupText = fs.readdirSync(startupDir)
     .filter((f) => f.endsWith('.sh'))
-    .map((f) => fs.readFileSync(path.join(startupDir, f), 'utf8'))
+    .map((f) => withoutShellComments(fs.readFileSync(path.join(startupDir, f), 'utf8')))
     .join('\n');
   for (const name of templateAssignedVariables()) {
     if (contractNames.has(name) || copiedThrough.has(name)) continue;
@@ -287,8 +327,9 @@ test('every .env.template variable is accounted for: contract, copied-through, o
       new RegExp(`\\b${name}\\b`).test(fs.readFileSync(path.join(REPO_ROOT, reader), 'utf8')),
       `${name} is declared read by ${reader}, but that file no longer mentions it`
     );
-    assert.ok(
-      !new RegExp(`\\b${name}\\b`).test(startupText),
+    assert.deepEqual(
+      platformEnvReads(startupText, name),
+      [],
       `${name} is declared as a later-phase variable but scripts/startup/ reads it too — ` +
       'give it a contract entry or wire it into derive-env.sh instead'
     );
@@ -439,7 +480,9 @@ const PROXY_SETTINGS = {
 
 // A docker that records each call, so a test can show startup stopped before
 // Docker was ever asked for anything.
-function recordingDocker(root) {
+// `failing`, when given, is a string: a call whose arguments end with it
+// exits 1 after it is recorded, as a failed build would.
+function recordingDocker(root, { failing = null } = {}) {
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   const argv = path.join(root, 'docker-argv');
@@ -456,6 +499,7 @@ function recordingDocker(root) {
     '    fi',
     '  done',
     'fi',
+    ...(failing ? [`[[ "$*" == *${JSON.stringify(failing)} ]] && exit 1`] : []),
     'exit 0',
     '',
   ].join('\n'));
@@ -590,11 +634,11 @@ test('REQ-05: derive-env.sh leaves the three out of services/core/.env when the 
 // (Agent Runtime REQ-16); the next test reads the list against the file.
 const CORE_SERVICES_AT_STEP_3 = 'core-postgres migrate api relay consumers librarian library-reconcile';
 
-function runStartCore(coreEnv) {
+function runStartCore(coreEnv, { failing = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vertair-start-core-'));
   fs.mkdirSync(path.join(root, 'services', 'core'), { recursive: true });
   fs.writeFileSync(path.join(root, 'services', 'core', '.env'), coreEnv);
-  const docker = recordingDocker(root);
+  const docker = recordingDocker(root, { failing });
   const env = {
     ...process.env,
     PATH: `${docker.bin}:${process.env.PATH}`,
@@ -613,9 +657,30 @@ function runStartCore(coreEnv) {
 test('REQ-05: without CORE_PUBLISH_ADDRESS, start-core.sh brings Core up with its own compose file alone', () => {
   const { root, result, calls, overrides } = runStartCore('PGUSER=workitem\n');
   assert.equal(result.status, 0, result.stderr);
-  const up = calls.filter((call) => call.includes('compose') && call.includes(' up '));
-  assert.deepEqual(up, [`${path.join(root, 'services', 'core')}|compose -f docker-compose.yml up -d --build ${CORE_SERVICES_AT_STEP_3}`]);
+  const core = path.join(root, 'services', 'core');
+  const composeCalls = calls.filter((call) => call.startsWith(`${core}|compose`));
+  assert.deepEqual(composeCalls, [
+    `${core}|compose -f docker-compose.yml build migrate`,
+    `${core}|compose -f docker-compose.yml up -d ${CORE_SERVICES_AT_STEP_3}`,
+  ], 'Core\'s one image is built once, through migrate, and then the stack comes up without --build');
   assert.deepEqual(overrides, []);
+});
+
+test('start-core.sh stops, with the message it prints today, when Core\'s image does not build', () => {
+  const { result, calls } = runStartCore('PGUSER=workitem\n', { failing: 'build migrate' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /the core service stack did not start/);
+  assert.equal(calls.filter((call) => call.includes('compose') && call.includes(' up ')).length, 0,
+    'no `up` after a failed build');
+});
+
+test('no `up` in start-core.sh or start-memory.sh asks for --build', () => {
+  for (const script of ['start-core.sh', 'start-memory.sh']) {
+    const text = read(path.join(REPO_ROOT, 'scripts', 'startup', script));
+    const ups = text.split('\n').filter((line) => !line.trimStart().startsWith('#') && /\bcompose_in\b.*\bup\b/.test(line));
+    assert.ok(ups.length > 0, script);
+    for (const line of ups) assert.doesNotMatch(line, /--build/, `${script}: ${line}`);
+  }
 });
 
 // Compose's merge of the two files, read by `docker compose config` (as
@@ -646,7 +711,11 @@ for (const address of ['192.0.2.20', '2001:db8::20']) {
     assert.equal(result.status, 0, result.stderr);
     const up = calls.filter((call) => call.includes('compose') && call.includes(' up '));
     assert.equal(up.length, 1, calls.join('\n'));
-    assert.match(up[0], new RegExp(`^${path.join(root, 'services', 'core')}\\|compose -f docker-compose\\.yml -f \\S+ up -d --build ${CORE_SERVICES_AT_STEP_3}$`));
+    assert.match(up[0], new RegExp(`^${path.join(root, 'services', 'core')}\\|compose -f docker-compose\\.yml -f \\S+ up -d ${CORE_SERVICES_AT_STEP_3}$`));
+    const build = calls.filter((call) => call.includes('compose') && call.includes(' build '));
+    assert.equal(build.length, 1, calls.join('\n'));
+    assert.match(build[0], /\|compose -f docker-compose\.yml -f \S+ build migrate$/);
+    assert.ok(calls.indexOf(build[0]) < calls.indexOf(up[0]), 'the image is built before the stack comes up');
     assert.equal(overrides.length, 1);
     assert.deepEqual(mergedApiPorts(overrides[0]), [`${address}|9100|9101|tcp`, '127.0.0.1|9100|9101|tcp'].sort());
     // The override is written for this one command and removed after it.

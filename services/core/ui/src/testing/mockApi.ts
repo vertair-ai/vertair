@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { vi } from 'vitest';
 import App from '../App';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
+import type { SearchAnswer } from '../platform/search';
 import type { WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
 
 /**
@@ -30,7 +31,16 @@ export interface MockOptions {
   /** What `GET /api/work-items/<id>` adds to a listed item (Work Item Modal REQ-03), by id; the default is a plain item, commentable, with no comments and the null that Core sends for no description. */
   details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable'>>>;
   unmerged?: Record<string, number>;
+  /** The answer to `GET /api/search` (Universal Search), or a function of the searched text that gives it; three empty groups when none is given. */
+  search?: SearchAnswer | ((q: string) => SearchAnswer);
 }
+
+/** What `GET /api/search` answers when a test gives no answer: three groups with nothing in them. */
+export const EMPTY_SEARCH: SearchAnswer = {
+  decisions: { total: 0, results: [] },
+  workItems: { total: 0, results: [] },
+  documents: { total: 0, results: [] },
+};
 
 export interface Recorded {
   method: string;
@@ -66,6 +76,10 @@ export function mockApi(options: MockOptions = {}) {
   const unmerged = { ...(options.unmerged ?? {}) };
   const comments: Record<string, WorkItemComment[]> = {};
   let statusSets: { id: string; status: string }[] = [];
+  /** The ids of the items resumed by `POST /api/work-items/<id>/resume`, in order (Verdict Check and Rework REQ-10). */
+  const resumes: string[] = [];
+  /** The work items, copied so that a Resume changes this mock's items and never the test's own array. */
+  const workItems: WorkItem[] = [...(options.workItems ?? [])];
 
   function tree(repo: string): TreeEntry[] {
     const root: TreeEntry[] = [];
@@ -113,10 +127,29 @@ export function mockApi(options: MockOptions = {}) {
     if (path === '/api/documents' && method === 'GET') return { status: 200, body: listing() };
     // No decision, unless a test installs `mockDecisions`.
     if (path.split('?')[0] === '/api/decisions' && method === 'GET') return { status: 200, body: [] };
+    if (path.split('?')[0] === '/api/search' && method === 'GET') {
+      const q = new URL(path, 'http://x').searchParams.get('q') ?? '';
+      const given = options.search;
+      return { status: 200, body: given === undefined ? EMPTY_SEARCH : typeof given === 'function' ? given(q) : given };
+    }
+    // Resume clears the marker of a parked item, in place, so later reads give the item without it; any other item is refused with 409.
+    const resume = /^\/api\/work-items\/([^/?]+)\/resume$/.exec(path);
+    if (resume) {
+      const id = decodeURIComponent(resume[1]);
+      const index = workItems.findIndex((i) => i.id === id);
+      if (index < 0) return { status: 404, body: { error: 'no such work item' } };
+      if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
+      const listed = workItems[index];
+      if (!listed.parked) return { status: 409, body: { error: 'not-parked', message: 'The item is not parked.' } };
+      resumes.push(id);
+      const cleared: WorkItem = { ...listed, parked: null };
+      workItems[index] = cleared;
+      return { status: 200, body: cleared };
+    }
     const one = /^\/api\/work-items\/([^/?]+)(\/comments)?$/.exec(path);
     if (one) {
       const id = decodeURIComponent(one[1]);
-      const listed = (options.workItems ?? []).find((i) => i.id === id);
+      const listed = workItems.find((i) => i.id === id);
       if (listed === undefined) return { status: 404, body: { error: 'no such work item' } };
       const extra = (comments[id] ??= [...(options.details?.[id]?.comments ?? [])]);
       if (one[2] === undefined) {
@@ -142,7 +175,7 @@ export function mockApi(options: MockOptions = {}) {
     }
     if (path.split('?')[0] === '/api/work-items') {
       const q = new URL(path, 'http://x').searchParams;
-      let items = options.workItems ?? [];
+      let items = workItems;
       if (q.get('project')) items = items.filter((i) => i.project === q.get('project'));
       if (q.get('type')) items = items.filter((i) => i.type === q.get('type'));
       if (q.get('assignee') === 'me') items = items.filter((i) => i.assignee_user === username);
@@ -213,6 +246,7 @@ export function mockApi(options: MockOptions = {}) {
       return statusSets;
     },
     unmerged,
+    resumes,
     /** Answers matching calls with `fn`'s answer before the default handling; return undefined to pass. */
     on(fn: Override) {
       overrides.push(fn);
