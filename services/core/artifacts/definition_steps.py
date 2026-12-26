@@ -20,6 +20,18 @@ STEP_NAMESPACE = 'urn:vertair:ontology:'
 # namespace, and reads no lifecycle to do so.
 AUDIT_STEP_IRI = STEP_NAMESPACE + 'lifecycleStep6'
 
+# The PRD step's IRI (New PRD REQ-01): a person's PRD request creates a step
+# item of this type, named with this prefix before the title.
+PRD_STEP_IRI = STEP_NAMESPACE + 'lifecycleStep2'
+PRD_STEP_NAME_PREFIX = '2 Draft the PRD: '
+
+# New PRD REQ-01: the link from the drafting task that a PRD request created
+# to its step item. Core recognises that task by it; a later task under the
+# same step item has no such link. ``reviews`` is the link type of a PRD's
+# review task (New PRD REQ-04).
+DRAFTS_LINK_TYPE = 'drafts'
+REVIEWS_LINK_TYPE = 'reviews'
+
 
 def step_items():
     """Every step item, as a ``WorkItem`` queryset."""

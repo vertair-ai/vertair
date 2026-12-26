@@ -1,0 +1,235 @@
+"""
+A person's request for a new PRD, through the library API (New PRD):
+
+  POST /api/prd-requests    create the PRD step item, its drafting task and
+                            the link between them (REQ-01), or refuse
+                            (REQ-02)
+
+Authenticated as every library API call is (``library.auth``): a person's
+session holding ``artifacts.change_artifact``, else 401 with ``login``; an
+agent token is refused 403 because the view names no scope. The caller must
+also hold ``workitems.add_workitem``, as a person who puts a decision does.
+Every refusal made here carries ``error``, a fixed code, and ``message``, a
+sentence for the person, as a decision's does (``library.decisions``).
+
+The request names its own ``id``, so it can be sent again: the same five
+values by the same person answer 200 with the same items and write nothing,
+whatever their statuses are now. A repeat is looked for before the refusals
+that depend on the project, the person or the folder, so a repeat after the
+draft is registered still answers 200.
+
+Every write uses the origin ``ADMIN_UI``, with the caller as the actor.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+
+from django.db import IntegrityError, transaction
+from django.http import JsonResponse
+from django.urls.converters import UUIDConverter
+
+from artifacts.definition_steps import DRAFTS_LINK_TYPE, PRD_STEP_IRI, PRD_STEP_NAME_PREFIX
+from artifacts.models import PRD_TYPE, Artifact
+from workitems import assignment, registry, store, write_gate
+from workitems.models import WorkItem, WorkItemHistory, WorkItemLink
+
+from . import gitrepo
+from .decisions import Refused, _body, _malformed
+from .views import _is_storable, library_view
+
+REQUEST_TEXTS = ('project', 'title', 'folder', 'brief')
+REQUEST_KEYS = {'id', *REQUEST_TEXTS}
+ONE_LINE_TEXTS = ('title', 'folder')
+REQUEST_PERMISSION = 'workitems.add_workitem'
+DRAFTING_AGENT = 'pm-drafting-agent'
+DRAFTING_TASK_PREFIX = f'Draft {PRD_TYPE}: '
+
+
+# --------------------------------------------------------------------- body
+
+def _request_body(request) -> dict:
+    """The five keys, each checked. Text is kept as it was written."""
+    body = _body(request, REQUEST_KEYS)
+    missing = sorted(REQUEST_KEYS - set(body))
+    if missing:
+        raise _malformed(f'The request is missing the keys {missing}.')
+    item_id = body['id']
+    if not isinstance(item_id, str) or not re.fullmatch(UUIDConverter.regex, item_id.lower()):
+        raise _malformed('The key id must be a UUID.')
+    asked = {'id': item_id.lower()}
+    for key in REQUEST_TEXTS:
+        value = body[key]
+        if not isinstance(value, str) or not value.strip() or not _is_storable(value):
+            raise _malformed(f'The key {key} must be text that is not blank.')
+        if key in ONE_LINE_TEXTS and len(value.splitlines()) != 1:
+            raise _malformed(f'The key {key} must be one line.')
+        asked[key] = value
+    return asked
+
+
+def _step_name(asked: dict) -> str:
+    return PRD_STEP_NAME_PREFIX + asked['title']
+
+
+def _task_name(asked: dict) -> str:
+    return DRAFTING_TASK_PREFIX + asked['title']
+
+
+def _task_description(asked: dict) -> str:
+    """The three lines of the PM drafting agent's own drafting tasks, an
+    empty line, then the brief as it was written."""
+    return (f'Produced type: {PRD_TYPE}\nTitle: {asked["title"]}\nFolder: {asked["folder"]}\n\n'
+            f'{asked["brief"]}')
+
+
+def _answer(step_id, task_id, status: int) -> JsonResponse:
+    return JsonResponse({'stepItem': str(step_id), 'draftingTask': str(task_id)}, status=status)
+
+
+# ------------------------------------------------------------------- repeat
+
+def _id_in_use(message: str) -> Refused:
+    return Refused(409, 'ID_IN_USE', message)
+
+
+def _requested_by(item_id) -> str | None:
+    """The actor of the item's first history row: who created it."""
+    return (WorkItemHistory.objects.filter(work_item_id=item_id)
+            .order_by('occurred_at', 'id').values_list('actor', flat=True).first())
+
+
+def _repeated(asked: dict, caller) -> JsonResponse | None:
+    """200 with the same ids when the same person asked for the same five
+    values, else 409 ``ID_IN_USE``. None when the id is free. Deleted items
+    are read too: a deleted item keeps its id."""
+    step = WorkItem.all_objects.filter(id=asked['id']).first()
+    if step is None:
+        return None
+    if step.deleted_at is not None:
+        raise _id_in_use('This id belongs to a deleted work item. Restore it in the admin, or use another id.')
+    link = (WorkItemLink.objects.filter(to_work_item_id=step.id, link_type=DRAFTS_LINK_TYPE)
+            .order_by('created_at', 'id').first())
+    task = link and WorkItem.all_objects.filter(id=link.from_work_item_id).first()
+    if task is None:
+        raise _id_in_use('This id already belongs to a work item that is not a PRD request.')
+    if task.deleted_at is not None:
+        raise _id_in_use('The drafting task of the PRD request with this id was deleted, and a deleted item keeps '
+                         'its id. Restore it in the admin, or use another id.')
+    same = ((_requested_by(step.id), step.project, step.display_name, task.display_name, task.description)
+            == (caller.username, asked['project'], _step_name(asked), _task_name(asked), _task_description(asked)))
+    if not same:
+        raise _id_in_use('This id already belongs to a different PRD request or work item.')
+    return _answer(step.id, task.id, 200)
+
+
+# ----------------------------------------------------------------- refusals
+
+def bad_folder(message: str) -> Refused:
+    return Refused(400, 'BAD_FOLDER', message)
+
+
+def folder_parts(folder: str) -> tuple[gitrepo.Repo, str]:
+    """``<repository>/<path>`` as the repository and the clean relative path
+    inside it, or the ``BAD_FOLDER`` refusal. The repository must have a
+    working tree, because the agent writes the document there and a merge
+    refuses a repository without one."""
+    name, _, relative = folder.partition('/')
+    try:
+        repo = gitrepo.Repo(name)
+    except gitrepo.BadPath as err:
+        raise bad_folder(f'The folder must start with the name of a library repository: {err}.') from err
+    if not relative:
+        raise bad_folder('The folder must name a path inside the repository, after its name and a slash.')
+    try:
+        gitrepo.clean_relative_path(relative)
+    except gitrepo.BadPath as err:
+        raise bad_folder(f'The folder is not a clean relative path: {err}.') from err
+    if not repo.exists() or not repo.has_work_tree():
+        raise bad_folder(f'{name} is not a library repository with a working tree.')
+    return repo, relative
+
+
+def prd_in_folder(repo: gitrepo.Repo, relative: str) -> str | None:
+    """The record path of a registered Major-version PRD that lies directly
+    in the folder, not in a folder below it; or None."""
+    prefix = repo.record_path(relative) + '/'
+    paths = (Artifact.objects.filter(document_type_id=PRD_TYPE, file__startswith=prefix)
+             .order_by('file').values_list('file', flat=True))
+    return next((path for path in paths if '/' not in path[len(prefix):]), None)
+
+
+def _check(asked: dict, caller) -> None:
+    """REQ-02's refusals that depend on the project, the person or the
+    folder, in the order of its table."""
+    project = asked['project']
+    if registry.get_project(project) is None:
+        raise Refused(400, 'UNKNOWN_PROJECT', f'There is no project named {project}.')
+    if not assignment.validate_assignment(project, username=caller.username)['ok']:
+        raise Refused(409, 'REQUESTER_NOT_ASSIGNABLE',
+                      'You cannot be assigned a work item, so you cannot request a PRD. '
+                      f'An administrator can add you to the group {assignment.ASSIGNABLE_USERS_GROUP}.')
+    if not assignment.validate_assignment(project, DRAFTING_AGENT)['ok']:
+        raise Refused(409, 'AGENT_NOT_ENABLED',
+                      f'The agent {DRAFTING_AGENT} is not enabled in the project {project}.')
+    if write_gate.route(project, write_gate.Origins.ADMIN_UI) != write_gate.RECORD:
+        write_gate.refuse(write_gate.Origins.ADMIN_UI, 'requesting a PRD')
+    repo, relative = folder_parts(asked['folder'])
+    existing = prd_in_folder(repo, relative)
+    if existing is not None:
+        raise Refused(409, 'FOLDER_HAS_PRD', f'The folder already holds a {PRD_TYPE}: {existing}.')
+
+
+# ------------------------------------------------------------------- create
+
+def _create(asked: dict, caller) -> str:
+    """The step item, its drafting task, then the link. Returns the task's
+    id."""
+    write = {'actor': caller.username, 'origin': write_gate.Origins.ADMIN_UI}
+    store.create_work_item({
+        'id': asked['id'], 'project': asked['project'], 'type': PRD_STEP_IRI, 'status': 'proposed',
+        'displayName': _step_name(asked),
+    }, **write)
+    task_id = str(uuid.uuid4())
+    store.create_work_item({
+        'id': task_id, 'project': asked['project'], 'type': 'task', 'status': 'ready', 'parentId': asked['id'],
+        'displayName': _task_name(asked), 'assigneeAgentId': DRAFTING_AGENT,
+        'description': _task_description(asked),
+    }, **write)
+    store.create_link(task_id, asked['id'], DRAFTS_LINK_TYPE, **write)
+    return task_id
+
+
+def _request(request, caller) -> JsonResponse:
+    if not request.user.has_perm(REQUEST_PERMISSION):
+        raise Refused(403, 'MAY_NOT_REQUEST', f'Requesting a PRD needs the permission {REQUEST_PERMISSION}.')
+    asked = _request_body(request)
+    repeated = _repeated(asked, caller)
+    if repeated is not None:
+        return repeated
+    try:
+        with transaction.atomic():
+            _check(asked, caller)
+            task_id = _create(asked, caller)
+            return _answer(asked['id'], task_id, 201)
+    except store.AssignmentRejectedError as err:
+        # The project's agents changed after the check.
+        raise Refused(409, 'AGENT_NOT_ENABLED', str(err)) from err
+    except write_gate.WriteGateRejectedError as err:
+        raise Refused(409, err.code, str(err)) from err
+    except IntegrityError:
+        # Another request with this id committed first: the step item's
+        # primary key let that one through.
+        repeated = _repeated(asked, caller)
+        if repeated is None:
+            raise
+        return repeated
+
+
+@library_view(['POST'])
+def prd_requests(request, caller):
+    try:
+        return _request(request, caller)
+    except Refused as refusal:
+        return refusal.response
