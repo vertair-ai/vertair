@@ -1,5 +1,6 @@
 """
-Decision Card REQ-09: ``POST /api/decisions`` through Core's real HTTP routes,
+Decision Card REQ-09 and Decision Affects REQ-01 and REQ-02:
+``POST /api/decisions`` through Core's real HTTP routes,
 session middleware and CSRF check, against the real assignment check and write
 gate, and, for the put that arrives twice at once, two real database
 connections.
@@ -19,9 +20,9 @@ from django.test import Client
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
 from tests.test_library_decisions import listed, read_decision
-from tests.test_library_work_item import PROJECT, new_decision, new_item, person
+from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status, status_of
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
-from tests.test_v82_audit_story_support import BARE_PROJECT, configure_pm_agents
+from tests.test_v82_audit_story_support import ADJUDICATING, BARE_PROJECT, DRAFTING, configure_pm_agents
 from workitems import project_config, registry, store
 from workitems.command_consumer import handle_command
 from workitems.envelope import Kind, build_envelope
@@ -36,6 +37,24 @@ BLOCK = '### Decision 1: Which store?\n\n| # | What happens |\n|---|---|\n| 1 | 
 def pm_agents(settings, tmp_path):
     """A project that may assign the agent of a record task."""
     original = configure_pm_agents(settings, tmp_path)
+    yield
+    settings.PROJECTS_CONFIG_PATH = original
+    registry.load(force=True)
+
+
+SECOND_PROJECT = 'second-project'
+
+
+@pytest.fixture
+def two_projects(settings, tmp_path):
+    """Two projects that may each assign the agent of a record task."""
+    path = tmp_path / 'projects-two.json'
+    path.write_text(json.dumps({'projects': [
+        {'name': name, 'jiraProjectKey': key, 'agents': ['refinement-agent', 'backend-agent', DRAFTING, ADJUDICATING]}
+        for name, key in ((PROJECT, 'TP'), (SECOND_PROJECT, 'SP'))]}))
+    original = settings.PROJECTS_CONFIG_PATH
+    settings.PROJECTS_CONFIG_PATH = str(path)
+    registry.load(force=True)
     yield
     settings.PROJECTS_CONFIG_PATH = original
     registry.load(force=True)
@@ -400,3 +419,272 @@ def test_req13_two_puts_at_once_get_two_consecutive_numbers(committed_lib, pm_ag
     assert (one.status_code, two.status_code) == (201, 201)
     assert two.json()['decisionNumber'] == one.json()['decisionNumber'] + 1
 
+
+
+# ------------------------------------------------- Decision Affects REQ-01
+
+def item_in(project: str, **fields) -> str:
+    item_id = str(uuid.uuid4())
+    store.create_work_item({'id': item_id, 'project': project, 'type': 'task', 'displayName': 'an item',
+                            'status': 'ready', **fields}, actor='tester')
+    return item_id
+
+
+def affects_links(decision_id: str) -> list[tuple[str, str]]:
+    return [(str(to_id), link_type) for to_id, link_type in WorkItemLink.objects.filter(
+        from_work_item_id=decision_id).exclude(link_type=store.RECORDS_LINK_TYPE)
+        .order_by('created_at', 'id').values_list('to_work_item_id', 'link_type')]
+
+
+def test_affects_req01_a_put_with_affects_creates_two_items_and_two_links(lib, pm_agents):
+    alice, session = person(), manager()
+    target = new_item(status='ready')
+    body = put_body(affects={'id': target.upper()})
+
+    response = put(session, body)
+
+    assert response.status_code == 201, response.content
+    assert counts() == (3, 2)
+    assert affects_links(body['id']) == [(target, 'blocks')]
+    link = WorkItemLink.objects.get(from_work_item_id=body['id'])
+    assert WorkItemLink.objects.get(link_type=store.RECORDS_LINK_TYPE).created_at <= link.created_at
+    assert WorkItemHistory.objects.get(work_item_id=target, field='work_item_link').actor == 'manager'
+    assert WorkItem.objects.get(pk=body['id']).description == f'Question key: {body["id"]}\n{BLOCK}'
+    assert response.json()['affects'] == [
+        {'id': target, 'name': 'an item', 'type': 'task', 'status': 'ready', 'link': 'blocks'}]
+    assert response.json() == read_decision(alice, body['id'])
+
+
+def test_affects_req01_the_link_may_be_relates_to(lib, pm_agents):
+    person()
+    target = new_item()
+    decision = put_decision(manager(), affects={'id': target, 'link': 'relates-to'})
+    assert affects_links(decision) == [(target, 'relates-to')]
+
+
+def test_affects_req01_a_put_without_affects_writes_no_link_to_an_item(lib, pm_agents):
+    person()
+    new_item()
+    decision = put_decision(manager())
+    assert affects_links(decision) == []
+    assert counts() == (3, 1)
+
+
+def test_affects_req01_a_repeat_answers_200_and_adds_no_link(lib, pm_agents):
+    person()
+    session = manager()
+    body = put_body(affects={'id': new_item()})
+    first = put(session, body)
+    before = counts()
+    again = put(session, body)
+    assert (first.status_code, again.status_code) == (201, 200)
+    assert again.json() == first.json()
+    assert counts() == before
+
+
+def test_affects_req01_a_repeat_answers_200_after_the_item_was_deleted(lib, pm_agents):
+    person()
+    session = manager()
+    target = new_item()
+    body = put_body(affects={'id': target})
+    put(session, body)
+    store.mark_work_item_deleted(target, actor='tester')
+    again = put(session, body)
+    assert again.status_code == 200, again.content
+    assert again.json()['affects'] == []
+
+
+@pytest.mark.parametrize('change', ['other item', 'other link', 'no affects'])
+def test_affects_req01_the_same_id_with_another_affected_item_answers_409(lib, pm_agents, change):
+    person()
+    session = manager()
+    target, other = new_item(), new_item()
+    body = put_body(affects={'id': target})
+    put(session, body)
+    before = counts()
+    again = {'other item': {**body, 'affects': {'id': other}},
+             'other link': {**body, 'affects': {'id': target, 'link': 'relates-to'}},
+             'no affects': {key: value for key, value in body.items() if key != 'affects'}}[change]
+    refused(put(session, again), 409, 'DECISION_EXISTS')
+    assert counts() == before
+
+
+def test_affects_req01_a_repeat_naming_an_item_of_a_decision_put_without_one_answers_409(lib, pm_agents):
+    person()
+    session = manager()
+    target = new_item()
+    body = put_body()
+    put(session, body)
+    refused(put(session, {**body, 'affects': {'id': target}}), 409, 'DECISION_EXISTS')
+    assert counts() == (3, 1)
+
+
+@pytest.mark.parametrize('affects', [
+    None, [], 'x', 7, {}, {'link': 'blocks'}, {'id': None}, {'id': 'malformed'}, {'id': uuid.uuid4().hex},
+    {'id': str(uuid.uuid4()), 'link': 'duplicates'}, {'id': str(uuid.uuid4()), 'link': None},
+    {'id': str(uuid.uuid4()), 'link': 'is_blocked_by'}, {'id': str(uuid.uuid4()), 'type': 'blocks'},
+])
+def test_affects_req01_a_malformed_affects_answers_400(lib, pm_agents, affects):
+    person()
+    refused(put(manager(), put_body(affects=affects)), 400, 'INVALID_REQUEST')
+    assert counts() == (0, 0)
+
+
+def test_affects_req01_a_missing_or_deleted_item_answers_400(lib, pm_agents):
+    person()
+    session = manager()
+    gone = new_item()
+    store.mark_work_item_deleted(gone, actor='tester')
+    for target in (gone, str(uuid.uuid4())):
+        refused(put(session, put_body(affects={'id': target})), 400, 'UNKNOWN_AFFECTED_ITEM')
+    assert counts() == (0, 0)
+    assert WorkItem.all_objects.count() == 1
+
+
+def test_affects_req01_an_item_of_another_project_answers_400(lib, pm_agents):
+    person()
+    target = item_in(BARE_PROJECT)
+    refused(put(manager(), put_body(affects={'id': target})), 400, 'AFFECTED_ITEM_IN_ANOTHER_PROJECT')
+    assert counts() == (1, 0)
+
+
+def test_affects_req01_a_decision_or_a_record_task_answers_400(lib, pm_agents):
+    person()
+    session = manager()
+    agents, [task] = new_decision()
+    mine = put_decision(session)
+    [my_task] = [str(link.from_work_item_id) for link in WorkItemLink.objects.filter(to_work_item_id=mine)]
+    before = counts()
+    for target in (agents, task, mine, my_task):
+        refused(put(session, put_body(affects={'id': target})), 400, 'AFFECTED_ITEM_IS_A_DECISION')
+    assert counts() == before
+
+
+def test_affects_req01_an_item_deleted_after_the_check_answers_400_and_leaves_no_work_item(lib, pm_agents,
+                                                                                            monkeypatch):
+    person()
+    session = manager()
+    target = new_item()
+    body = put_body(affects={'id': target})
+    real = store.create_link
+
+    def deleted_first(from_id, to_id, link_type, **kwargs):
+        if link_type == 'blocks':
+            store.mark_work_item_deleted(to_id, actor='someone-else')
+        return real(from_id, to_id, link_type, **kwargs)
+
+    monkeypatch.setattr(store, 'create_link', deleted_first)
+    refused(put(session, body), 400, 'UNKNOWN_AFFECTED_ITEM')
+    assert not WorkItem.all_objects.filter(pk=body['id']).exists()
+    assert WorkItem.all_objects.count() == 1
+    assert WorkItemLink.objects.count() == 0
+
+
+def test_affects_req01_a_failure_at_the_second_link_leaves_no_work_item(lib, pm_agents, monkeypatch):
+    person()
+    session = manager()
+    target = new_item()
+    real = store.create_link
+
+    def fail_second(from_id, to_id, link_type, **kwargs):
+        if link_type == 'blocks':
+            assert WorkItemLink.objects.count() == 1
+            raise RuntimeError('injected')
+        return real(from_id, to_id, link_type, **kwargs)
+
+    monkeypatch.setattr(store, 'create_link', fail_second)
+    session.raise_request_exception = False
+    assert put(session, put_body(affects={'id': target})).status_code == 500
+    assert counts() == (1, 0)
+    assert set(WorkItemHistory.objects.values_list('work_item_id', flat=True)) <= {uuid.UUID(target)}
+
+
+# ------------------------------------------------- Decision Affects REQ-02
+
+def test_affects_req02_a_decision_put_again_keeps_blocking_the_item(lib, pm_agents):
+    person()
+    session = manager()
+    target = new_item(status='waiting-on-dependency')
+    earlier = put_decision(session, affects={'id': target})
+    store.append_comment(earlier, 'alice', '2. Need more info')
+    body = put_body(rePresents=earlier)
+
+    first = put(session, body)
+
+    assert first.status_code == 201, first.content
+    assert affects_links(body['id']) == [(target, 'blocks')]
+    assert affects_links(earlier) == [(target, 'blocks')]
+    assert [entry['id'] for entry in first.json()['affects']] == [target]
+    before = counts()
+    again = put(session, body)
+    assert again.status_code == 200, again.content
+    assert counts() == before
+
+    set_status(earlier, 'done')
+    assert status_of(target) == 'waiting-on-dependency'
+    set_status(body['id'], 'done')
+    assert status_of(target) == 'ready'
+
+
+def test_affects_req02_every_live_link_is_copied_with_its_type_and_a_deleted_one_is_not(lib, pm_agents):
+    person()
+    session = manager()
+    earlier = put_decision(session)
+    blocked, related, gone = new_item(), new_item(), new_item()
+    for target, link_type in ((blocked, 'blocks'), (related, 'relates-to'), (gone, 'blocks')):
+        store.create_link(earlier, target, link_type, actor='an-admin')
+    store.mark_work_item_deleted(gone, actor='tester')
+    store.append_comment(earlier, 'alice', '1')
+
+    later = put_decision(session, rePresents=earlier)
+
+    assert affects_links(later) == [(blocked, 'blocks'), (related, 'relates-to')]
+
+
+def test_affects_req02_a_put_that_names_affects_creates_only_that_link(lib, pm_agents):
+    person()
+    session = manager()
+    old, new = new_item(), new_item()
+    earlier = put_decision(session, affects={'id': old})
+    store.append_comment(earlier, 'alice', '1')
+    body = put_body(rePresents=earlier, affects={'id': new, 'link': 'relates-to'})
+    assert put(session, body).status_code == 201
+    assert affects_links(body['id']) == [(new, 'relates-to')]
+    assert affects_links(earlier) == [(old, 'blocks')]
+    refused(put(session, {**body, 'affects': {'id': old}}), 409, 'DECISION_EXISTS')
+
+
+def test_affects_req02_a_repeat_with_re_presents_and_no_affects_answers_200_whatever_the_links(lib, pm_agents):
+    person()
+    session = manager()
+    earlier = put_decision(session, affects={'id': new_item()})
+    store.append_comment(earlier, 'alice', '1')
+    body = put_body(rePresents=earlier)
+    put(session, body)
+    store.create_link(body['id'], new_item(), 'relates-to', actor='an-admin')
+    assert put(session, body).status_code == 200
+
+
+def test_affects_req02_a_put_again_for_another_project_answers_400_unless_it_names_its_own_item(lib, two_projects):
+    person()
+    session = manager()
+    earlier = put_decision(session, affects={'id': new_item()})
+    store.append_comment(earlier, 'alice', '1')
+    before = counts()
+
+    refused(put(session, put_body(rePresents=earlier, project=SECOND_PROJECT)), 400,
+            'AFFECTED_ITEMS_IN_ANOTHER_PROJECT')
+    assert counts() == before
+
+    own = item_in(SECOND_PROJECT)
+    later = put_decision(session, rePresents=earlier, project=SECOND_PROJECT, affects={'id': own})
+    assert affects_links(later) == [(own, 'blocks')]
+
+
+def test_affects_req02_a_put_again_for_another_project_of_a_decision_with_no_links_is_created(lib, two_projects):
+    person()
+    session = manager()
+    earlier = put_decision(session)
+    store.append_comment(earlier, 'alice', '1')
+    later = put_decision(session, rePresents=earlier, project=SECOND_PROJECT)
+    assert affects_links(later) == []
