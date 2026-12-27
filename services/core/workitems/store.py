@@ -442,7 +442,7 @@ def _username(user) -> Optional[str]:
 def assign_work_item(work_item_id, agent_id: Optional[str] = None, *, user: Any = UNCHANGED,
                       actor: Optional[str] = None,
                       origin: str = write_gate.Origins.DIRECT,
-                      completion_key: Optional[str] = None):
+                      completion_key: Optional[str] = None, clear_agent: bool = False):
     """REQ-09's assignment handler. The `route` call moved out of the
     `@transaction.atomic` function into this undecorated entry — the shape
     `transition_status` already had over `_transition_status_core` — because
@@ -457,8 +457,15 @@ def assign_work_item(work_item_id, agent_id: Optional[str] = None, *, user: Any 
 
     A User Assignee is set or cleared only where `route` answers RECORD. On
     PUSH the write is refused with the gate's refusal and nothing is pushed,
-    an exception to INV-06 that human-work-items.md REQ-04 holds."""
-    if agent_id is None and user is UNCHANGED:
+    an exception to INV-06 that human-work-items.md REQ-04 holds.
+
+    `clear_agent` (act-on-a-work-item.md REQ-05) sets the Agent Assignee to
+    null. It cannot be given with an agent, and like a write of the User
+    Assignee it is made only where `route` answers RECORD. A clear of an item
+    without an agent writes nothing."""
+    if clear_agent and agent_id is not None:
+        raise ValidationError('assignWorkItem: an agent id and clear_agent cannot be given together')
+    if agent_id is None and user is UNCHANGED and not clear_agent:
         raise ValidationError('assignWorkItem requires an agent id or a User Assignee to set or clear')
 
     item = get_work_item(work_item_id)
@@ -471,17 +478,19 @@ def assign_work_item(work_item_id, agent_id: Optional[str] = None, *, user: Any 
     if verdict == write_gate.PUSH:
         if user is not UNCHANGED:
             write_gate.refuse(origin, 'setting or clearing a work item\'s User Assignee')
+        if clear_agent:
+            write_gate.refuse(origin, 'clearing a work item\'s Agent Assignee')
         # Every validation local mode runs apart from the gate, with no row
         # locked and nothing written, and then the Jira write.
         _assert_assignment_valid(item.project, work_item_id, agent_id)
         return jira_writer.push_assignment(item, agent_id, completion_key=completion_key)
 
-    return _assign_work_item_core(work_item_id, agent_id, user=user, actor=actor)
+    return _assign_work_item_core(work_item_id, agent_id, user=user, actor=actor, clear_agent=clear_agent)
 
 
 @transaction.atomic
 def _assign_work_item_core(work_item_id, agent_id: Optional[str] = None, *, user: Any = UNCHANGED,
-                            actor: Optional[str] = None) -> WorkItem:
+                            actor: Optional[str] = None, clear_agent: bool = False) -> WorkItem:
     item = WorkItem.objects.select_for_update().filter(id=work_item_id).first()
     if not item:
         raise ValidationError(f'assignWorkItem: no work item {work_item_id}')
@@ -496,6 +505,11 @@ def _assign_work_item_core(work_item_id, agent_id: Optional[str] = None, *, user
     if agent_id is not None:
         item.assignee_agent_id = agent_id
         update_fields.append('assignee_agent_id')
+    # REQ-05: a clear changes the row only where an agent is held.
+    agent_cleared = clear_agent and old_agent is not None
+    if agent_cleared:
+        item.assignee_agent_id = None
+        update_fields.append('assignee_agent_id')
 
     old_user = _username(item.assignee_user)
     new_user_row = verdict.get('user')
@@ -506,14 +520,17 @@ def _assign_work_item_core(work_item_id, agent_id: Optional[str] = None, *, user
     new_user = _username(item.assignee_user)
 
     if not update_fields:
-        # Only a User Assignee write naming the one already held: no change,
-        # so no history row and no event (REQ-04, "Each change").
+        # Only a User Assignee write naming the one already held, or a clear
+        # of an agent nobody holds: no change, so no history row and no event
+        # (REQ-04, "Each change"; act-on-a-work-item.md REQ-05).
         return get_work_item(work_item_id)
 
     item.updated_at = timezone.now()
     item.save(update_fields=update_fields + ['updated_at'])
     if agent_id is not None:
         _append_history(work_item_id, 'assignee_agent_id', old_agent, agent_id, actor or 'system')
+    if agent_cleared:
+        _append_history(work_item_id, 'assignee_agent_id', old_agent, None, actor or 'system')
     if user_changed:
         _append_history(work_item_id, 'assignee_user', old_user, new_user, actor or 'system')
     _write_outbox_event(
@@ -1839,6 +1856,39 @@ def _create_link_core(from_work_item_id, to_work_item_id, link_type: str, *,
     )
     return {'id': str(link.id), 'fromWorkItemId': str(from_work_item_id), 'toWorkItemId': str(to_work_item_id),
             'linkType': link_type, 'deduped': False}
+
+
+@transaction.atomic
+def remove_link(link_id, *, actor: Optional[str], origin: str) -> dict:
+    """act-on-a-work-item.md REQ-07, the store's part: the reverse of
+    `create_link`. In one transaction it asks the write gate for the project
+    of the item at the `from` end, records the deletion as an admin delete
+    does (`record_deletion`), writes the reverse of the history row a new
+    link writes on the item at the `to` end, and deletes the link.
+
+    No tracker is told of a removal, so every answer of the gate but RECORD
+    is refused, PUSH included. A link that does not exist is refused with
+    ValidationError. Neither item's status changes. The caller locks both
+    items first where two removals can race (REQ-06), and this function
+    locks only the link's own row."""
+    try:
+        link_uuid = uuid.UUID(str(link_id))
+    except ValueError:
+        raise ValidationError(f'removeLink: no link {link_id}') from None
+    link = WorkItemLink.objects.select_for_update().filter(id=link_uuid).first()
+    if not link:
+        raise ValidationError(f'removeLink: no link {link_id}')
+
+    if write_gate.route(link.from_work_item.project, origin) != write_gate.RECORD:
+        write_gate.refuse(origin, 'removing a dependency link')
+
+    result = {'id': str(link.id), 'fromWorkItemId': str(link.from_work_item_id),
+              'toWorkItemId': str(link.to_work_item_id), 'linkType': link.link_type}
+    record_deletion(link, actor=actor or 'system')
+    _append_history(link.to_work_item_id, 'work_item_link', f'{link.link_type}:{link.from_work_item_id}', None,
+                    actor or 'system')
+    link.delete()
+    return result
 
 
 # ---------------------------------------------------------------------------

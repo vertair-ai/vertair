@@ -177,7 +177,7 @@ test("a 409 whose read again finds the marker gone still shows Core's reason, an
       refused = true;
       return { status: 409, body: { error: 'not-parked', message: 'The item is not parked.' } };
     }
-    if (refused && req.path === '/api/work-items/s1') return { status: 200, body: { ...ITEMS[0], parked: null, description: null, decision: null, commentable: true, comments: [] } };
+    if (refused && req.path === '/api/work-items/s1') return { status: 200, body: { ...ITEMS[0], parked: null, description: null, decision: null, commentable: true, comments: [], updated_at: '2026-12-20T09:30:00.123456+00:00', storyDetail: null, links: [], history: [], choices: null } };
     return undefined;
   });
   await within(await screen.findByRole('dialog')).findByRole('region', { name: 'Parked' });

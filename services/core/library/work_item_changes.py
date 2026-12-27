@@ -1,0 +1,339 @@
+"""
+A person's change of a work item through the library API (Act on a Work Item
+REQ-03, REQ-04, REQ-06, REQ-07):
+
+  POST   /api/work-items/<id>/change          the status and the two assignees,
+                                              as the session's person
+  POST   /api/work-items/<id>/links           a link between this item and
+                                              another, as the session's person
+  DELETE /api/work-items/<id>/links/<link id> a link of this item removed, as
+                                              the session's person
+
+The body is ``{updatedAt, status?, assigneeAgentId?, assigneeUser?}``. An
+absent key leaves its field, and null clears an assignee, so each key is
+tested for its presence and never for a true value. A value equal to the
+item's present one is left out before the store is called, and a part with
+nothing left to write calls nothing.
+
+The refusals come in the order of REQ-03's table: the session
+(``library_view``), the permission, the body, the item, the open decision,
+the ``updatedAt`` comparison, the offered statuses, then the store. Each
+refusal with a code answers ``{"error": "<CODE>", "message": "<text>"}``.
+
+The item and its record tasks are locked (``decision_state``) and
+``updatedAt`` is compared under that lock with the text the item's read gives
+for ``updated_at``. Then the assignees are written with one call of the
+store, and the status after them, in the same transaction, so that a move to
+``ready`` sees the new assignee. A refusal by the store leaves the
+``transaction.atomic()`` block as an error and becomes an answer outside it,
+so that an assignment already written, its history row and its event are
+taken back (REQ-03; the shape of ``library.prd_reviews.review``).
+
+The checks of the permission and of the open decision are functions of their
+own, because the link routes (REQ-06, REQ-07) make the same checks.
+
+The link routes lock the rows of both items in one ``select_for_update()``
+query ordered by id, before their other checks, so that two people at the
+two ends of a link wait for each other instead of deadlocking or writing the
+link twice (REQ-06). The removal reads its link first to learn the two ends,
+and reads it again under the lock; a link gone by then answers 404. Which
+link types a person may add or remove is the routes' rule, not the store's:
+``choices.linkTypes``, which ``work_item_choices`` takes from
+``AFFECTS_LINKS``. A link type is the same for every project and item type,
+so the add route checks it with the body, before the item is read.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+
+from django.db import transaction
+from django.db.models import Q
+from django.http import JsonResponse
+from django.urls.converters import UUIDConverter
+
+from workitems import store
+from workitems.models import WorkItem, WorkItemLink
+from workitems.serializers import serialize_work_item
+from workitems.write_gate import Origins, WriteGateRejectedError
+
+from . import decision_state
+from .decisions import AFFECTS_LINKS, Refused, _malformed
+from .views import _is_storable, _json_object, library_view
+from .work_item_choices import work_item_choices
+from .work_items import _not_found, work_item_body
+
+CHANGE_PERMISSION = 'workitems.change_workitem'
+UPDATED_AT = 'updatedAt'
+STATUS = 'status'
+AGENT = 'assigneeAgentId'
+USER = 'assigneeUser'
+CHANGE_KEYS = {UPDATED_AT, STATUS, AGENT, USER}
+# The keys that may be null, to clear an assignee.
+NULLABLE_KEYS = {AGENT, USER}
+# Every class the store refuses a change with. Each carries a ``code``.
+STORE_REFUSALS = (store.ValidationError, store.AssignmentRejectedError, store.DependencyGateError,
+                  WriteGateRejectedError)
+
+ADD_LINK_PERMISSION = 'workitems.add_workitemlink'
+REMOVE_LINK_PERMISSION = 'workitems.delete_workitemlink'
+LINK_TYPE = 'linkType'
+DIRECTION = 'direction'
+OTHER_ITEM = 'item'
+LINK_KEYS = {LINK_TYPE, DIRECTION, OTHER_ITEM}
+# ``direction`` names the end of the new link at which the address's item is.
+FROM = 'from'
+TO = 'to'
+DIRECTIONS = (FROM, TO)
+
+
+# ------------------------------------------------- checks the link routes share
+
+def check_may_change(request, permission: str = CHANGE_PERMISSION) -> None:
+    """Refuses 403 ``MAY_NOT_CHANGE`` when the session's person lacks
+    ``permission``. The link routes pass their own permission."""
+    if not request.user.has_perm(permission):
+        raise Refused(403, 'MAY_NOT_CHANGE', f'Changing this work item needs the permission {permission}.')
+
+
+def check_not_open_decision(item: WorkItem, tasks: list[WorkItem]) -> None:
+    """Refuses 409 ``OPEN_DECISION`` for an open decision. ``tasks`` are the
+    item's record tasks, as ``decision_state.lock_with_record_tasks`` gives
+    them."""
+    if decision_state.decision_state(item, tasks) == decision_state.OPEN:
+        raise Refused(409, 'OPEN_DECISION',
+                      'This is an open decision. Answer it instead of changing it here.')
+
+
+# ------------------------------------------------------------------- change
+
+def _change_body(request) -> dict:
+    """The body, checked: an object with known keys only, ``updatedAt``, at
+    least one field, and each value of its type. A text may not be empty and
+    must be storable."""
+    try:
+        body = _json_object(request)
+    except ValueError as err:
+        raise _malformed(f'The request body could not be read: {err}.') from err
+    unknown = sorted(set(body) - CHANGE_KEYS)
+    if unknown:
+        raise _malformed(f'The request has unknown keys: {unknown}.')
+    if UPDATED_AT not in body:
+        raise _malformed(f'The key {UPDATED_AT} is required.')
+    if not set(body) - {UPDATED_AT}:
+        raise _malformed(f'The request names no field to change: give {STATUS}, {AGENT} or {USER}.')
+    for key, value in body.items():
+        if value is None and key in NULLABLE_KEYS:
+            continue
+        if not isinstance(value, str) or value == '':
+            allowed = 'a text that is not empty, or null' if key in NULLABLE_KEYS else 'a text that is not empty'
+            raise _malformed(f'The key {key} takes {allowed}.')
+        if not _is_storable(value):
+            raise _malformed(f'The key {key} holds a character that cannot be stored.')
+    return body
+
+
+def _assignment(item: WorkItem, body: dict) -> dict:
+    """The keywords of the one ``store.assign_work_item`` call, with each
+    value equal to the present one left out; empty when nothing is left. The
+    store writes a history row and an event for an agent that is assigned
+    again, so the equal agent is left out here."""
+    write = {}
+    if AGENT in body:
+        agent = body[AGENT]
+        if agent is None and item.assignee_agent_id is not None:
+            write['clear_agent'] = True
+        elif agent is not None and agent != item.assignee_agent_id:
+            write['agent_id'] = agent
+    if USER in body:
+        present = item.assignee_user.get_username() if item.assignee_user_id is not None else None
+        if body[USER] != present:
+            write['user'] = body[USER]
+    return write
+
+
+def _change(request, caller, work_item_id) -> JsonResponse:
+    """The checks in the order of REQ-03's table, then the writes. Call it
+    inside a transaction: every refusal leaves it as an error."""
+    check_may_change(request)
+    body = _change_body(request)
+    if not re.fullmatch(UUIDConverter.regex, work_item_id):
+        return _not_found()
+    item, tasks = decision_state.lock_with_record_tasks(work_item_id)
+    if item is None:
+        return _not_found()
+    check_not_open_decision(item, tasks)
+    # REQ-04: under the lock, the text against the text the read gives.
+    if body[UPDATED_AT] != serialize_work_item(item)['updated_at']:
+        raise Refused(409, 'ITEM_CHANGED',
+                      'This work item changed after you opened it. Read it again, then save again.')
+    status = body[STATUS] if STATUS in body and body[STATUS] != item.status else None
+    if status is not None and status not in work_item_choices(item.project, item.type)['statuses']:
+        raise Refused(409, 'STATUS_NOT_OFFERED', f'The status {status!r} cannot be set on this work item here.')
+
+    write = {'actor': caller.username, 'origin': Origins.ADMIN_UI}
+    assignment = _assignment(item, body)
+    if assignment:
+        store.assign_work_item(item.id, **assignment, **write)
+    if status is not None:
+        store.transition_status(item.id, status, **write)
+    return JsonResponse(work_item_body(WorkItem.objects.get(id=item.id), caller))
+
+
+@library_view(['POST'])
+def change(request, caller, work_item_id):
+    """REQ-03 and REQ-04. The body is checked before the id, so the route
+    takes any id and this view refuses a malformed one. The store's refusal
+    is caught outside the transaction, so nothing of the request stays
+    written."""
+    try:
+        with transaction.atomic():
+            return _change(request, caller, work_item_id)
+    except Refused as refusal:
+        return refusal.response
+    except STORE_REFUSALS as err:
+        return JsonResponse({'error': err.code, 'message': str(err)}, status=409)
+
+
+# -------------------------------------------------------------------- links
+
+def _is_id(text: str) -> bool:
+    """True for a work item's id in its written form, in capital or small
+    letters."""
+    return re.fullmatch(UUIDConverter.regex, text.lower()) is not None
+
+
+def _link_types() -> tuple[str, ...]:
+    """The link types a person may add and remove: ``choices.linkTypes``,
+    which ``work_item_choices`` takes from this same constant for every
+    project and item type."""
+    return AFFECTS_LINKS
+
+
+def _link_body(request, work_item_id: str) -> dict:
+    """REQ-06's body, checked: exactly ``linkType``, ``direction`` and
+    ``item``, each a storable text, an offered link type, ``from`` or ``to``,
+    and an id other than the address's own, compared as ids."""
+    try:
+        body = _json_object(request)
+    except ValueError as err:
+        raise _malformed(f'The request body could not be read: {err}.') from err
+    unknown = sorted(set(body) - LINK_KEYS)
+    if unknown:
+        raise _malformed(f'The request has unknown keys: {unknown}.')
+    missing = sorted(LINK_KEYS - set(body))
+    if missing:
+        raise _malformed(f'The request lacks the keys {missing}.')
+    for key, value in body.items():
+        if not isinstance(value, str) or value == '':
+            raise _malformed(f'The key {key} takes a text that is not empty.')
+        if not _is_storable(value):
+            raise _malformed(f'The key {key} holds a character that cannot be stored.')
+    if body[LINK_TYPE] not in _link_types():
+        raise _malformed(f'The key {LINK_TYPE} takes one of {list(_link_types())}.')
+    if body[DIRECTION] not in DIRECTIONS:
+        raise _malformed(f'The key {DIRECTION} takes {FROM!r} or {TO!r}.')
+    if not _is_id(body[OTHER_ITEM]):
+        raise _malformed(f'The key {OTHER_ITEM} takes the id of a work item.')
+    if _is_id(work_item_id) and uuid.UUID(body[OTHER_ITEM]) == uuid.UUID(work_item_id):
+        raise _malformed('A work item cannot be linked to itself.')
+    return body
+
+
+def _lock_ends(*ids) -> dict:
+    """The live rows of the given items, locked in one statement in order of
+    id, by id. A deleted or missing item is absent."""
+    rows = WorkItem.objects.select_for_update().filter(id__in=ids).order_by('id')
+    return {row.id: row for row in rows}
+
+
+def _lock_tasks_and_check_decision(item: WorkItem) -> list[WorkItem]:
+    """The address's item's record tasks, locked after the two ends, as
+    ``decision_state.lock_with_record_tasks`` takes them after the item;
+    then the open decision is refused."""
+    tasks = decision_state.record_tasks(item.id, lock=True)
+    check_not_open_decision(item, tasks)
+    return tasks
+
+
+def _answer(item: WorkItem, caller) -> JsonResponse:
+    return JsonResponse(work_item_body(WorkItem.objects.get(id=item.id), caller))
+
+
+def _add_link(request, caller, work_item_id) -> JsonResponse:
+    """The checks in the order of REQ-06's table, then the write. Call it
+    inside a transaction."""
+    check_may_change(request, ADD_LINK_PERMISSION)
+    body = _link_body(request, work_item_id)
+    if not re.fullmatch(UUIDConverter.regex, work_item_id):
+        return _not_found()
+    item_id, other_id = uuid.UUID(work_item_id), uuid.UUID(body[OTHER_ITEM])
+    locked = _lock_ends(item_id, other_id)
+    item = locked.get(item_id)
+    if item is None:
+        return _not_found()
+    _lock_tasks_and_check_decision(item)
+    # The other item may be an open decision, because an item may wait for
+    # one. Its existence and its project are the store's checks.
+    ends = (item_id, other_id) if body[DIRECTION] == FROM else (other_id, item_id)
+    store.create_link(*ends, body[LINK_TYPE], actor=caller.username, origin=Origins.ADMIN_UI)
+    return _answer(item, caller)
+
+
+@library_view(['POST'])
+def add_link(request, caller, work_item_id):
+    """REQ-06. A link that exists already answers 200 and writes nothing, as
+    the store does. The store's refusal is caught outside the transaction."""
+    try:
+        with transaction.atomic():
+            return _add_link(request, caller, work_item_id)
+    except Refused as refusal:
+        return refusal.response
+    except STORE_REFUSALS as err:
+        return JsonResponse({'error': err.code, 'message': str(err)}, status=409)
+
+
+def _link_of(item_id, link_id) -> WorkItemLink | None:
+    """The link with this id at this item, at either end."""
+    return (WorkItemLink.objects.filter(id=link_id)
+            .filter(Q(from_work_item_id=item_id) | Q(to_work_item_id=item_id)).first())
+
+
+def _remove_link(request, caller, work_item_id, link_id) -> JsonResponse:
+    """The checks in the order of REQ-07's table, then the write. Call it
+    inside a transaction."""
+    check_may_change(request, REMOVE_LINK_PERMISSION)
+    if not (re.fullmatch(UUIDConverter.regex, work_item_id) and re.fullmatch(UUIDConverter.regex, link_id)):
+        return _not_found()
+    item_id = uuid.UUID(work_item_id)
+    # Read first, to learn the two ends; read again under the lock, so that a
+    # link removed in between answers 404 and not the store's refusal.
+    link = _link_of(item_id, link_id)
+    if link is None:
+        return _not_found()
+    ends = (link.from_work_item_id, link.to_work_item_id)
+    locked = _lock_ends(*ends)
+    link = _link_of(item_id, link_id)
+    # A deleted end, the address's item or the other, is absent from the lock.
+    if link is None or any(end not in locked for end in ends):
+        return _not_found()
+    item = locked[item_id]
+    _lock_tasks_and_check_decision(item)
+    if link.link_type not in _link_types():
+        raise Refused(409, 'LINK_NOT_REMOVABLE',
+                      f'A {link.link_type!r} link is written by Vertair and cannot be removed here.')
+    store.remove_link(link.id, actor=caller.username, origin=Origins.ADMIN_UI)
+    return _answer(item, caller)
+
+
+@library_view(['DELETE'])
+def remove_link(request, caller, work_item_id, link_id):
+    """REQ-07. The store's refusal is caught outside the transaction."""
+    try:
+        with transaction.atomic():
+            return _remove_link(request, caller, work_item_id, link_id)
+    except Refused as refusal:
+        return refusal.response
+    except STORE_REFUSALS as err:
+        return JsonResponse({'error': err.code, 'message': str(err)}, status=409)

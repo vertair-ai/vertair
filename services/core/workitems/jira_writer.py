@@ -377,10 +377,19 @@ def push_status(item: WorkItem, canonical_status: str, *, completion_key: Option
 
 
 def register_derived_status_push(item: WorkItem, canonical_status: str) -> None:
-    """A derived write's push — the parent rollup's `done` and the
-    dependent unblock's `ready` (REQ-09, "Derived writes go through the
-    router too"). It carries no completion key: it runs after the webhook's
-    transaction commits and is recorded, not redelivered.
+    """A derived write's push (REQ-09, "Derived writes go through the
+    router too"). Its callers:
+
+    - the parent rollup (`store._recompute_parent_rollup`), whose target is `done`, or
+      `in-review` for a finished story that waits for a person;
+    - the dependent unblock (`store._unblock_dependents`), `ready`;
+    - a `proposed` record task, when its open decision's assignee comments
+      (`store._ready_record_tasks_on_answer`), `ready`;
+    - the Jira mirror (`webhook_consumer._push_derived_ready`, from
+      `mirror_subtask` and `_rederive_ends`), `ready`.
+
+    It carries no completion key: it runs after the webhook's transaction
+    commits and is recorded, not redelivered.
 
     For a project whose status map writes no Jira status for the target,
     which V2 REQ-02 forbids (§4), the registered push is rejected as a

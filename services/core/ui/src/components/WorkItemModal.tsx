@@ -3,6 +3,8 @@ import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { announceWorkItem, parkedOf, postComment, readWorkItem, type WorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
 import { AcceptancePanel } from './AcceptancePanel';
+import { ItemChange } from './ItemChange';
+import { ItemRecord } from './ItemRecord';
 import { ParkedPanel } from './ParkedPanel';
 import { PrdReviewPanel } from './PrdReviewPanel';
 import { ReleasePanel } from './ReleasePanel';
@@ -44,7 +46,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 function Details({ item }: { item: WorkItemDetail }) {
   const description = item.description ?? '';
-  const assignee = item.assignee_user ?? item.assignee_agent_id ?? 'unassigned';
   return (
     <>
       <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
@@ -54,9 +55,17 @@ function Details({ item }: { item: WorkItemDetail }) {
         <Field label="Status">
           <span data-field="status">{item.status}</span>
         </Field>
-        <Field label="Assignee">
-          <span data-field="assignee">{assignee}</span>
-        </Field>
+        {/* The agent and the person are two values (Act REQ-08); an open decision shows neither, as its card owns what it shows. */}
+        {item.decision !== 'open' && (
+          <>
+            <Field label="Agent">
+              <span data-field="agent">{item.assignee_agent_id ?? 'nobody'}</span>
+            </Field>
+            <Field label="Person">
+              <span data-field="person">{item.assignee_user ?? 'nobody'}</span>
+            </Field>
+          </>
+        )}
         <Field label="Priority">
           <span data-field="priority">{item.priority === 0 ? 'none' : item.priority}</span>
         </Field>
@@ -141,9 +150,9 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
   );
 }
 
-/** The item as `GET /api/work-items` gives it, for the view behind: the single read's own fields are left out. */
+/** The item as `GET /api/work-items` gives it, for the view behind: the single read's own fields are left out (Act REQ-08, point 12). */
 export function listedOf(item: WorkItemDetail): WorkItem {
-  const { description, comments, decision, commentable, prdReview, ...listed } = item;
+  const { description, comments, decision, commentable, prdReview, updated_at, storyDetail, links, history, choices, ...listed } = item;
   return listed;
 }
 
@@ -179,19 +188,29 @@ export function WorkItemModal({
   const latest = useRef(0);
   const live = useRef(true);
 
-  /** Reads the item. With `announce`, as after a write of the acceptance panel, the view behind is told the item as the list gives it. */
-  const load = useCallback(async (announce = false) => {
+  /**
+   * Reads the item. With `announce`, as after a write of the acceptance panel, the view behind is told the item as the list gives it.
+   * The answer says whether the read succeeded, so that a control that asked for it can say whether the values shown are Core's. A read
+   * that a later read or an accepted write overtook counts as a success, as what is shown is then at least as new.
+   */
+  const load = useCallback(async (announce = false): Promise<boolean> => {
     const mine = ++latest.current;
     try {
       const item = await readWorkItem(itemId);
-      if (!live.current || mine !== latest.current) return;
+      if (!live.current || mine !== latest.current) return true;
       setRead({ state: 'ok', item });
       if (announce) announceWorkItem(listedOf(item));
+      return true;
     } catch (e) {
-      if (!live.current || mine !== latest.current || e instanceof GateError) return;
-      if (e instanceof ApiError && e.status === 404) return setRead({ state: 'missing' });
+      if (!live.current || mine !== latest.current) return true;
+      if (e instanceof GateError) return false;
+      if (e instanceof ApiError && e.status === 404) {
+        setRead({ state: 'missing' });
+        return false;
+      }
       const message = refusalText(e);
       setRead((r) => (r.state === 'ok' ? { ...r, stale: message } : { state: 'failed', message }));
+      return false;
     }
   }, [itemId]);
 
@@ -248,6 +267,17 @@ export function WorkItemModal({
     }
   };
 
+  /**
+   * Shows Core's answer to an accepted write of the record's controls, and tells the view behind (Act REQ-08). `version` rises too, so
+   * that the card of a closed decision reads the decision again after a change of its status, a reopen for example.
+   */
+  const changed = useCallback((next: WorkItemDetail) => {
+    ++latest.current;
+    setRead({ state: 'ok', item: next });
+    setVersion((v) => v + 1);
+    announceWorkItem(listedOf(next));
+  }, []);
+
   const item = read.state === 'ok' ? read.item : null;
   const title = read.state === 'missing' ? 'No such work item' : (item?.display_name ?? 'Work item');
 
@@ -294,6 +324,8 @@ export function WorkItemModal({
                   // The answer is the item as the list gives it, its marker cleared; the modal keeps its own fields, and the view behind is told.
                   setRead((r) => (r.state === 'ok' ? { ...r, item: { ...r.item, ...resumed, parked: null } } : r));
                   announceWorkItem({ ...resumed, parked: null });
+                  // The item is read again, over what is shown, so that its history holds the Resume's row.
+                  void load(true);
                 }}
                 onRefused={(reason) => {
                   setResumeRefusal(reason);
@@ -305,6 +337,13 @@ export function WorkItemModal({
               <p role="alert" className="m-0 text-[13px] text-destructive">
                 {resumeRefusal}
               </p>
+            )}
+            {/* A closed decision shows the record and its controls; an open one shows neither (Act REQ-08, point 14). */}
+            {item.decision !== 'open' && (
+              <>
+                <ItemChange item={item} onChanged={changed} onReread={() => load(true)} />
+                <ItemRecord item={item} onChanged={changed} onReread={() => load(true)} />
+              </>
             )}
             {item.type === 'story' && <AcceptancePanel key={item.id} itemId={item.id} status={item.status} onChanged={() => void load(true)} />}
             {item.type === 'release' && <ReleasePanel key={item.id} itemId={item.id} status={item.status} onChanged={() => void load(true)} />}
@@ -321,7 +360,7 @@ export function WorkItemModal({
                 onRefused={() => void load(true)}
               />
             )}
-            {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={() => load()} onAnswered={onAnswered} />}
+            {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={async () => void (await load())} onAnswered={onAnswered} />}
             {item.decision === null && <Comments comments={item.comments} />}
             {item.commentable && (
               <CommentForm

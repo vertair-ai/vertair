@@ -251,6 +251,10 @@ def run_derive_env(tmp_path, with_projects_dir=True, project_owners=None):
     shutil.copy(REPO_ROOT / '.env.template', root / '.env.template')
     shutil.copy(REPO_ROOT / 'services' / 'scrummaster' / '.env.example',
                 root / 'services' / 'scrummaster' / '.env.example')
+    # A real checkout has the sample project list; without it derive-env.sh warns.
+    (root / 'services' / 'scrummaster' / 'config').mkdir()
+    shutil.copy(REPO_ROOT / 'services' / 'scrummaster' / 'config' / 'projects.json',
+                root / 'services' / 'scrummaster' / 'config' / 'projects.json')
     owned = root / 'projects' if with_projects_dir else root
     if with_projects_dir:
         owned.mkdir()
