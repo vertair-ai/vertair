@@ -23,6 +23,8 @@ urlpatterns = [
     path('api/work-items/<str:work_item_id>/comments', work_items.comment_on_work_item),
     path('api/work-items/<str:work_item_id>/resume', work_items.resume_work_item),
     path('api/work-items/<str:work_item_id>/change', work_item_changes.change),
+    path('api/work-items/<str:work_item_id>/links', work_item_changes.add_link),
+    path('api/work-items/<str:work_item_id>/links/<str:link_id>', work_item_changes.remove_link),
     path('api/work-items/<str:work_item_id>/review', prd_reviews.review),
     path('api/work-items/<str:work_item_id>/acceptance', acceptance.acceptance),
     path('api/work-items/<str:work_item_id>/release', releases.read),
