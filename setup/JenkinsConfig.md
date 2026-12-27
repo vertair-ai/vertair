@@ -194,7 +194,8 @@ after that build has ended:
    is.
 2. **`dev` build**, triggered by the push that merge makes: delete the merged
    pull requests' branches (see below), Install → Test →
-   Build on the merged tip, fast-forward `beta` to exactly that commit,
+   Build on the merged tip (skipped when a PR build already passed on the
+   same tree; see "A tree that was already tested" below), fast-forward `beta` to exactly that commit,
    deploy it to the Beta VM, record the deployed commit in
    `refs/vertair/beta-deployed`, then publish a canonical event naming every
    pull request promoted since the last recorded successful Beta deploy
@@ -258,6 +259,36 @@ Note: "deploy it to the Beta VM" above assumes a provisioned Beta VM. Per `docs/
 
 - [ ] `setup/Jenkinsfile.template` copied into the project and its TODO
       blocks (install/test/build commands) filled in
+
+### A tree that was already tested (BF-058)
+
+A PR build tests its merge commit. When the PR squash-merges on an unchanged
+base, the commit on `dev` has exactly that tree, and testing it again proves
+nothing new. So:
+
+- A PR build runs `jenkins/scripts/tested-tree.sh record "$PROJECT_NAME"` in
+  the stage `Record the tested tree`, after Build passes and before
+  `Queue merge to dev`. It writes one small file named after `HEAD^{tree}`
+  to `$JENKINS_HOME/vertair-tested-trees/<project>/`, and removes that
+  project's records older than 30 days.
+- A build of `dev`, `beta` or `prod` runs `tested-tree.sh check` once, at the
+  end of Resolve. On a match it logs `Skipping Install, Test and Build: tree
+  <id> passed a pull request build`, and those three stages are skipped. On
+  any failure (no record, another project's record only, an unreadable
+  directory, a missing script on an older Jenkins image, a timeout) they run
+  as before. A PR build never calls `check` and never skips them.
+- The deploy and the `beta_deployed` event do not depend on those stages, and
+  the build publishes no GitHub status or check for the skip.
+- Both calls run under the shell's `timeout`, like `merged-branches.sh`.
+  The script reaches Jenkins through the `./scripts` bind mount in
+  `jenkins/docker-compose.yml`, so the image needs no change.
+
+An existing project gets this only by copying the `Record the tested tree`
+stage, the check at the end of Resolve and the `when` of Install, Test and
+Build from `setup/Jenkinsfile.template` into its own Jenkinsfile by hand. To
+turn it off, the operator removes the `record` step from the Jenkinsfile and
+deletes `$JENKINS_HOME/vertair-tested-trees`: with no record, `check` never
+matches.
 
 ### What a failed build tells the platform
 
