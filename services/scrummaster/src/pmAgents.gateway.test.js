@@ -478,7 +478,7 @@ test('REQ-25: add_artifact_link from a PM Agent task links the document, keyed o
   assert.deepEqual(link.opts, { dedupeKey: `${env.messageId}:add-artifact-link` });
 });
 
-test('REQ-12, REQ-17: create_person_task with a record task creates the open decision, its proposed record task and the records link', async (t) => {
+test('REQ-12, REQ-17, Decisions in the UI REQ-03: create_person_task with a record task creates the open decision, its proposed record task, the records link and the relates-to link to its step', async (t) => {
   registerTask('pm-adjudicating-agent');
   const out = harness(t, { assignee: 'pm-adjudicating-agent' });
   const description = 'Question key: k-1\n### Decision 1: Which store?';
@@ -490,8 +490,8 @@ test('REQ-12, REQ-17: create_person_task with a record task creates the open dec
   });
   const outcome = await handleA2ASubmission(env, PROJECT);
   const actor = `pm-adjudicating-agent:${SESSION}`;
-  assert.deepEqual(out.commands.map(c => c.payload.command), ['create', 'create', 'createLink']);
-  const [person, record, link] = out.commands;
+  assert.deepEqual(out.commands.map(c => c.payload.command), ['create', 'create', 'createLink', 'createLink']);
+  const [person, record, link, affects] = out.commands;
   assert.deepEqual(person.payload, {
     command: 'create', actor,
     input: {
@@ -510,12 +510,16 @@ test('REQ-12, REQ-17: create_person_task with a record task creates the open dec
   assert.deepEqual(link.payload, {
     command: 'createLink', actor, fromWorkItemId: outcome.recordTaskId, toWorkItemId: outcome.personTaskId, linkType: 'records',
   });
+  assert.deepEqual(affects.payload, {
+    command: 'createLink', actor, fromWorkItemId: outcome.personTaskId, toWorkItemId: 'step-2', linkType: 'relates-to',
+  });
   assert.deepEqual(out.commands.map(c => c.opts.dedupeKey), [
     `${env.messageId}:create-person-task`, `${env.messageId}:create-record-task`, `${env.messageId}:records-link`,
+    `${env.messageId}:affects-link`,
   ]);
 });
 
-test('REQ-14: create_person_task without a record task creates only the person\'s task', async (t) => {
+test('REQ-14, Decisions in the UI REQ-03: create_person_task without a record task creates only the person\'s task, with no link', async (t) => {
   registerTask('pm-adjudicating-agent');
   const out = harness(t, { assignee: 'pm-adjudicating-agent' });
   const outcome = await handleA2ASubmission(envelope({ parts: PM_OPERATIONS.create_person_task }), PROJECT);
@@ -537,6 +541,12 @@ test('REQ-12: a redelivered create_person_task sends the same ids', async (t) =>
     t.mock.restoreAll();
   }
   assert.deepEqual(runs[1], runs[0]);
+  // Decisions in the UI REQ-03: the relates-to link carries the same dedupe
+  // key on redelivery, so Core applies it once.
+  const affects = runs[0].filter(([payload]) => payload.linkType === 'relates-to');
+  assert.equal(affects.length, 1);
+  assert.equal(affects[0][0].toWorkItemId, 'p');
+  assert.equal(affects[0][1].dedupeKey, `${env.messageId}:affects-link`);
 });
 
 test('REQ-15: record_decision forwards the decision record\'s fields as one recordDecision command, actor the PM Agent', async (t) => {
@@ -677,7 +687,7 @@ test('tool to gateway: create-person-task and record-decision from the submit to
 
   const actor = 'pm-adjudicating-agent:tool-session-1';
   assert.deepEqual(out.commands.map(c => [c.payload.command, c.payload.actor]), [
-    ['create', actor], ['create', actor], ['createLink', actor],
+    ['create', actor], ['create', actor], ['createLink', actor], ['createLink', actor],
     ['recordDecision', actor],
     ['create', actor],
     ['addArtifactLink', actor],
@@ -685,10 +695,12 @@ test('tool to gateway: create-person-task and record-decision from the submit to
   ]);
   assert.equal(out.commands[0].payload.input.assigneeUser, 'owner');
   assert.deepEqual(out.commands[0].payload.input.artifactLinks, ['art-9']);
-  assert.equal(out.commands[3].payload.id, 'd-7');
-  assert.equal(out.commands[3].payload.chosen, 2);
-  assert.equal(out.commands[4].payload.input.assigneeAgentId, 'pm-drafting-agent');
-  assert.equal(out.commands[7].payload.workItemId, 'decision-1');
+  assert.equal(out.commands[3].payload.linkType, 'relates-to');
+  assert.equal(out.commands[3].payload.toWorkItemId, 'step-2');
+  assert.equal(out.commands[4].payload.id, 'd-7');
+  assert.equal(out.commands[4].payload.chosen, 2);
+  assert.equal(out.commands[5].payload.input.assigneeAgentId, 'pm-drafting-agent');
+  assert.equal(out.commands[8].payload.workItemId, 'decision-1');
 });
 
 // ---------------------------------------------------------------------------

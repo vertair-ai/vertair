@@ -5,6 +5,8 @@ import { ApiError, GateError } from '../../platform/api';
 import { answerDecision, decisionLabel, readDecision, type Decision, type DecisionChoice } from '../../platform/decisions';
 import { refusalText } from '../../platform/library';
 import { itemHref } from '../../route';
+import { AffectedItems } from './AffectedItems';
+import { MarkDone } from './MarkDone';
 import { namedOption, ownAnswer, readOptions, withoutMarkers, type Option } from './optionsTable';
 
 const UNREADABLE = "This decision's options table cannot be read, so it cannot be answered here.";
@@ -93,6 +95,7 @@ function OutcomeDetails({ decision, options, closed, mine }: { decision: Decisio
       <p className="m-0 font-semibold" data-field="outcome">
         {outcome !== 'open' || closed ? outcomeWords(decision, options, closed) : mine ? 'Waiting for your answer' : `Waiting for an answer from ${decision.assignee_user}`}
       </p>
+      {closed && answer !== null && record === null && <p className="m-0">This decision is closed.</p>}
       {taken && putAgain && recordTask.status === 'done' && <p className="m-0">Whoever asked will put the decision again.</p>}
       {stopped && answer !== null && <p className="m-0">Your answer is kept</p>}
       {record !== null && (
@@ -215,6 +218,18 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
     }
   };
 
+  /** After a close, as after an answer: the card and the modal read again, and the shell hears of it (REQ-06 of the affects brief). */
+  const closedHere = async (next: Decision) => {
+    if (live.current) {
+      latest.current++;
+      setDecision(next);
+      setReadError(null);
+      setRefusal(null);
+    }
+    await Promise.all([read(), onRefresh()]);
+    onAnswered();
+  };
+
   const refresh = () => {
     setRefusal(null);
     void read();
@@ -229,6 +244,7 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
           {label}
         </p>
       )}
+      {decision !== null && <AffectedItems items={decision.affects} />}
       {decision !== null && (
         <section aria-label="Description" className={DESCRIPTION}>
           <MarkdownView text={text} />
@@ -305,6 +321,7 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
       )}
       <section ref={outcome} aria-label="Outcome" tabIndex={-1} className="flex flex-col gap-2 rounded-control border border-border bg-surface-sunken p-3">
         {decision !== null && <OutcomeDetails decision={decision} options={options} closed={closed} mine={mine} />}
+        {decision !== null && <MarkDone decision={decision} username={username} closed={closed} options={options} onDone={closedHere} />}
         <button type="button" onClick={refresh} disabled={sending} className={`${button} self-start`}>
           Refresh
         </button>

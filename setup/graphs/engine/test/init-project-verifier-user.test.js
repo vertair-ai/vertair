@@ -76,7 +76,7 @@ for (const name of ['node', 'tauri', 'python']) {
     const block = blockOf(text);
     assert.equal(text.split(START).length, 2, 'once');
     assert.match(block, /apk add --no-cache sudo/);
-    assert.match(block, /apt-get install -y --no-install-recommends sudo/);
+    assert.match(block, /apt-get install -y --no-install-recommends sudo procps /);
     assert.match(block, /addgroup vertair verifier;/);
     assert.match(block, /usermod -aG verifier vertair;/);
     assert.doesNotMatch(block, /addgroup verifier vertair|-aG vertair/, 'the verifier does not join the runtime user\'s group');

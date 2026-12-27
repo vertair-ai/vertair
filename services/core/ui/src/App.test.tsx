@@ -202,3 +202,22 @@ describe('the Search button (Universal Search REQ-01)', () => {
     expect(story.isConnected).toBe(true);
   });
 });
+
+describe('the New PRD form (New PRD REQ-03)', () => {
+  test('#/new-prd shows the form in the shell, with no view link marked as current', async () => {
+    const api = mockApi({ workItems: WORK });
+    api.on((req) => (req.path === '/api/prd-requests/projects' ? { status: 200, body: [{ project: 'alpha', folder: 'alpha/prds', repository: 'alpha', reason: null }] } : undefined));
+    renderApp('#/new-prd?project=alpha');
+    expect(await screen.findByRole('form', { name: 'New PRD' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'New PRD' })).toBeInTheDocument();
+    expect(within(screen.getByRole('navigation', { name: 'Views' })).queryByRole('link', { current: 'page' })).toBeNull();
+  });
+
+  test("a refusal of the projects' read shows Core's words", async () => {
+    const api = mockApi();
+    api.on((req) => (req.path === '/api/prd-requests/projects' ? { status: 500, body: { error: 'The projects could not be read.' } } : undefined));
+    renderApp('#/new-prd');
+    expect(await screen.findByRole('alert')).toHaveTextContent('The projects could not be read.');
+    expect(screen.queryByRole('form', { name: 'New PRD' })).toBeNull();
+  });
+});

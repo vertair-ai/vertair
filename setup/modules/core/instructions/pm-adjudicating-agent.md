@@ -81,6 +81,11 @@ created the version work item. Walk up from the nearest step item to the work it
 `type` is `version`, read it with `?full=true`, and take the `actor` of its earliest
 `history` row.
 
+When there is no version item above it, take the `actor` of the first `history` row of the
+topmost step item instead: the highest item on that walk whose `type` starts with
+`urn:vertair:ontology:`, read with `?full=true`. That actor is the requester, the person who
+asked for the document (a step item that a person's New PRD request created has no parent).
+
 That actor is not an assignable user when it is empty, `external-api`, or an agent's
 (`<agentId>:<sessionId>`, or a catalog agent id), or when the item you create for that user
 does not appear within 60 seconds ([Reading back](#reading-back)). Then post a `comment` on

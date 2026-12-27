@@ -7,13 +7,19 @@ import { readWorkItems } from '../../platform/workItems';
 import { itemHref, type Route } from '../../route';
 import { projectsOf } from '../counts';
 import { howLong, outcomeWords } from './DecisionCard';
-import { readOptions, withoutMarkers } from './optionsTable';
+import { AffectedItems } from './AffectedItems';
+import { MarkDone } from './MarkDone';
+import { readOptions, withoutMarkers, type Option } from './optionsTable';
 
 type DecisionsRoute = Extract<Route, { view: 'decisions' }>;
 
 interface Row {
   decision: Decision;
   outcome: string;
+  /** Core's answer, as the open list gives it. */
+  closed: boolean;
+  /** The decision's table of options, read once for the outcome and for "Mark done". */
+  options: Option[] | null;
 }
 
 /** Waiting decisions first, then the answers not yet recorded, then the rest; each group keeps Core's order, oldest first. */
@@ -26,15 +32,35 @@ async function readRows(project: string | undefined, mine: boolean, closed: bool
   const openIds = new Set(open.map((d) => d.id));
   return [...(all ?? open)]
     .sort((a, b) => rank(a) - rank(b))
-    .map((decision) => ({ decision, outcome: outcomeWords(decision, readOptions(withoutMarkers(decision.description ?? '')), !openIds.has(decision.id)) }));
+    .map((decision) => {
+      const options = readOptions(withoutMarkers(decision.description ?? ''));
+      const closed = !openIds.has(decision.id);
+      return { decision, outcome: outcomeWords(decision, options, closed), closed, options };
+    });
 }
 
 /**
  * The Decisions view (Decision Card REQ-03): the decisions put to the person, or to everyone, with what became of each.
  * Its filters live in the fragment. A row opens the decision's card in the modal. `answers` counts the answers sent
  * from this page; the list is read again after each.
+ *
+ * A row also shows the items its decision affects and, for its User Assignee, "Mark done" (REQ-05 and REQ-06 of the
+ * affects brief). Both sit beside the row's link, never inside it, so that the keyboard and a screen reader reach each
+ * one. After a close `onClosed` counts it as an answer, so that the list and the number of waiting decisions are read again.
  */
-export function DecisionsView({ route, go, answers }: { route: DecisionsRoute; go: (next: Route) => void; answers: number }) {
+export function DecisionsView({
+  route,
+  go,
+  answers,
+  username,
+  onClosed,
+}: {
+  route: DecisionsRoute;
+  go: (next: Route) => void;
+  answers: number;
+  username: string;
+  onClosed: () => void;
+}) {
   const [projects, setProjects] = useState<string[]>([]);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -113,9 +139,9 @@ export function DecisionsView({ route, go, answers }: { route: DecisionsRoute; g
       {rows !== null && rows.length === 0 && <p className="text-muted-foreground">No decisions.</p>}
       {rows !== null && rows.length > 0 && (
         <ul aria-label="Decisions" className="m-0 flex max-w-[960px] list-none flex-col gap-2 p-0">
-          {rows.map(({ decision, outcome }) => (
-            <li key={decision.id} data-decision={decision.id}>
-              <a href={itemHref(decision.id)} className="block rounded-control border border-border bg-surface p-3 text-foreground no-underline hover:border-primary">
+          {rows.map(({ decision, outcome, closed, options }) => (
+            <li key={decision.id} data-decision={decision.id} className="flex min-w-0 flex-col gap-3 rounded-control border border-border bg-surface p-3 hover:border-primary">
+              <a href={itemHref(decision.id)} data-slot="row-link" className="block min-w-0 text-foreground no-underline">
                 {decisionLabel(decision) !== null && (
                   <>
                     <span className="block text-[13px] font-semibold text-muted-foreground" data-field="decision-number">
@@ -141,6 +167,8 @@ export function DecisionsView({ route, go, answers }: { route: DecisionsRoute; g
                   </span>
                 </span>
               </a>
+              <AffectedItems items={decision.affects} />
+              <MarkDone decision={decision} username={username} closed={closed} options={options} onDone={onClosed} />
             </li>
           ))}
         </ul>

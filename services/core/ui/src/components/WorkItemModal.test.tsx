@@ -510,3 +510,38 @@ describe('REQ-10 (UI half): a comment, then Resume', () => {
     expect(posts).toEqual(['/api/work-items/p1/comments', '/api/work-items/p1/resume']);
   });
 });
+
+// New PRD REQ-05 and REQ-06: the modal shows the review panel for a review task, and tells the board the item after an action.
+describe('New PRD: the review panel in the modal', () => {
+  const prdReview = {
+    draftingTask: { id: 'dt9', name: 'Draft the PRD: orders', status: 'done' },
+    lastComment: null,
+    documents: [{ id: 'doc9', title: 'PRD: Orders', path: 'git/library/prds/orders.md', status: 'Draft' }],
+    mayAct: true,
+  };
+
+  it('shows the panel only for a review task, and a send-back moves the card on the board without the review in it', async () => {
+    const announced: WorkItem[] = [];
+    const listen = (e: Event) => announced.push((e as CustomEvent<WorkItem>).detail);
+    window.addEventListener('vertair:work-item-changed', listen);
+    const api = mockApi({ workItems: [...ITEMS, item('rv', { display_name: 'Review the draft', type: 'task' })], details: { ...DETAILS, rv: { prdReview } } });
+    const user = renderApp('#/tasks?project=alpha&item=rv');
+    const d = await screen.findByRole('dialog', { name: 'Review the draft' });
+    const p = await within(d).findByRole('region', { name: 'The draft is ready to review' });
+    await user.click(within(p).getByRole('button', { name: 'Send back' }));
+    await user.type(within(p).getByRole('textbox', { name: 'What should change?' }), 'Shorter, please.');
+    await user.click(within(p).getByRole('button', { name: 'Send to the agent' }));
+    await within(d).findByRole('region', { name: 'The agent is working on the draft' });
+    const board = screen.getByRole('list', { name: 'Board', hidden: true });
+    await waitFor(() => expect(within(within(board).getByRole('listitem', { name: 'Column done', hidden: true })).getByText('Review the draft')).toBeInTheDocument());
+    window.removeEventListener('vertair:work-item-changed', listen);
+    expect(announced.map((i) => i.id)).toEqual(['rv']);
+    expect(announced[0]).not.toHaveProperty('prdReview');
+    expect(api.reviewWrites).toHaveLength(1);
+    await user.click(within(d).getByRole('button', { name: 'Close' }));
+    await user.click(await screen.findByRole('link', { name: 'Alpha story' }));
+    const story = await screen.findByRole('dialog', { name: 'Alpha story' });
+    await waitFor(() => expect(story.querySelectorAll('[data-comment]')).toHaveLength(2));
+    expect(story.querySelector('[data-draft]')).toBeNull();
+  });
+});

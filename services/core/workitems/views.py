@@ -29,8 +29,8 @@ from artifacts.models import SCOPE_STATUS
 from library import auth
 
 from . import (
-    authorship, jira_client, parking, pass_records, project_config, readstore, registry, relay, store, story_gate,
-    write_gate,
+    authorship, jira_client, parking, pass_records, project_config, readstore, registry, relay, release_steps,
+    releases, store, story_gate, write_gate,
 )
 from .models import ProjectConfig
 from .envelope import Kind, build_envelope
@@ -42,11 +42,11 @@ from .streams import classify_health, health as stream_health, publish
 
 CLIENT_ERROR_CODES = {
     'VALIDATION_ERROR', 'ASSIGNMENT_REJECTED', 'DEPENDENCY_GATE_REJECTED', 'WRITE_GATE_REJECTED',
-    'RELEASE_GATE_REJECTED', 'EXPECTED_STATUS_MISMATCH',
+    'RELEASE_GATE_REJECTED', 'EXPECTED_STATUS_MISMATCH', 'RELEASE_STEP_CONFLICT',
 }
 # The client errors that are a conflict with the present state: answered 409,
 # where every other one is answered 400.
-CONFLICT_CODES = {'WRITE_GATE_REJECTED', 'EXPECTED_STATUS_MISMATCH'}
+CONFLICT_CODES = {'WRITE_GATE_REJECTED', 'EXPECTED_STATUS_MISMATCH', 'RELEASE_STEP_CONFLICT'}
 
 
 def _error_response(err: Exception):
@@ -296,9 +296,15 @@ def get_work_item(request, work_item_id):
         result = readstore.get_work_item_full(work_item_id, actor=actor)
         if not result:
             return JsonResponse({'error': 'not found'}, status=404)
+        # Decision Affects REQ-08: imported here, because `library` imports
+        # `workitems`, which must not import `library` when its module loads.
+        # The key is added here and not in `serialize_work_item_full`, which
+        # Memory's read of changed work items also uses.
+        from library.decision_affects import affected_by_decisions
         # Agent Runtime REQ-13: the status's baseline, so a custom status
         # whose baseline is `cancelled` reads as a cancel.
-        return JsonResponse({**serialize_work_item_full(result), 'baseline': store.work_item_baseline(result['item'])})
+        return JsonResponse({**serialize_work_item_full(result), 'baseline': store.work_item_baseline(result['item']),
+                             'affectedByDecisions': affected_by_decisions(result['item'].id)})
 
     item = readstore.get_work_item(work_item_id, actor=actor)
     if not item:
@@ -523,6 +529,39 @@ def admin_transition_work_item(request, work_item_id):
 
 @csrf_exempt
 @require_http_methods(['POST'])
+def admin_cut_release(request, work_item_id):
+    """The release-candidate job's question before it cuts anything (Release
+    in Vertair REQ-03): may the commit that it pinned be this release's
+    candidate? `releases.decide_cut` decides. Each of its three decisions is
+    an answer with status 200, because the job reads any other status as a
+    failure: `{"decision": "cut", "candidateSha"}`, `{"decision": "refused"}`
+    or `{"decision": "not-requested"}`."""
+    try:
+        return JsonResponse(releases.decide_cut(work_item_id, json.loads(request.body or b'{}')))
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'VALIDATION_ERROR', 'message': 'the body is not JSON'}, status=400)
+    except Exception as err:
+        return _error_response(err)
+
+
+@csrf_exempt
+@require_http_methods(['POST'])
+def admin_record_release_step(request, work_item_id):
+    """The production job reports each step of a release after it is done
+    (Release in Vertair REQ-09 and REQ-10): the merge, the deployment and the
+    tag. `release_steps.record_step` writes each value once. The answer has
+    status 200 and holds the three values as recorded. Another value than the
+    recorded one is refused with 409, and a malformed step with 400."""
+    try:
+        return JsonResponse(release_steps.record_step(work_item_id, json.loads(request.body or b'{}')))
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'VALIDATION_ERROR', 'message': 'the body is not JSON'}, status=400)
+    except Exception as err:
+        return _error_response(err)
+
+
+@csrf_exempt
+@require_http_methods(['POST'])
 def admin_record_release_candidate(request, work_item_id):
     """The writeback target for the release-candidate Jenkins job's results
     (Candidate SHA, Build Identifier, Preview URL, and — when a native build
@@ -532,8 +571,9 @@ def admin_record_release_candidate(request, work_item_id):
     never writes to a tracker itself.
 
     `store.report_release_candidate` routes it, origin EXTERNAL_API
-    (release-mode-parity.md REQ-13): in local mode it records the candidate
-    and moves the Release to `in-review` (REQ-09); in Jira mode the writer
+    (release-mode-parity.md REQ-13): in local mode it records the build of
+    the candidate that the cut recorded, refuses a report of any other, and
+    moves the Release to `in-review` (REQ-09); in Jira mode the writer
     pushes the three fields to the Release ticket in one edit and records
     nothing, and this returns 202, since the canonical row changes only when
     Jira's webhook returns. Either way the native build becomes one comment

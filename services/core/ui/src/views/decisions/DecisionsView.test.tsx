@@ -1,4 +1,5 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import type { AffectedItem, Decision } from '../../platform/decisions';
 import type { WorkItem } from '../../platform/workItems';
 import { mockApi, renderApp } from '../../testing/mockApi';
 import { answered, decision, mockDecisions } from './mockDecisions';
@@ -200,5 +201,124 @@ describe('BF-094: the filters can be hidden', () => {
     setup('#/decisions?closed=1');
     await rows(['a1', 'a2', 'a3', 'z1']);
     expect(filtersButton()).toHaveTextContent(/^Filters \(1\)$/);
+  });
+});
+
+/** REQ-05 and REQ-06 of the affects brief: the affected items and "Mark done" in a row, beside its link and never inside it. */
+describe('affects brief REQ-05: a row shows the affected items', () => {
+  const STORY: AffectedItem = { id: '8b9c0d1e-2f3a-4b4c-9d5e-6f7a8b9c0d1e', name: 'Orders survive a restart', type: 'story', status: 'blocked', link: 'blocks' };
+  const TASK: AffectedItem = { id: '9c0d1e2f-3a4b-4c5d-8e6f-7a8b9c0d1e2f', name: 'Write the migration', type: 'task', status: 'ready', link: 'relates-to' };
+  const listed = (a: AffectedItem): WorkItem => ({ id: a.id, type: a.type, display_name: a.name, status: a.status, assignee_agent_id: null, assignee_user: null, priority: 0, project: 'alpha' });
+  const setupAffects = (seed: Decision[]) => {
+    const api = mockApi({ workItems: [STORY, TASK].map(listed) });
+    const core = mockDecisions(api, seed);
+    return { api, core, user: renderApp('#/decisions') };
+  };
+  const interactive = 'a, button, input, select, textarea, [tabindex]';
+  afterEach(() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }));
+
+  it('shows each item with name, type, status, link and full UUID, beside the row link and not in it', async () => {
+    setupAffects([decision('d1', { affects: [STORY, TASK] })]);
+    await rows(['d1']);
+    const link = row('d1').querySelector('[data-slot="row-link"]')!;
+    const section = within(row('d1')).getByRole('region', { name: 'Affected items' });
+    expect(link.contains(section)).toBe(false);
+    expect(link.querySelectorAll(interactive)).toHaveLength(0);
+    for (const el of row('d1').querySelectorAll(interactive)) expect(el.parentElement!.closest(interactive)).toBeNull();
+    const [story, task] = [...section.querySelectorAll('[data-affected]')];
+    expect(story.getAttribute('data-affected')).toBe(STORY.id);
+    expect(story.querySelector('[data-field="link"]')).toHaveTextContent(/^Blocks$/);
+    expect(task.querySelector('[data-field="link"]')).toHaveTextContent(/^Relates to$/);
+    expect(story.querySelector('[data-field="type"]')).toHaveTextContent('story');
+    expect(story.querySelector('[data-field="status"]')).toHaveTextContent('blocked');
+    expect(story.querySelector('[data-field="uuid"]')!.textContent).toBe(STORY.id);
+    expect(within(section).getByRole('link', { name: STORY.name })).toHaveAttribute('href', expect.stringContaining(`item=${STORY.id}`));
+  });
+
+  it('shows no heading for a decision that affects nothing', async () => {
+    setupAffects([decision('d1')]);
+    await rows(['d1']);
+    expect(within(row('d1')).queryByRole('region', { name: 'Affected items' })).toBeNull();
+    expect(row('d1').textContent).not.toContain('Affects');
+  });
+
+  it('opens the affected item from its name, and Back returns to the list', async () => {
+    const { user } = setupAffects([decision('d1', { affects: [STORY] })]);
+    await rows(['d1']);
+    await user.click(within(row('d1')).getByRole('link', { name: STORY.name }));
+    expect(await screen.findByRole('dialog', { name: STORY.name })).toBeInTheDocument();
+    window.history.back();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(window.location.hash).toBe('#/decisions');
+    await rows(['d1']);
+  });
+
+  it('copies exactly the UUID from the row and says that it copied', async () => {
+    const { user } = setupAffects([decision('d1', { affects: [STORY] })]);
+    await rows(['d1']);
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const control = within(row('d1')).getByRole('button', { name: `Copy the UUID of ${STORY.name}` });
+    await user.click(control);
+    expect(writeText).toHaveBeenCalledWith(STORY.id);
+    await waitFor(() => expect(control).toHaveTextContent('Copied'));
+    expect(window.location.hash).toBe('#/decisions');
+  });
+});
+
+describe('affects brief REQ-06: "Mark done" in a row', () => {
+  const RECORD = { id: 'r1', chosenOptionNumber: 2, whatHappens: 'Move to Postgres', reason: 'fits' };
+  const markDone = (id: string) => within(row(id)).queryByRole('button', { name: 'Mark done' });
+
+  it('shows the control only where the card would, beside the row link', async () => {
+    setup('#/decisions?mine=0&closed=1', [
+      decision('open'),
+      answered('nmi', '4'),
+      answered('none', 'Whatever is cheaper'),
+      answered('bob', '2', 'ready', { assignee_user: 'bob' }),
+      answered('shut', '2', 'done', { status: 'done' }),
+      answered('opt2', '2'),
+      answered('own', 'Own answer: later'),
+      answered('rec', '2', 'done', { outcome: 'recorded', record: RECORD }),
+      answered('rep', '4', 'done', { outcome: 're-presented', rePresentedBy: 'open' }),
+    ]);
+    await waitFor(() => expect(document.querySelectorAll('[data-decision]')).toHaveLength(9));
+    for (const id of ['open', 'nmi', 'none', 'bob', 'shut']) expect(markDone(id)).toBeNull();
+    for (const id of ['opt2', 'own', 'rec', 'rep']) {
+      expect(markDone(id)).not.toBeNull();
+      expect(row(id).querySelector('[data-slot="row-link"]')!.contains(markDone(id))).toBe(false);
+    }
+  });
+
+  it('closes with an empty object; the row leaves the open list and the number is read again', async () => {
+    const { api, core, user } = setup('#/decisions', [answered('d1', '2', 'ready', { created_at: '2026-12-01T00:00:00Z' }), decision('a1')]);
+    await rows(['a1', 'd1']);
+    await waitFor(() => expect(waitingCount()).toBe('1'));
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    core.first(async (req) => {
+      if (req.path.endsWith('/done')) await held;
+      return undefined;
+    });
+    const control = markDone('d1')!;
+    await user.click(control);
+    await waitFor(() => expect(control).toBeDisabled());
+    const before = api.requests.length;
+    release();
+    await rows(['a1']);
+    expect(core.closes).toEqual([{ id: 'd1', body: {} }]);
+    expect(api.requests.slice(before).some((r) => r.path === '/api/decisions?assignee=me')).toBe(true);
+    expect(window.location.hash).toBe('#/decisions');
+  });
+
+  it("shows Core's refusal beside the control, and the row stays", async () => {
+    const { core, user } = setup('#/decisions', [answered('d1', '2')]);
+    await rows(['d1']);
+    core.first((req) => (req.path.endsWith('/done') ? { status: 409, body: { error: 'GATE', message: 'The project write gate is closed.' } } : undefined));
+    await user.click(markDone('d1')!);
+    const slot = row('d1').querySelector<HTMLElement>('[data-slot="mark-done"]')!;
+    expect(await within(slot).findByRole('alert')).toHaveTextContent('The project write gate is closed.');
+    expect(markDone('d1')).toBeEnabled();
+    await rows(['d1']);
   });
 });

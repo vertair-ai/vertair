@@ -148,3 +148,81 @@ test('prune-workspaces main(): a workspace root with nothing prunable removes no
     }
   });
 });
+
+// Jenkins shortens a long flat folder name from the front, so the folder
+// loses its "<job>_" prefix; the true names are in <root>/workspaces.txt,
+// and the API reports a branch with a slash encoded (feat%2Ftopic-1).
+const SHORT_JOB = 'vertair-source-pipeline';
+
+// Seven shortened folders of one job, all within the age limit; index 0 is
+// the newest, index 6 the oldest.
+function makeShortenedFolders(root) {
+  const now = Date.now();
+  const lines = [];
+  const folders = [];
+  for (let i = 1; i <= 7; i++) {
+    const folder = `ce-pipeline_feat_topic-${i}`;
+    lines.push(`${SHORT_JOB}/feat%2Ftopic-${i}`, folder);
+    folders.push(folder);
+    touch(path.join(root, folder, 'f'), { mtime: new Date(now - i * 60 * 60 * 1000) });
+  }
+  fs.writeFileSync(path.join(root, 'workspaces.txt'), lines.join('\n') + '\n');
+  return folders;
+}
+
+function fetchReportingBuilding(buildingBranches) {
+  return async () => ({
+    ok: true,
+    json: async () => ({
+      jobs: [
+        {
+          name: SHORT_JOB,
+          jobs: Array.from({ length: 7 }, (_, idx) => {
+            const name = `feat%2Ftopic-${idx + 1}`;
+            return { name, lastBuild: { building: buildingBranches.includes(name) } };
+          }),
+        },
+      ],
+    }),
+  });
+}
+
+test('prune-workspaces main(): seven shortened folders of one job lose the two oldest', async () => {
+  const root = mkTempWorkspaceRoot();
+  await withTempLog(async (logPath) => {
+    try {
+      const folders = makeShortenedFolders(root);
+      const { main } = require('../scripts/prune-workspaces');
+      await main([], { workspaceRoot: root, fetchFn: fetchReportingBuilding([]) });
+
+      for (let i = 0; i < 5; i++) assert.equal(fs.existsSync(path.join(root, folders[i])), true, `${folders[i]} kept`);
+      assert.equal(fs.existsSync(path.join(root, folders[5])), false);
+      assert.equal(fs.existsSync(path.join(root, folders[6])), false);
+      assert.equal(fs.existsSync(path.join(root, 'workspaces.txt')), true, 'workspaces.txt is never removed');
+      assert.deepEqual(
+        readLastRecord(logPath).removed.map((r) => `${r.job}/${r.branch}`).sort(),
+        [`${SHORT_JOB}/feat%2Ftopic-6`, `${SHORT_JOB}/feat%2Ftopic-7`],
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test('prune-workspaces main(): the oldest shortened folder stays when the API reports its slashed branch as building', async () => {
+  const root = mkTempWorkspaceRoot();
+  await withTempLog(async (logPath) => {
+    try {
+      const folders = makeShortenedFolders(root);
+      const { main } = require('../scripts/prune-workspaces');
+      await main([], { workspaceRoot: root, fetchFn: fetchReportingBuilding(['feat%2Ftopic-7']) });
+
+      assert.equal(fs.existsSync(path.join(root, folders[6])), true, 'the building oldest folder survives');
+      assert.equal(fs.existsSync(path.join(root, folders[5])), false);
+      for (let i = 0; i < 5; i++) assert.equal(fs.existsSync(path.join(root, folders[i])), true, `${folders[i]} kept`);
+      assert.deepEqual(readLastRecord(logPath).removed.map((r) => r.branch), ['feat%2Ftopic-6']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
