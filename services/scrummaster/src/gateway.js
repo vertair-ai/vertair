@@ -1349,7 +1349,7 @@ async function handleCreateSubtask(record, data, ctx, { current = null, pmActor 
     // task.
     await recordPublishedSubtask(client, parentTicketKey, subtaskId);
     await idempotency.recordOutcome(client, 'subtask-create', messageId, subtaskId);
-    console.log(`[gateway] Materialized subtask ${subtaskId} under ${parentTicketKey} — dispatch follows from its own ready event`);
+    console.log(`[gateway] Published the command to create subtask ${subtaskId} under ${parentTicketKey} — Core creates it, or reports a refusal on the parent`);
   } else {
     console.log(`[gateway] Reusing already-materialized subtask ${subtaskId} for messageId ${messageId}`);
   }

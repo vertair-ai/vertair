@@ -518,11 +518,40 @@ test('REQ-08: the decisions come in the order of the array, each under its own h
   assert.ok(section.indexOf('### Decision 12:') < section.indexOf('### Decision 13: Second?'));
 });
 
+// The prompts of one fixed item without decisions, stored as they were before
+// REQ-08. Comparing each builder's prompt with its stored text catches a line
+// added to every prompt, which comparing two prompts of the same code cannot.
+// The item holds no time and no random id beyond the fixed values below.
+//
+// After an intended change of a prompt, make the file again from the
+// services/scrummaster directory with
+//   UPDATE_PROMPT_FIXTURES=1 node --test src/prompt.test.js
+// and read its diff before committing it.
+const PROMPTS_WITHOUT_DECISIONS = path.join(__dirname, 'fixtures', 'prompts-without-decisions.json');
+
+function issueWithoutDecisions(overrides = {}) {
+  return baseIssue({
+    description: 'Add the endpoint that lists the sessions.',
+    specificationLink: { artifactId: 'art-spec-1', requirementId: 'REQ-7' },
+    artifactLinks: ['art-1', 'art-2'],
+    comments: [{ timestamp: '2026-09-27T10:00:00Z', author: 'PM', body: 'use the new endpoint' }],
+    ...overrides,
+  });
+}
+
+if (process.env.UPDATE_PROMPT_FIXTURES === '1') {
+  fs.mkdirSync(path.dirname(PROMPTS_WITHOUT_DECISIONS), { recursive: true });
+  fs.writeFileSync(PROMPTS_WITHOUT_DECISIONS, `${JSON.stringify(everyBuilderWithResume(issueWithoutDecisions()), null, 2)}\n`);
+}
+
 test('REQ-08: with an empty array or none, every prompt is byte for byte what it was', () => {
-  const without = everyBuilderWithResume(baseIssue());
-  const empty = everyBuilderWithResume(baseIssue({ affectedByDecisions: [] }));
+  const stored = JSON.parse(fs.readFileSync(PROMPTS_WITHOUT_DECISIONS, 'utf8'));
+  const without = everyBuilderWithResume(issueWithoutDecisions());
+  const empty = everyBuilderWithResume(issueWithoutDecisions({ affectedByDecisions: [] }));
+  assert.deepEqual(Object.keys(stored).sort(), Object.keys(without).sort(), 'the file holds the prompt of every builder');
   for (const name of Object.keys(without)) {
-    assert.equal(empty[name], without[name], name);
-    assert.doesNotMatch(without[name], /DECISIONS THAT AFFECT/, name);
+    assert.equal(without[name], stored[name], `${name} with no decisions`);
+    assert.equal(empty[name], stored[name], `${name} with an empty array`);
+    assert.doesNotMatch(stored[name], /DECISIONS THAT AFFECT/, name);
   }
 });
