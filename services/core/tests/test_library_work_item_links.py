@@ -547,6 +547,23 @@ def test_req07_an_open_decision_is_refused_open_decision(lib):
     refused(delete_link(alice, decision, link), before, (decision, other), 409, 'OPEN_DECISION')
 
 
+@pytest.mark.parametrize('link_type', ['records', 'drafts'])
+def test_req07_on_an_open_decision_a_link_that_vertair_writes_is_refused_open_decision(lib, link_type):
+    """REQ-07's table: the open decision comes before the removable link
+    types, so a link that fails both answers ``OPEN_DECISION``."""
+    alice = linker()
+    decision, [task] = new_decision()
+    if link_type == 'records':
+        other = task
+        link = str(WorkItemLink.objects.get(from_work_item_id=task, to_work_item_id=decision,
+                                            link_type='records').id)
+    else:
+        other = new_item()
+        link = link_between(other, decision, link_type)
+    before = snapshot(decision, other)
+    refused(delete_link(alice, decision, link), before, (decision, other), 409, 'OPEN_DECISION')
+
+
 def test_req07_a_link_of_a_closed_decision_may_be_removed(lib):
     alice = linker()
     decision, _ = new_decision(status='done', task_statuses=('done',))
