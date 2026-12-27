@@ -18,8 +18,9 @@ from django.test import Client
 
 from tests.test_library_app_support import AGENT, bearer, csrf, issue, lib, person as _person
 from tests.test_v91_published_port import published, refused_by_the_port_gate
-from workitems import assignment, project_config, store
-from workitems.models import AccessLog, WorkItem
+from workitems import assignment, project_config, registry, store
+from workitems.models import AccessLog, WorkItem, WorkItemHistory
+from workitems.serializers import serialize_history
 
 __all__ = ['lib']
 
@@ -60,6 +61,12 @@ def status_of(item_id: str) -> str:
     return WorkItem.objects.get(pk=item_id).status
 
 
+def history_of(item_id: str) -> list[dict]:
+    """The item's history rows as the read gives them, oldest first."""
+    rows = WorkItemHistory.objects.filter(work_item_id=item_id).order_by('occurred_at', 'id')
+    return [serialize_history(row) for row in rows]
+
+
 def read_item(client: Client, item_id: str):
     return client.get(f'/api/work-items/{item_id}')
 
@@ -84,7 +91,18 @@ def test_req03_a_story_answers_its_list_entry_with_its_comments_oldest_first(lib
     body = response.json()
     [entry] = [item for item in alice.get('/api/work-items').json() if item['id'] == story]
     comments = body.pop('comments')
-    assert body == {**entry, 'decision': None, 'commentable': True, 'prdReview': None}
+    assert body == {
+        **entry, 'decision': None, 'commentable': True, 'prdReview': None,
+        'storyDetail': None, 'links': [], 'history': history_of(story),
+        'choices': {
+            'statuses': ['proposed', 'ready', 'waiting-on-dependency', 'assigned', 'in-progress',
+                         'needs-clarification', 'in-review', 'cancelled', 'failed'],
+            'agents': registry.get_installed_project_agents(PROJECT),
+            'people': ['alice'],
+            'linkTypes': ['blocks', 'relates-to'],
+        },
+    }
+    assert body['history'] and not {'storyDetail', 'links', 'history', 'choices'} & set(entry)
     assert [(c['id'], c['work_item_id'], c['author'], c['body']) for c in comments] == [
         (first['id'], story, 'bob', 'first'), (second['id'], story, 'alice', 'second')]
     assert set(comments[0]) == {'id', 'work_item_id', 'author', 'body', 'reference_file', 'reference_function',

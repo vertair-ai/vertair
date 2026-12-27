@@ -30,15 +30,41 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       (Workflow View REQ-02, REQ-03;
                                       ``library.statuses``); the lifecycle
                                       relay is ``/api/semantics/lifecycle``
+  GET  /api/projects/<project>/activity  a project's latest activity, newest
+                                      first (Quota-Aware Dispatch REQ-07;
+                                      ``library.activity``)
   GET  /api/prototypes                a project's recorded beta and preview URLs
                                       (Prototype View REQ-01; ``library.prototypes``)
   GET  /api/work-items                work items, filtered by ``project``, ``type``,
                                       ``status`` and ``assignee=me`` (UI Core Views
                                       REQ-04; ``library.work_items``)
+  GET  /api/work-items/new            what the form for a new work item offers:
+                                      the types, and each project's statuses,
+                                      agents, people and reason (Write a Story
+                                      REQ-01; ``library.new_work_item``)
+  POST /api/work-items/new            a new story or task, as the session's
+                                      person, or the same item for a repeated
+                                      request (Write a Story REQ-02, REQ-03;
+                                      ``library.new_work_item``)
   GET  /api/work-items/<id>           one work item, with its comments (Work Item
                                       Modal REQ-03; ``library.work_items``)
   POST /api/work-items/<id>/comments  a comment by the session's person (Work Item
                                       Modal REQ-05; ``library.work_items``)
+  POST /api/work-items/<id>/resume    a parked item, resumed by the session's
+                                      person (Verdict Check and Rework REQ-10;
+                                      ``library.work_items``)
+  POST /api/work-items/<id>/review    a PRD review task, finished or its draft
+                                      sent back (New PRD REQ-06;
+                                      ``library.prd_reviews``)
+  POST /api/work-items/<id>/change    the status and the two assignees, as the
+                                      session's person (Act on a Work Item REQ-03,
+                                      REQ-04; ``library.work_item_changes``)
+  POST /api/work-items/<id>/links     a link between this item and another, as
+                                      the session's person (Act on a Work Item
+                                      REQ-06; ``library.work_item_changes``)
+  DELETE /api/work-items/<id>/links/<link id>  a link of this item removed, as
+                                      the session's person (Act on a Work Item
+                                      REQ-07; ``library.work_item_changes``)
   GET  /api/work-items/<id>/acceptance  what a person needs to accept a story
                                       (Story Acceptance REQ-07; ``library.acceptance``)
   POST /api/work-items/<id>/acceptance  accept a story or send it back, as a session's
@@ -54,9 +80,10 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       an answer and the close (Decision Card REQ-01,
                                       REQ-06, REQ-09; Decision Affects REQ-06;
                                       ``library.decisions`` lists them)
-  POST /api/prd-requests              request a new PRD: its step item, drafting task
-                                      and link (New PRD REQ-01, REQ-02;
-                                      ``library.prd_requests``)
+  /api/prd-requests...                request a new PRD: its step item, drafting task
+                                      and link, and the projects the form offers
+                                      (New PRD REQ-01 to REQ-03;
+                                      ``library.prd_requests`` lists them)
   /api/chat/sessions...               the six chat routes (Chat Panel REQ-02;
                                       ``library.chat`` lists them)
   GET  /api/search                    decisions, work items and documents by the

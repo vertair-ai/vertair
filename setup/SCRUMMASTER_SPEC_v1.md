@@ -720,11 +720,19 @@ different state depending on which refusal it was. Either way the outcome is
 visible: a Task with a rejected submission is recorded and logged as failed,
 even when the agent's own container reports that it exited cleanly.
 
-`materializeDecomposition`
-and `pipeline_retry` (Jenkins-originated) are
-separate, non-A2A payload shapes carried on this same gateway stream — the
-former owns its own structured-data contract and the latter is not
-agent-authored, so neither follows the A2A envelope contract described above.
+Jenkins also writes to this same gateway stream. Its messages are not
+agent-authored and do not follow the A2A envelope contract described above;
+each carries a `type` field, and the gateway (`dispatchGatewayOperation` in
+`services/scrummaster/src/gateway.js`) routes it before any A2A handling:
+
+| `type` | Sent by | Fields | ScrumMaster's behavior |
+| --- | --- | --- | --- |
+| `pipeline_retry` | Jenkins, on a failed build; `core` publishes a second shape on the same stream | Jenkins' shape: the build, its failed stage and log; `core`'s shape also carries the canonical `workItemId` | Jenkins' shape is relayed to `core` as `recordPipelineFailure` (with the mark `infrastructure`, the build is started again first); `core`'s shape is the one ScrumMaster acts on, and it redispatches the item |
+| `beta_deployed` | Jenkins, after a Beta deploy | the deployment report | Relayed to `core` as `recordBetaDeployment`; ScrumMaster decides nothing |
+| `late_branch_push` | Jenkins (`jenkins/scripts/merged-branches.sh`), when a commit lands on an agent branch after its pull request merged | `type`, `pull_request`, `branch`, `head_commit` | Relayed to `core` as `recordLateBranchPush`; ScrumMaster decides nothing and dispatches nobody |
+
+`materializeDecomposition` is not a payload on this stream: ScrumMaster sends
+it to `core` as a command when it handles a `create_subtask` operation.
 
 ---
 
@@ -856,8 +864,11 @@ one message naming every problem if either is malformed (`src/registry.js`):
   other purpose. The two PM Agents, `pm-drafting-agent` (stream suffix
   `pm-drafting`) and `pm-adjudicating-agent` (suffix `pm-adjudicating`),
   carry it (PM Agents REQ-01, REQ-03).
-- `config/projects.json` — each project's allowed agents and its optional
-  `tools` policy (Agent Definitions REQ-08). A project naming an agent no
+- `registry/projects.json` — each project's allowed agents and its optional
+  `tools` policy (Agent Definitions REQ-08). It is the install's runtime
+  registry, mounted at `/app/config`: `scripts/init-project.sh` writes it,
+  `.gitignore` names it, and `scripts/startup/derive-env.sh` creates it once
+  from the tracked sample `config/projects.json` (BF-059). A project naming an agent no
   installed module offers still loads, with one log line per absent agent
   and project; every reader of the list skips it (Agent Discovery REQ-05).
 
@@ -884,13 +895,22 @@ one message naming every problem if either is malformed (`src/registry.js`):
 ```
 
 ```json
-// config/projects.json
+// registry/projects.json
 {
   "projects": [
-    { "name": "hello-world", "jiraProjectKey": "HW", "agents": ["refinement-agent", "backend-agent", "frontend-agent", "devops-agent"] }
+    { "name": "hello-world", "jiraProjectKey": "HW", "agents": ["refinement-agent", "backend-agent", "frontend-agent", "devops-agent"],
+      "stallMinutes": { "pullRequestBuild": 60, "verification": 90 } }
   ]
 }
 ```
+
+`stallMinutes` is optional (Delivery Monitoring REQ-01). It holds
+`pullRequestBuild` (default 60) and `verification` (default 90), each a whole
+number of minutes above zero; a value left out keeps its default, and any
+other value fails the registry load. The first bounds an open pull request
+without a build, the second a verification without a report. When a bound
+passes, ScrumMaster writes one comment on the item and changes nothing else
+(`src/registry.js`, `src/stallChecks.js`).
 
 Each manifest entry also carries a nested `agentCard` block (name, description,
 version, skills, and so on) from which ScrumMaster derives an A2A AgentCard —

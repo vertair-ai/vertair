@@ -34,13 +34,26 @@ describe("what Core's serializers send", () => {
     expect(within(affected).getByRole('link', { name: 'Orders survive a restart' })).toBeInTheDocument();
     expect(affected).toHaveTextContent(/Blocks.*story.*blocked.*8b9c0d1e-2f3a-4b4c-9d5e-6f7a8b9c0d1e/);
     expect(within(d).queryByRole('form', { name: 'Add a comment' })).toBeNull();
+    // An open decision shows neither the record nor its controls (Act on a Work Item REQ-08).
+    expect(within(d).queryByRole('region', { name: 'Links' })).toBeNull();
+    expect(within(d).queryByRole('form', { name: 'Change the status and assignees' })).toBeNull();
+    expect(d.querySelector('[data-field="agent"]')).toBeNull();
     expect(await screen.findByRole('link', { name: /Which database/, hidden: true })).toHaveTextContent('Answer taken: option 2. Waiting to be recorded');
   });
 
   it('renders as a plain work item in the modal', async () => {
     const d = await setup(CORE_STORY);
     expect(within(d).getByText('No description.')).toBeInTheDocument();
-    expect(d.querySelector('[data-field="assignee"]')).toHaveTextContent('coder');
+    expect(d.querySelector('[data-field="agent"]')).toHaveTextContent('coder');
+    expect(d.querySelector('[data-field="person"]')).toHaveTextContent('nobody');
+    // The record from Core's own keys (Act on a Work Item REQ-08): an empty required field, the blocker and the related task.
+    const story = within(d).getByRole('region', { name: 'Story' });
+    expect(story.querySelector('[data-story-field="edge_cases"]')).toHaveTextContent('Not filled in');
+    expect(story.querySelector('[data-story-field="value_hypothesis"]')).toHaveTextContent('Fewer lost orders.');
+    const links = within(d).getByRole('region', { name: 'Links' });
+    expect([...links.querySelectorAll('[data-link]')].map((l) => l.textContent?.replace(/Remove$/, ''))).toEqual(['Waits forDecision 1: Which database?(ready)', 'Related toReview the PRD: orders(ready)']);
+    expect(within(d).getByRole('group', { name: 'History' }).querySelector('summary')).toHaveTextContent('History (2)');
+    expect(within(d).getByRole('combobox', { name: 'Status' })).toHaveValue('ready');
     expect(d.querySelector('[data-comment]')).toHaveTextContent('Seen on the test host.');
     expect(d.querySelector('[data-slot="decision-card"]')).toBeNull();
     expect(within(d).getByRole('form', { name: 'Add a comment' })).toBeInTheDocument();

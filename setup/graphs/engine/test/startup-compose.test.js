@@ -52,7 +52,7 @@ test("it mounts the daemon's socket, so the container is a client and not a seco
 });
 
 test('it mounts the checkout at the checkout\'s own path, with the working directory to match', () => {
-  // A service compose file's ../scrummaster/config or ../../setup is
+  // A service compose file's ../scrummaster/registry or ../../setup is
   // resolved by the daemon on the host. Mounted anywhere else, every
   // relative bind mount would resolve to a path the daemon cannot find
   // and would silently create as an empty directory.
@@ -205,4 +205,30 @@ test("resolved memory-postgres credentials are Memory's .env values even when th
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// BF-059: the services that read the project list mount the install's
+// runtime registry, services/scrummaster/registry, at /app/config: one in
+// ScrumMaster's compose file and six in Core's. The tracked sample
+// services/scrummaster/config is mounted by none of them, and the runtime
+// directory is ignored, so registering a project leaves the checkout clean.
+test('all seven services that read the project list mount the runtime registry, not the tracked sample', () => {
+  const serviceCompose = (name) => yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'services', name, 'docker-compose.yml'), 'utf8'));
+  const mounting = [];
+  for (const [file, mount] of [['scrummaster', './registry:/app/config:ro'], ['core', '../scrummaster/registry:/app/config:ro']]) {
+    for (const [name, service] of Object.entries(serviceCompose(file).services)) {
+      const volumes = (service.volumes || []).filter((v) => typeof v === 'string');
+      assert.ok(!volumes.some((v) => /(^|\/)config:\/app\/config/.test(v)), `${file}/${name} still mounts the tracked config/`);
+      if (volumes.includes(mount)) mounting.push(`${file}/${name}`);
+    }
+  }
+  assert.deepEqual(mounting.sort(), [
+    'core/api', 'core/consumers', 'core/librarian', 'core/migrate', 'core/pm-agents', 'core/relay', 'scrummaster/scrummaster',
+  ]);
+});
+
+test('the runtime registry is not committed, and the tracked sample stays', () => {
+  const ignore = fs.readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8');
+  assert.match(ignore, /^services\/scrummaster\/registry\/$/m);
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'services', 'scrummaster', 'config', 'projects.json')), 'the sample is committed');
 });

@@ -1566,15 +1566,60 @@ if [[ "$CONNECT_JIRA" == "true" ]]; then
   fi
 fi
 
-# --- Register in services/scrummaster/config/projects.json ---
+# --- Register in services/scrummaster/registry/projects.json ---
 # Without an entry here, startWebhookConsumers() never starts a consumer for
 # this project — events land durably in Redis Streams but are never consumed,
 # forever, with no error anywhere. This step is what closes that gap.
+#
+# The registry is the install's runtime file, services/scrummaster/registry/
+# projects.json, which .gitignore names, so registering a project leaves the
+# checkout clean and a pull cannot conflict with the install's own project
+# list. ScrumMaster, Core and pm-agents mount that directory at /app/config.
+# The tracked services/scrummaster/config/projects.json is only the sample the
+# runtime file starts from, and this script never writes it.
 echo ""
-echo "Registering $PROJECT_NAME in services/scrummaster/config/projects.json..."
+echo "Registering $PROJECT_NAME in services/scrummaster/registry/projects.json..."
 # Overridable so tests can point this at a temp fixture instead of the
 # real registry — see setup/graphs/engine/test/config-init-cli.test.js.
-PROJECTS_CONFIG="${VERTAIR_PROJECTS_CONFIG:-$REPO_ROOT/services/scrummaster/config/projects.json}"
+PROJECTS_CONFIG_SAMPLE="$REPO_ROOT/services/scrummaster/config/projects.json"
+PROJECTS_CONFIG="${VERTAIR_PROJECTS_CONFIG:-$REPO_ROOT/services/scrummaster/registry/projects.json}"
+PROJECTS_CONFIG_DIR="$(dirname "$PROJECTS_CONFIG")"
+# Created here, by the invoking user, before any `docker compose` run needs
+# it: a bind-mount source that does not exist is created by the daemon, as
+# root, and this script could then not write into it.
+mkdir -p "$PROJECTS_CONFIG_DIR"
+
+# Replaces the registry with the JSON on stdin, whole or not at all: it is
+# written to a temporary file in the same directory and renamed over the
+# registry, so a reader never sees a half-written file. The new file keeps
+# the old one's mode, or is 0644 when there was none, so the containers'
+# users can read it through their read-only mount.
+write_projects_config() {
+  local tmp mode
+  tmp="$(mktemp "$PROJECTS_CONFIG_DIR/.projects.json.XXXXXX")"
+  if ! cat > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  mode=""
+  if [[ -e "$PROJECTS_CONFIG" ]]; then
+    mode="$(stat -c %a "$PROJECTS_CONFIG" 2>/dev/null || stat -f %Lp "$PROJECTS_CONFIG" 2>/dev/null || true)"
+  fi
+  chmod "${mode:-644}" "$tmp"
+  mv "$tmp" "$PROJECTS_CONFIG"
+}
+
+# A first registration on this install starts the runtime file from the
+# tracked sample. Normally scripts/startup/derive-env.sh has already done
+# that, before any container started; this covers a hand run that comes first.
+if [[ ! -e "$PROJECTS_CONFIG" ]]; then
+  if [[ ! -f "$PROJECTS_CONFIG_SAMPLE" ]]; then
+    echo "ERROR: $PROJECTS_CONFIG does not exist and there is no sample at $PROJECTS_CONFIG_SAMPLE to start it from." >&2
+    exit 1
+  fi
+  write_projects_config < "$PROJECTS_CONFIG_SAMPLE"
+  echo "  Created $PROJECTS_CONFIG from $PROJECTS_CONFIG_SAMPLE."
+fi
 # The agents a new project enables: every installed agent whose manifest entry
 # does not set assignableByRefinement to false, and the Quality Engineer, which
 # sets it and verifies each pull request (Pull Request Verification REQ-10).
@@ -1599,26 +1644,22 @@ if jq -e --arg name "$PROJECT_NAME" '.projects[] | select(.name == $name)' "$PRO
   if jq -e --arg name "$PROJECT_NAME" --argjson offered "$PROJECT_AGENTS" \
        '($offered | index("quality-engineer-agent")) and any(.projects[]; .name == $name and (.agents | index("quality-engineer-agent") | not))' \
        "$PROJECTS_CONFIG" >/dev/null; then
-    TMP_PROJECTS_CONFIG=$(mktemp)
-    jq --arg name "$PROJECT_NAME" \
+    NEW_PROJECTS_CONFIG="$(jq --arg name "$PROJECT_NAME" \
        '(.projects[] | select(.name == $name) | .agents) |= (if index("quality-engineer-agent") then . else . + ["quality-engineer-agent"] end)' \
-       "$PROJECTS_CONFIG" > "$TMP_PROJECTS_CONFIG"
-    # Written in place, so the file keeps its mode.
-    cat "$TMP_PROJECTS_CONFIG" > "$PROJECTS_CONFIG"
-    rm -f "$TMP_PROJECTS_CONFIG"
+       "$PROJECTS_CONFIG")"
+    printf '%s\n' "$NEW_PROJECTS_CONFIG" | write_projects_config
     echo "  Already registered — added quality-engineer-agent to its agents."
     echo "  Core and ScrumMaster read this file only when they start: restart both."
   else
     echo "  Already registered — skipping."
   fi
 else
-  TMP_PROJECTS_CONFIG=$(mktemp)
-  jq --arg name "$PROJECT_NAME" \
+  NEW_PROJECTS_CONFIG="$(jq --arg name "$PROJECT_NAME" \
      --arg key "$PROJECT_KEY" \
      --argjson agents "$PROJECT_AGENTS" \
      '.projects += [{name: $name, jiraProjectKey: (if $key == "" then null else $key end), agents: $agents}]' \
-     "$PROJECTS_CONFIG" > "$TMP_PROJECTS_CONFIG"
-  mv "$TMP_PROJECTS_CONFIG" "$PROJECTS_CONFIG"
+     "$PROJECTS_CONFIG")"
+  printf '%s\n' "$NEW_PROJECTS_CONFIG" | write_projects_config
   echo "  Added."
 fi
 

@@ -7,7 +7,9 @@ const { deriveAgentCard } = require('./a2a/agentCard');
 
 // The roster, built from the module manifests (Agent Discovery REQ-01 to
 // REQ-05), and the per-project available-agent configuration
-// (services/scrummaster/config/projects.json).
+// (services/scrummaster/registry/projects.json, the install's runtime
+// registry, mounted at /app/config; config/projects.json is its tracked
+// sample).
 //
 // Each module is a directory under VERTAIR_MODULES_PATH (default
 // /agent-docs/modules, where setup/modules is mounted read-only) whose

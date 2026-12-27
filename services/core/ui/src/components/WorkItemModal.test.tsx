@@ -2,10 +2,11 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createElement } from 'react';
 import { caretAt, docText, type as typeText } from '../testing/editor';
-import { mockApi, openDocument, renderApp, type MockApi } from '../testing/mockApi';
+import { DEFAULT_UPDATED_AT, mockApi, openDocument, renderApp, type MockApi } from '../testing/mockApi';
 import { mockSemantics } from '../views/ontology/mockSemantics';
 import { FILES, semanticsOptions, SPEC } from '../views/ontology/ontologyFixture';
 import type { WorkItem, WorkItemDetail } from '../platform/workItems';
+import { ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT } from './ItemChange';
 import { WorkItemModal, type DecisionCardProps } from './WorkItemModal';
 
 /** Work Item Modal REQ-01, REQ-02, REQ-04 and the UI half of REQ-05, through the whole page against the mocked library API. */
@@ -50,6 +51,9 @@ const DETAILS: Record<string, Partial<WorkItemDetail>> = {
   d2: { description: 'Question?', decision: 'closed', commentable: true },
   d3: { description: 'Question?', decision: 'closed', commentable: false },
 };
+
+/** The keys that every single read holds besides the listed item's own (Act on a Work Item REQ-01), empty, for a test's own answer. */
+const READ_KEYS = { updated_at: '2026-12-20T09:30:00.123456+00:00', storyDetail: null, links: [], history: [], choices: null };
 
 function setup(hash: string, options: Parameters<typeof mockApi>[0] = {}) {
   const api = mockApi({ workItems: ITEMS, details: DETAILS, ...options });
@@ -285,13 +289,15 @@ describe('REQ-02: the three links open the modal and nothing asks for an admin p
 });
 
 describe('REQ-04: the modal shows the work item', () => {
-  it('shows a story with every field: name, type, status, assignee, priority, description as Markdown, and comments in order', async () => {
+  it('shows a story with every field: name, type, status, agent, person, priority, description as Markdown, and comments in order', async () => {
     setup(`#/tasks?project=alpha&item=a1`);
     const d = await dialog();
     await within(d).findByText('first', { exact: false });
     expect(d.querySelector('[data-field="type"]')).toHaveTextContent('story');
     expect(d.querySelector('[data-field="status"]')).toHaveTextContent('ready');
-    expect(d.querySelector('[data-field="assignee"]')).toHaveTextContent('alice');
+    expect(d.querySelector('[data-field="assignee"]')).toBeNull();
+    expect(d.querySelector('[data-field="agent"]')).toHaveTextContent('nobody');
+    expect(d.querySelector('[data-field="person"]')).toHaveTextContent('alice');
     expect(d.querySelector('[data-field="priority"]')).toHaveTextContent('3');
     const description = within(d).getByRole('region', { name: 'Description' });
     expect(description.querySelector('.cm-content')).not.toBeNull();
@@ -302,12 +308,13 @@ describe('REQ-04: the modal shows the work item', () => {
     expect((comments[0].querySelector('p:last-child') as HTMLElement).textContent).toBe('first\nsecond line');
   });
 
-  it('shows an item with no description, assignee or comments, and says so', async () => {
+  it('shows an item with no description, person or comments, and says so, with its agent as a value of its own', async () => {
     setup('#/tasks?project=alpha&item=a3');
     const d = await dialog();
     expect(await within(d).findByText('No description.')).toBeInTheDocument();
     expect(within(d).getByText('No comments.')).toBeInTheDocument();
-    expect(d.querySelector('[data-field="assignee"]')).toHaveTextContent('unassigned');
+    expect(d.querySelector('[data-field="agent"]')).toHaveTextContent('nobody');
+    expect(d.querySelector('[data-field="person"]')).toHaveTextContent('nobody');
     expect(d.querySelector('[data-field="priority"]')).toHaveTextContent('none');
   });
 
@@ -359,7 +366,7 @@ describe('REQ-04: the modal shows the work item', () => {
     let commentable = false;
     api.on((req) => {
       if (req.path !== '/api/work-items/d3') return undefined;
-      return { status: 200, body: { ...ITEMS.find((i) => i.id === 'd3'), description: 'Q', decision: 'closed', commentable, comments: [] } };
+      return { status: 200, body: { ...ITEMS.find((i) => i.id === 'd3'), ...READ_KEYS, description: 'Q', decision: 'closed', commentable, comments: [] } };
     });
     function TestCard({ onRefresh }: DecisionCardProps) {
       return createElement('button', { type: 'button', onClick: () => void onRefresh() }, 'Refresh');
@@ -509,6 +516,31 @@ describe('REQ-10 (UI half): a comment, then Resume', () => {
     const posts = api.requests.filter((r) => r.method === 'POST').map((r) => r.path);
     expect(posts).toEqual(['/api/work-items/p1/comments', '/api/work-items/p1/resume']);
   });
+
+  // Build audit F4: after a Resume the modal reads the item again, so that the history holds the Resume's row.
+  it("reads the item again after a Resume, so that the history shows the Resume's row, and still tells the view behind", async () => {
+    const announced: WorkItem[] = [];
+    const listen = (e: Event) => announced.push((e as CustomEvent<WorkItem>).detail);
+    window.addEventListener('vertair:work-item-changed', listen);
+    const api = mockApi({ workItems: [...ITEMS, item('p1', { display_name: 'Parked one', type: 'subtask', parked })], details: { p1: { description: 'Do the thing' } } });
+    const row = { id: 'h9', work_item_id: 'p1', field: 'parked', old_value: 'rework-exhausted', new_value: null, actor: 'alice', occurred_at: '2026-12-24T09:00:00.000001+00:00' };
+    api.on((req) => {
+      if (req.path !== '/api/work-items/p1' || req.method !== 'GET' || api.resumes.length === 0) return undefined;
+      return { status: 200, body: { ...item('p1', { display_name: 'Parked one', type: 'subtask' }), parked: null, ...READ_KEYS, history: [row], description: 'Do the thing', comments: [], decision: null, commentable: true, prdReview: null } };
+    });
+    const user = renderApp('#/tasks?project=alpha&item=p1');
+    const d = await screen.findByRole('dialog');
+    await within(d).findByRole('region', { name: 'Parked' });
+    expect(within(d).getByRole('group', { name: 'History' })).toHaveTextContent('History (0)');
+    const reads = api.requests.filter((r) => r.path === '/api/work-items/p1').length;
+    await user.click(within(d).getByRole('button', { name: 'Resume' }));
+    await waitFor(() => expect(within(d).getByRole('group', { name: 'History' })).toHaveTextContent('History (1)'));
+    window.removeEventListener('vertair:work-item-changed', listen);
+    expect(within(d).queryByRole('region', { name: 'Parked' })).toBeNull();
+    expect(api.requests.filter((r) => r.path === '/api/work-items/p1').length).toBe(reads + 1);
+    expect(announced.length).toBeGreaterThan(0);
+    expect(announced.every((i) => i.id === 'p1' && i.parked === null)).toBe(true);
+  });
 });
 
 // New PRD REQ-05 and REQ-06: the modal shows the review panel for a review task, and tells the board the item after an action.
@@ -543,5 +575,212 @@ describe('New PRD: the review panel in the modal', () => {
     const story = await screen.findByRole('dialog', { name: 'Alpha story' });
     await waitFor(() => expect(story.querySelectorAll('[data-comment]')).toHaveLength(2));
     expect(story.querySelector('[data-draft]')).toBeNull();
+  });
+});
+
+describe('Act on a Work Item REQ-08: the record and its controls in the modal', () => {
+  const CHOICES = { statuses: ['proposed', 'ready', 'in-progress', 'cancelled'], agents: ['agent-9', 'coder'], people: ['alice', 'bob'], linkTypes: ['blocks', 'relates-to'] };
+  const STORY = { work_item_id: 'a1', behavior: 'It works.', acceptance_criteria: 'It is checked.', constraints: '', edge_cases: 'None known.', out_of_scope: 'More.', value_hypothesis: '', test_measurement: '' };
+  const RECORD: Record<string, Partial<WorkItemDetail>> = {
+    ...DETAILS,
+    a1: {
+      ...DETAILS.a1,
+      storyDetail: STORY,
+      links: [{ id: 'l1', linkType: 'blocks', direction: 'to', item: { id: 'a2', display_name: 'Alpha task', status: 'ready' } }],
+      history: [{ id: 'h1', work_item_id: 'a1', field: 'status', old_value: null, new_value: 'ready', actor: 'alice', occurred_at: '2026-12-20T09:00:00.000001+00:00' }],
+      choices: CHOICES,
+    },
+    a2: { links: [{ id: 'l1', linkType: 'blocks', direction: 'from', item: { id: 'a1', display_name: 'Alpha story', status: 'ready' } }], choices: CHOICES },
+    d1: { ...DETAILS.d1, links: [{ id: 'l9', linkType: 'blocks', direction: 'from', item: { id: 'a1', display_name: 'Alpha story', status: 'ready' } }] },
+    d2: { ...DETAILS.d2, choices: CHOICES },
+    r1: { choices: { ...CHOICES, statuses: [] } },
+  };
+  const WORK = [...ITEMS, item('r1', { display_name: 'Release 1.2', type: 'release', assignee_user: null })];
+  const parts = (d: HTMLElement) => ({
+    change: within(d).queryByRole('form', { name: 'Change the status and assignees' }),
+    status: within(d).queryByRole('combobox', { name: 'Status' }),
+    links: within(d).queryByRole('region', { name: 'Links' }),
+    history: within(d).queryByRole('group', { name: 'History' }),
+    agent: d.querySelector('[data-field="agent"]'),
+    person: d.querySelector('[data-field="person"]'),
+  });
+
+  it('shows every part for a story with a blocker, reads no list when it opens, and a link opens the other item', async () => {
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const user = renderApp(TASKS);
+    const card = await screen.findByRole('link', { name: 'Alpha story' });
+    const reads = listReads(api);
+    await user.click(card);
+    const d = await dialog();
+    await within(d).findByRole('region', { name: 'Story' });
+    const p = parts(d);
+    expect(p.agent).toHaveTextContent('nobody');
+    expect(p.person).toHaveTextContent('alice');
+    expect(p.change).toBeInTheDocument();
+    expect(p.status).toHaveValue('ready');
+    expect(within(d).getByRole('combobox', { name: 'Agent' })).toHaveValue('');
+    expect(within(d).getByRole('combobox', { name: 'Person' })).toHaveValue('alice');
+    expect(within(within(d).getByRole('region', { name: 'Story' })).getByText('Not filled in')).toBeInTheDocument();
+    expect(p.links).toHaveTextContent('Waits for');
+    expect(p.history).not.toHaveAttribute('open');
+    expect(within(p.links!).getByRole('button', { name: 'Add a link' })).toBeInTheDocument();
+    expect(within(p.links!).getByRole('button', { name: 'Remove the link: Waits for Alpha task' })).toBeInTheDocument();
+    expect(listReads(api)).toBe(reads);
+    await user.click(within(p.links!).getByRole('link', { name: 'Alpha task' }));
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveAccessibleName('Alpha task'));
+    const other = await within(screen.getByRole('dialog')).findByRole('region', { name: 'Links' });
+    expect(other).toHaveTextContent('Blocks');
+    expect(within(screen.getByRole('dialog')).queryByRole('region', { name: 'Story' })).toBeNull();
+    expect(listReads(api)).toBe(reads);
+  });
+
+  it('shows none of the parts for an open decision', async () => {
+    setup('#/decisions?item=d1', { workItems: WORK, details: RECORD });
+    const d = await dialog();
+    await waitFor(() => expect(d.querySelector('[data-field="type"]')).not.toBeNull());
+    expect(parts(d)).toEqual({ change: null, status: null, links: null, history: null, agent: null, person: null });
+    expect(within(d).queryByRole('button', { name: 'Add a link' })).toBeNull();
+  });
+
+  it('shows the record and the controls for a closed decision', async () => {
+    setup('#/tasks?project=alpha&item=d2', { workItems: WORK, details: RECORD });
+    const d = await dialog();
+    await within(d).findByRole('region', { name: 'Links' });
+    const p = parts(d);
+    for (const part of [p.change, p.status, p.history, p.agent, p.person]) expect(part).not.toBeNull();
+  });
+
+  it('shows no status control for a release, and still its assignees and its links', async () => {
+    setup('#/tasks?project=alpha&item=r1', { workItems: WORK, details: RECORD });
+    const d = await dialog();
+    await within(d).findByRole('region', { name: 'Links' });
+    const p = parts(d);
+    expect(p.status).toBeNull();
+    expect(p.change).not.toBeNull();
+    expect(within(d).getByRole('combobox', { name: 'Agent' })).toBeInTheDocument();
+  });
+
+  it("shows Core's answer to an accepted change and tells the view behind, without the read's own keys", async () => {
+    const announced: WorkItem[] = [];
+    const listen = (e: Event) => announced.push((e as CustomEvent<WorkItem>).detail);
+    window.addEventListener('vertair:work-item-changed', listen);
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const answer = { ...item('a1', { display_name: 'Alpha story', status: 'cancelled' }), ...RECORD.a1, description: 'Plain', comments: [], decision: null, commentable: true, prdReview: null, updated_at: '2026-12-22T10:00:00.000002+00:00' };
+    api.on((req) => (req.path === '/api/work-items/a1/change' ? { status: 200, body: answer } : undefined));
+    const user = renderApp('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await user.selectOptions(await within(d).findByRole('combobox', { name: 'Status' }), 'cancelled');
+    await user.click(within(d).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(d.querySelector('[data-field="status"]')).toHaveTextContent('cancelled'));
+    window.removeEventListener('vertair:work-item-changed', listen);
+    const sent = api.requests.filter((r) => r.path === '/api/work-items/a1/change').map((r) => JSON.parse(String(r.body)) as unknown);
+    // Only the changed field, and the read's own text of `updated_at` to the last digit.
+    expect(sent).toEqual([{ updatedAt: DEFAULT_UPDATED_AT, status: 'cancelled' }]);
+    expect(announced.map((i) => [i.id, i.status])).toEqual([['a1', 'cancelled']]);
+    for (const key of ['updated_at', 'storyDetail', 'links', 'history', 'choices', 'description', 'comments', 'decision', 'commentable', 'prdReview']) expect(announced[0]).not.toHaveProperty(key);
+  });
+
+  // Build audit F7: the modal gives the control a read again that reads the item, so the second read's values show.
+  it("answers a Save refused with ITEM_CHANGED by reading the item again: the second read's values show, with the person's choice kept", async () => {
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const SECOND = '2026-12-22T11:00:00.000003+00:00';
+    let behind = false;
+    api.on((req) => {
+      if (req.path === '/api/work-items/a1/change') {
+        // Another person assigns bob between the read and the save.
+        behind = true;
+        return { status: 409, body: { error: 'ITEM_CHANGED', message: 'This work item changed since it was read.' } };
+      }
+      if (behind && req.path === '/api/work-items/a1' && req.method === 'GET') {
+        return { status: 200, body: { ...item('a1', { display_name: 'Alpha story', assignee_user: 'bob' }), ...RECORD.a1, decision: null, commentable: true, prdReview: null, updated_at: SECOND } };
+      }
+      return undefined;
+    });
+    const user = renderApp('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await user.selectOptions(await within(d).findByRole('combobox', { name: 'Status' }), 'cancelled');
+    await user.click(within(d).getByRole('button', { name: 'Save' }));
+    const form = within(d).getByRole('form', { name: 'Change the status and assignees' });
+    expect(await within(form).findByRole('alert')).toHaveTextContent(ITEM_CHANGED_TEXT);
+    expect(within(d).getByRole('combobox', { name: 'Person' })).toHaveValue('bob');
+    expect(d.querySelector('[data-field="person"]')).toHaveTextContent('bob');
+    expect(within(d).getByRole('combobox', { name: 'Status' })).toHaveValue('cancelled');
+    await user.click(within(d).getByRole('button', { name: 'Save' }));
+    const sent = () => api.requests.filter((r) => r.path === '/api/work-items/a1/change').map((r) => JSON.parse(String(r.body)) as unknown);
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1]).toEqual({ updatedAt: SECOND, status: 'cancelled' });
+  });
+
+  // Build audit F8: the modal's read tells the control whether it succeeded.
+  it('says after ITEM_CHANGED that the item could not be read again when the read again fails', async () => {
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    let behind = false;
+    api.on((req) => {
+      if (req.path === '/api/work-items/a1/change') {
+        behind = true;
+        return { status: 409, body: { error: 'ITEM_CHANGED', message: 'This work item changed since it was read.' } };
+      }
+      if (behind && req.path === '/api/work-items/a1' && req.method === 'GET') return { status: 500, body: { error: 'database unavailable' } };
+      return undefined;
+    });
+    const user = renderApp('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await user.selectOptions(await within(d).findByRole('combobox', { name: 'Status' }), 'cancelled');
+    await user.click(within(d).getByRole('button', { name: 'Save' }));
+    const form = within(d).getByRole('form', { name: 'Change the status and assignees' });
+    expect(await within(form).findByRole('alert')).toHaveTextContent(ITEM_CHANGED_UNREAD_TEXT);
+    expect(within(d).getByRole('combobox', { name: 'Status' })).toHaveValue('cancelled');
+  });
+
+  // Build audit F4: an accepted change raises `version`, so that the card of a closed decision reads the decision again.
+  it('raises the card\'s version once after an accepted change of a closed decision, with no loop and no lost comment text', async () => {
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const answer = { ...item('d2', { display_name: 'Closed question', type: 'decision', status: 'proposed' }), ...READ_KEYS, ...RECORD.d2, comments: [], prdReview: null, updated_at: '2026-12-22T12:00:00.000004+00:00' };
+    api.on((req) => (req.path === '/api/work-items/d2/change' ? { status: 200, body: answer } : undefined));
+    const versions: number[] = [];
+    function TestCard({ version }: DecisionCardProps) {
+      if (versions[versions.length - 1] !== version) versions.push(version);
+      return createElement('span', { 'data-version': version });
+    }
+    const onClose = () => undefined;
+    const user = userEvent.setup();
+    render(createElement(WorkItemModal, { itemId: 'd2', username: 'alice', onClose, onAnswered: onClose, card: TestCard }));
+    const d = await screen.findByRole('dialog');
+    await user.type(await within(d).findByRole('textbox', { name: 'Comment' }), 'Half a thought');
+    const reads = api.requests.filter((r) => r.path === '/api/work-items/d2').length;
+    await user.selectOptions(within(d).getByRole('combobox', { name: 'Status' }), 'proposed');
+    await user.click(within(d).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(d.querySelector('[data-version]')).toHaveAttribute('data-version', '1'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(versions).toEqual([0, 1]);
+    expect(api.requests.filter((r) => r.path === '/api/work-items/d2').length).toBe(reads);
+    expect(api.requests.filter((r) => r.path === '/api/work-items/d2/change')).toHaveLength(1);
+    expect(within(d).getByRole('textbox', { name: 'Comment' })).toHaveValue('Half a thought');
+    expect(d.querySelector('[data-field="status"]')).toHaveTextContent('proposed');
+  });
+
+  it("shows Core's answer to an added link and tells the view behind", async () => {
+    const announced: WorkItem[] = [];
+    const listen = (e: Event) => announced.push((e as CustomEvent<WorkItem>).detail);
+    window.addEventListener('vertair:work-item-changed', listen);
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const links = [...RECORD.a1.links!, { id: 'l2', linkType: 'relates-to', direction: 'from' as const, item: { id: 'a3', display_name: 'Alpha bare', status: 'ready' } }];
+    const answer = { ...item('a1', { display_name: 'Alpha story' }), ...RECORD.a1, links, description: 'Plain', comments: [], decision: null, commentable: true, prdReview: null, updated_at: '2026-12-20T09:30:00.000001+00:00' };
+    api.on((req) => (req.path === '/api/work-items/a1/links' ? { status: 200, body: answer } : undefined));
+    const user = renderApp('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    const region = await within(d).findByRole('region', { name: 'Links' });
+    await user.click(within(region).getByRole('button', { name: 'Add a link' }));
+    const form = within(region).getByRole('form', { name: 'Add a link' });
+    await user.selectOptions(within(form).getByRole('combobox', { name: 'Link' }), 'Related to');
+    await user.click(await within(form).findByRole('radio', { name: /Alpha bare/ }));
+    expect(within(form).queryByRole('radio', { name: /Alpha story/ })).toBeNull();
+    expect(within(form).queryByRole('radio', { name: /Beta bug/ })).toBeNull();
+    await user.click(within(form).getByRole('button', { name: 'Add link' }));
+    await waitFor(() => expect(region).toHaveTextContent('Related to'));
+    window.removeEventListener('vertair:work-item-changed', listen);
+    expect(api.requests.filter((r) => r.path === '/api/work-items/a1/links').map((r) => JSON.parse(String(r.body)) as unknown)).toEqual([{ linkType: 'relates-to', direction: 'from', item: 'a3' }]);
+    expect(announced.map((i) => i.id)).toEqual(['a1']);
+    expect(announced[0]).not.toHaveProperty('links');
   });
 });

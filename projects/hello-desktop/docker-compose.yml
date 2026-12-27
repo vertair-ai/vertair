@@ -9,6 +9,8 @@ services:
       - ./src:/workspace
       - ./trees:/trees
       - ../../setup:/agent-docs:ro
+      # The project agents' memory credentials, one file per agent id.
+      - ../../services/memory/credentials:/run/secrets/memory:ro
     command: sh -c "gh auth setup-git && tail -f /dev/null"
     restart: unless-stopped
     networks:

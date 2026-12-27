@@ -91,6 +91,83 @@ export interface WorkItemDetail extends WorkItem {
    * release gives no field, which counts as null.
    */
   prdReview?: PrdReview | null;
+  /**
+   * The text of the item's last change, as Core gives it. A change request sends it back as it is, to the last digit
+   * (Act on a Work Item REQ-04): a JavaScript `Date` loses digits, and Core then answers `ITEM_CHANGED`.
+   */
+  updated_at: string;
+  /** The story's fields (Act REQ-01), or null for an item that is not a story or a story written without them. */
+  storyDetail: StoryDetail | null;
+  /** Every link of the item in both directions; a link whose other end is deleted is left out. */
+  links: WorkItemLink[];
+  /** Every history row of the item, oldest first. */
+  history: WorkItemHistoryRow[];
+  /** What a person may choose for the item (Act REQ-02), or null for an open decision. */
+  choices: WorkItemChoices | null;
+}
+
+/** The story's fields as `serialize_story_detail` gives them; each text can be empty. */
+export interface StoryDetail {
+  work_item_id: string;
+  behavior: string;
+  acceptance_criteria: string;
+  constraints: string;
+  edge_cases: string;
+  out_of_scope: string;
+  value_hypothesis: string;
+  test_measurement: string;
+}
+
+/** One link of the item. `direction` is `from` when this item is at the link's `from` end, else `to`. */
+export interface WorkItemLink {
+  id: string;
+  linkType: string;
+  direction: 'from' | 'to';
+  /** The item at the other end. */
+  item: { id: string; display_name: string; status: string };
+}
+
+/**
+ * One history row as `serialize_history` gives it; each value can be null. The row for a link is on the `to` item only,
+ * with the value `<type>:<from id>`.
+ */
+export interface WorkItemHistoryRow {
+  id: string;
+  work_item_id: string;
+  field: string;
+  old_value: string | null;
+  new_value: string | null;
+  actor: string | null;
+  occurred_at: string;
+}
+
+/**
+ * The lists Core offers for the item (Act REQ-02); the interface holds no copy of any of them. A release has no status, and
+ * the present status can be missing from `statuses`.
+ */
+export interface WorkItemChoices {
+  statuses: string[];
+  agents: string[];
+  people: string[];
+  linkTypes: string[];
+}
+
+/**
+ * What a change request sends (Act REQ-03): `updatedAt` as the read gave it, and only the fields the person changed. An
+ * absent key leaves its field, and null clears an assignee.
+ */
+export interface WorkItemChange {
+  updatedAt: string;
+  status?: string;
+  assigneeAgentId?: string | null;
+  assigneeUser?: string | null;
+}
+
+/** A new link (Act REQ-06): its type, this item's end of it, and the other item's id. */
+export interface WorkItemLinkWrite {
+  linkType: string;
+  direction: 'from' | 'to';
+  item: string;
 }
 
 /** What Core says of a review task's draft (New PRD REQ-05). */
@@ -119,6 +196,25 @@ export function reviewWorkItem(id: string, body: ReviewAction): Promise<WorkItem
 /** Reads one work item. A 404 (an unknown or a malformed id) rejects with an ApiError of status 404. */
 export function readWorkItem(id: string): Promise<WorkItemDetail> {
   return getJson<WorkItemDetail>(`/api/work-items/${encodeURIComponent(id)}`);
+}
+
+/**
+ * Changes the status and the assignees: `POST /api/work-items/<id>/change`. Resolves the item as `GET /api/work-items/<id>`
+ * gives it. A refusal rejects with an ApiError whose `body.error` is Core's code (`ITEM_CHANGED` for an older `updatedAt`).
+ */
+export function changeWorkItem(id: string, change: WorkItemChange): Promise<WorkItemDetail> {
+  return postJson<WorkItemDetail>(`/api/work-items/${encodeURIComponent(id)}/change`, change);
+}
+
+/** Adds a link: `POST /api/work-items/<id>/links`. Resolves the item as its read gives it; adding a link leaves `updated_at`. */
+export function addWorkItemLink(id: string, link: WorkItemLinkWrite): Promise<WorkItemDetail> {
+  return postJson<WorkItemDetail>(`/api/work-items/${encodeURIComponent(id)}/links`, link);
+}
+
+/** Removes a link: `DELETE /api/work-items/<id>/links/<link id>`. Resolves the item as its read gives it. */
+export async function removeWorkItemLink(id: string, linkId: string): Promise<WorkItemDetail> {
+  const response = await call(`/api/work-items/${encodeURIComponent(id)}/links/${encodeURIComponent(linkId)}`, { method: 'DELETE' });
+  return (await response.json()) as WorkItemDetail;
 }
 
 /** Writes one comment under the session's username (REQ-05); resolves the stored comment. */

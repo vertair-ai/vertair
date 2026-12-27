@@ -12,6 +12,7 @@ import { OntologyView } from './views/ontology/OntologyView';
 import { WorkflowView } from './views/workflow/WorkflowView';
 import { PrototypeView } from './views/prototypes/PrototypeView';
 import { NewPrdView } from './views/NewPrdView';
+import { NewWorkItemView } from './views/NewWorkItemView';
 import { WorkItemModal } from './components/WorkItemModal';
 import { SearchPanel } from './components/SearchPanel';
 import { sidewaysScroll } from './components/ui/sidewaysScroll';
@@ -228,6 +229,7 @@ export default function App() {
           {route.view === 'workflow' && <WorkflowView route={route} go={go} />}
           {route.view === 'prototypes' && <PrototypeView route={route} go={go} />}
           {route.view === 'new-prd' && <NewPrdView route={route} go={go} />}
+          {route.view === 'new-work-item' && <NewWorkItemView project={route.project} go={go} />}
           {documentsOpened && (
             <div hidden={route.view !== 'documents'} className="h-full">
               <DocumentView

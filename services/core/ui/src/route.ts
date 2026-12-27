@@ -33,7 +33,9 @@ type ViewRoute =
   /** The decisions view (Decision Card REQ-03): "Assigned to me" is on unless `mine=0`; `closed` adds closed decisions. */
   | { view: 'decisions'; project?: string; mine: boolean; closed: boolean }
   /** The New PRD form (New PRD REQ-03): the project it opens with, when the link names one. */
-  | { view: 'new-prd'; project?: string };
+  | { view: 'new-prd'; project?: string }
+  /** The new work item form (Write a Story REQ-04): the project it opens with, when the link names one. */
+  | { view: 'new-work-item'; project?: string };
 
 /**
  * Every view's fragment accepts `item`, the id of the work item whose modal shows over the view (Work Item Modal REQ-01),
@@ -74,6 +76,7 @@ function parseView(hash: string): ViewRoute {
   if (path === 'prototypes') return { view: 'prototypes', project: one('project') };
   if (path === 'decisions') return { view: 'decisions', project: one('project'), mine: params.get('mine') !== '0', closed: params.get('closed') === '1' };
   if (path === 'new-prd') return { view: 'new-prd', project: one('project') };
+  if (path === 'new-work-item') return { view: 'new-work-item', project: one('project') };
   return { view: 'overview' };
 }
 
@@ -105,7 +108,7 @@ export function formatRoute(route: Route): string {
     if (route.project !== undefined) params.set('project', route.project);
     if (!route.mine) params.set('mine', '0');
     if (route.closed) params.set('closed', '1');
-  } else if (route.view === 'new-prd') {
+  } else if (route.view === 'new-prd' || route.view === 'new-work-item') {
     if (route.project !== undefined) params.set('project', route.project);
   }
   // `search` after the view's own parameters and before `item`; an empty one is absent.

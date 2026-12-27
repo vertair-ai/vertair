@@ -11,7 +11,7 @@
 #     of the operator's daemon rather than a host for a nested one;
 #
 #   - this checkout at its own host path, ${PWD}:${PWD}, with the working
-#     directory set to match. A service compose file's `../scrummaster/config`
+#     directory set to match. A service compose file's `../scrummaster/registry`
 #     or `../../setup` is resolved by the daemon, on the host — so the
 #     checkout has to be at the same absolute path inside the container as
 #     outside it, or every relative bind mount would resolve to a path the

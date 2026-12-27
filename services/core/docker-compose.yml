@@ -87,7 +87,13 @@ services:
     env_file: .env
     command: python manage.py migrate --noinput
     volumes:
-      - ../scrummaster/config:/app/config:ro
+      # The project list. Each of the six services that read it mounts the
+      # install's runtime registry, services/scrummaster/registry, which
+      # init-project.sh writes and .gitignore names, never the tracked sample
+      # services/scrummaster/config beside it. scripts/startup/derive-env.sh
+      # creates it before any container starts. The path inside the container
+      # is still /app/config, so PROJECTS_CONFIG_PATH's default is unchanged.
+      - ../scrummaster/registry:/app/config:ro
       # The installed agent modules, read-only, where every reader finds
       # them (Agent Discovery REQ-02): VERTAIR_MODULES_PATH defaults here.
       - ../../setup/modules:/agent-docs/modules:ro
@@ -137,7 +143,7 @@ services:
     ports:
       - "127.0.0.1:9100:9101"
     volumes:
-      - ../scrummaster/config:/app/config:ro
+      - ../scrummaster/registry:/app/config:ro
       # The installed agent modules, read-only, where every reader finds
       # them (Agent Discovery REQ-02): VERTAIR_MODULES_PATH defaults here.
       - ../../setup/modules:/agent-docs/modules:ro
@@ -177,7 +183,7 @@ services:
     env_file: .env
     command: python manage.py relay
     volumes:
-      - ../scrummaster/config:/app/config:ro
+      - ../scrummaster/registry:/app/config:ro
       # The installed agent modules, read-only, where every reader finds
       # them (Agent Discovery REQ-02): VERTAIR_MODULES_PATH defaults here.
       - ../../setup/modules:/agent-docs/modules:ro
@@ -196,7 +202,7 @@ services:
     env_file: .env
     command: python manage.py run_consumers
     volumes:
-      - ../scrummaster/config:/app/config:ro
+      - ../scrummaster/registry:/app/config:ro
       # The installed agent modules, read-only, where every reader finds
       # them (Agent Discovery REQ-02): VERTAIR_MODULES_PATH defaults here.
       - ../../setup/modules:/agent-docs/modules:ro
@@ -232,7 +238,7 @@ services:
       - PROJECTS_ROOT=/var/lib/vertair/projects
       - PROJECTS_REPO_SUBDIR=src
     volumes:
-      - ../scrummaster/config:/app/config:ro
+      - ../scrummaster/registry:/app/config:ro
       # The installed agent modules, read-only, where every reader finds
       # them (Agent Discovery REQ-02): VERTAIR_MODULES_PATH defaults here.
       - ../../setup/modules:/agent-docs/modules:ro
@@ -340,7 +346,7 @@ services:
       # ScrumMaster's project configuration, read-only, where ScrumMaster
       # reads it: the entrypoint starts a runtime for each project whose
       # `agents` list names a PM Agent (REQ-02).
-      - ../scrummaster/config:/app/config:ro
+      - ../scrummaster/registry:/app/config:ro
       # The library, read-write: an agent writes under
       # `_incoming/<agentId>/` and registers the file (REQ-05), and edits a
       # stored file in place (REQ-07).

@@ -12,6 +12,9 @@ A person's work-item calls through the library API:
                                       sent back (New PRD REQ-06,
                                       ``library.prd_reviews``)
 
+The single read also gives the item's ``storyDetail``, ``links``, ``history``
+and ``choices`` (Act on a Work Item REQ-01, REQ-02); the list does not.
+
 Each is authenticated as every library API call is (``library.auth``): a
 person's session holding ``artifacts.change_artifact``, else 401 with
 ``login``; an agent token is refused 403 because the views name no scope;
@@ -29,18 +32,22 @@ from __future__ import annotations
 import re
 
 from django.db import transaction
+from django.db.models import Q
 from django.http import JsonResponse
 from django.urls.converters import UUIDConverter
 
 from artifacts.models import FEATURE_TYPE, PRD_TYPE, SOURCE_GIT, Artifact
 from artifacts.storage import GIT_DIR
 from workitems import parking, readstore, store
-from workitems.models import WorkItem, WorkItemComment, WorkItemSpecificationLink
-from workitems.serializers import serialize_comment, serialize_work_item
+from workitems.models import (
+    WorkItem, WorkItemComment, WorkItemHistory, WorkItemLink, WorkItemSpecificationLink, WorkItemStoryDetail,
+)
+from workitems.serializers import serialize_comment, serialize_history, serialize_story_detail, serialize_work_item
 from workitems.write_gate import Origins, WriteGateRejectedError
 
 from . import decision_state, prd_reviews
 from .views import _is_storable, _json_object, library_view
+from .work_item_choices import work_item_choices
 
 # Query parameter -> the read store's keyword. ``assignee`` is handled apart.
 FILTERS = {'project': 'project', 'type': 'type', 'status': 'status'}
@@ -149,18 +156,49 @@ def work_item(request, caller, work_item_id):
     return JsonResponse(work_item_body(item, caller))
 
 
+def _links(item) -> list[dict]:
+    """Act on a Work Item REQ-01: each link in both directions, with the
+    other item's id, name and status. A link whose other end is deleted is
+    left out, as ``readstore.get_work_item_full`` leaves it out (BF-042)."""
+    links = (WorkItemLink.objects.filter(Q(from_work_item_id=item.id) | Q(to_work_item_id=item.id))
+             .filter(from_work_item__deleted_at__isnull=True, to_work_item__deleted_at__isnull=True)
+             .select_related('from_work_item', 'to_work_item').order_by('created_at', 'id'))
+    out = []
+    for link in links:
+        outgoing = link.from_work_item_id == item.id
+        other = link.to_work_item if outgoing else link.from_work_item
+        out.append({
+            'id': str(link.id),
+            'linkType': link.link_type,
+            'direction': 'from' if outgoing else 'to',
+            'item': {'id': str(other.id), 'display_name': other.display_name, 'status': other.status},
+        })
+    return out
+
+
 def work_item_body(item, caller) -> dict:
     """The single read's answer, also the answer of a PRD review
-    (``library.prd_reviews``). ``prdReview`` is New PRD REQ-05's."""
+    (``library.prd_reviews``). ``prdReview`` is New PRD REQ-05's;
+    ``storyDetail``, ``links``, ``history`` and ``choices`` are Act on a Work
+    Item REQ-01's. They are read here from the item in hand and not through
+    ``readstore.get_work_item_full``, which would log the read a second time.
+    ``choices`` is null for an open decision."""
     tasks = decision_state.record_tasks(item.id)
     comments = WorkItemComment.objects.filter(work_item_id=item.id).order_by('created_at', 'id')
+    story_detail = WorkItemStoryDetail.objects.filter(work_item_id=item.id).first()
+    history = WorkItemHistory.objects.filter(work_item_id=item.id).order_by('occurred_at', 'id')
+    decision = decision_state.decision_state(item, tasks)
     [body] = library_work_items([item])
     return {
         **body,
         'comments': [serialize_comment(comment) for comment in comments],
-        'decision': decision_state.decision_state(item, tasks),
+        'decision': decision,
         'commentable': decision_state.comment_refusal(item, tasks) is None,
         'prdReview': prd_reviews.prd_review(item, caller.username),
+        'storyDetail': serialize_story_detail(story_detail),
+        'links': _links(item),
+        'history': [serialize_history(row) for row in history],
+        'choices': None if decision == decision_state.OPEN else work_item_choices(item.project, item.type),
     }
 
 
