@@ -221,3 +221,28 @@ describe('the New PRD form (New PRD REQ-03)', () => {
     expect(screen.queryByRole('form', { name: 'New PRD' })).toBeNull();
   });
 });
+
+describe('the new work item form (Write a Story REQ-04)', () => {
+  test("#/new-work-item shows the form in the shell with the address's project, and no view link marked as current", async () => {
+    const api = mockApi({ workItems: WORK });
+    api.on((req) =>
+      req.path === '/api/work-items/new' && req.method === 'GET'
+        ? {
+            status: 200,
+            body: {
+              types: ['story', 'task'],
+              projects: [
+                { project: 'alpha', statuses: ['proposed'], agents: [], people: [], reason: null },
+                { project: 'beta', statuses: ['proposed'], agents: [], people: [], reason: null },
+              ],
+            },
+          }
+        : undefined,
+    );
+    renderApp('#/new-work-item?project=beta');
+    expect(await screen.findByRole('form', { name: 'New work item' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'New work item' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Project')).toHaveValue('beta');
+    expect(within(screen.getByRole('navigation', { name: 'Views' })).queryByRole('link', { current: 'page' })).toBeNull();
+  });
+});
