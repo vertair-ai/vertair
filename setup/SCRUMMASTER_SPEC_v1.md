@@ -895,10 +895,19 @@ one message naming every problem if either is malformed (`src/registry.js`):
 // config/projects.json
 {
   "projects": [
-    { "name": "hello-world", "jiraProjectKey": "HW", "agents": ["refinement-agent", "backend-agent", "frontend-agent", "devops-agent"] }
+    { "name": "hello-world", "jiraProjectKey": "HW", "agents": ["refinement-agent", "backend-agent", "frontend-agent", "devops-agent"],
+      "stallMinutes": { "pullRequestBuild": 60, "verification": 90 } }
   ]
 }
 ```
+
+`stallMinutes` is optional (Delivery Monitoring REQ-01). It holds
+`pullRequestBuild` (default 60) and `verification` (default 90), each a whole
+number of minutes above zero; a value left out keeps its default, and any
+other value fails the registry load. The first bounds an open pull request
+without a build, the second a verification without a report. When a bound
+passes, ScrumMaster writes one comment on the item and changes nothing else
+(`src/registry.js`, `src/stallChecks.js`).
 
 Each manifest entry also carries a nested `agentCard` block (name, description,
 version, skills, and so on) from which ScrumMaster derives an A2A AgentCard —

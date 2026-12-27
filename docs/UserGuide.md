@@ -932,6 +932,14 @@ docker compose up -d
 - Confirm the agent runtime is running: `docker compose exec dev ps aux | grep runtime/main.ts`
 - Check ScrumMaster logs: `cd ~/vertair/services/scrummaster && docker compose logs`
 
+**A pull request's build failed because of Jenkins, not the code**
+
+You normally do nothing. When a build fails outside the project's own stages (in `Resolve` or `Queue merge to dev`, at checkout, or because Jenkins restarted), ScrumMaster starts the Jenkins job `pull-request-rebuild`. The job starts that pull request's build once more and starts no agent. Each head commit gets this one re-run; if the same commit fails that way again, Core records it on the work item instead. If you want the extra build yourself, send the job's trigger by hand, as `setup/JenkinsConfig.md` ("Infrastructure failure → one more build") shows.
+
+**A work item got a comment that its pull request has no build, or its verification has no report**
+
+ScrumMaster writes one such comment when an open pull request goes without a build longer than 60 minutes, or a verification goes without a report longer than 90 minutes. The comment changes no status. To change the bounds for a project, give its entry in `services/scrummaster/config/projects.json` the optional setting `"stallMinutes": { "pullRequestBuild": 60, "verification": 90 }`, each a whole number of minutes above zero, and restart ScrumMaster.
+
 ---
 
 **See also**: `ClaudeInstructions.md` for full system setup (Jira, webhook, Redis, ScrumMaster, Jenkins).

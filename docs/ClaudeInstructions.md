@@ -432,6 +432,8 @@ After Jenkins is up:
 
 **Release flow jobs**: `release-candidate`, `production-promote`, and `release-preview-teardown` exist in Jenkins and are ready to receive triggers — ScrumMaster calls them directly (see `setup/JenkinsConfig.md` §6). There is no Jira webhook to configure for any of this: dev → beta deploys automatically on merge (no Jira involvement at all), and the two release jobs are called by ScrumMaster's `handleReleaseRequested`/`handleDone`/`handleReleaseAbandoned`, not by a Jira automation rule.
 
+**`pull-request-rebuild`** belongs to no release. When a pull request's build fails outside the project's own stages, Jenkins marks its `pipeline_retry` message `infrastructure`, and ScrumMaster starts this job: it starts that pull request's build once more, without waiting for it, and starts no agent. A head commit gets one such re-run; a later marked failure of the same commit goes to `core` instead. If the job cannot start the build, it publishes a marked `pipeline_retry` for that pull request. An operator does not need to start it: ScrumMaster does. A person who wants the one extra build by hand can send the same trigger, `POST http://<JENKINS_URL>/generic-webhook-trigger/invoke?token=pull-request-rebuild`, with the body that `setup/JenkinsConfig.md` §6 shows ("Infrastructure failure → one more build").
+
 **Jenkinsfile template**: Copy `setup/Jenkinsfile.template` into the project's repo root and fill in its four TODO blocks (install, test, build, deploy-to-Beta-VM) based on the project's tech stack and deployment target. It already implements the test gate, auto-merge to `dev`, and automatic `beta` promotion + deploy — only the project-specific commands are missing.
 
 ### 2.4 Security
@@ -836,6 +838,18 @@ the default flow above.
   restart it for you, because a restart ends the work the container has in
   hand and only you know whether that is acceptable. The full install
   (`scripts/startup/`) does this restart in its own step, so skip it there.
+
+**Optional per-project setting, `stallMinutes`**: a project's entry in
+`services/scrummaster/config/projects.json` may carry
+`"stallMinutes": { "pullRequestBuild": 60, "verification": 90 }`. Each value is
+a whole number of minutes above zero, and a value left out keeps its default
+(60 and 90). `pullRequestBuild` bounds how long an open pull request may go
+without a build; `verification` bounds how long a verification may go without
+a report. When a bound passes, ScrumMaster writes one comment on the work item;
+it changes no status and dispatches nobody (`services/scrummaster/src/registry.js`,
+`services/scrummaster/src/stallChecks.js`). Any other value makes the
+registry refuse to load. ScrumMaster reads the file only when it starts, so
+restart it after a change.
 
 **Manual step after init, only if `--connect-jira` was used**:
 - `[HUMAN]` In Jira: **Project Settings → People → Add Member** — add the service account with role Member
