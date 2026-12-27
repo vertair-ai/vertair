@@ -17,7 +17,7 @@
 //   2. dev build (BRANCH_NAME = dev), triggered by the push that merge makes
 //      Delete the merged pull requests' branches, then
 //      Install -> Test -> Build again on the merged tip, unless a PR build
-//      already passed on that same tree (stage "Find a tested tree"), then
+//      already passed on that same tree (see Resolve), then
 //      publish ONE
 //      `beta_deployed` event naming the pull requests that landed since the
 //      last one reported, with the commit's GitHub page as its link. The
@@ -180,6 +180,26 @@ pipeline {
             env.PIPELINE_KIND = 'other'
           }
         }
+        // A build of `dev`, `beta` or `prod` asks once whether a pull request's
+        // build has already passed on this exact tree. A squash merge on an
+        // unchanged base gives the tree that build tested, so Install, Test and
+        // Build are skipped, and one line below names the tree (BF-058). The
+        // deployment does not depend on those stages: it uses the project's
+        // name and the commit. Any failure of the script, one that is missing
+        // (a platform older than this file) or out of time, prints no tree, and
+        // the stages run as before. A pull request's build never asks.
+        script {
+          if (env.CHANGE_ID == null && env.BRANCH_NAME ==~ /dev|beta|prod/) {
+            def tree = sh(returnStdout: true, script: '''
+              timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh check "$PROJECT_NAME" \\
+                || echo "tested-tree.sh check exited $?: Install, Test and Build run" >&2
+            ''').trim()
+            if (tree ==~ /[0-9a-f]{40}([0-9a-f]{24})?/) {
+              env.TESTED_TREE = tree
+              echo "Skipping Install, Test and Build: tree ${tree} passed a pull request build"
+            }
+          }
+        }
         // Resolve is over: a failure in an added stage that does not set
         // CURRENT_STAGE is not a failure of Resolve (see `post`).
         script { env.PLATFORM_STAGE_DONE = 'Resolve' }
@@ -232,31 +252,6 @@ pipeline {
             timeout -k 10 300 /opt/vertair/jenkins/scripts/merged-branches.sh report "$BRANCH_NAME" \\
               || echo "WARN: $BRANCH_NAME was not checked for a late push (merged-branches.sh exited $?)" >&2
           '''
-        }
-      }
-    }
-
-    // A build of `dev`, `beta` or `prod` asks once whether a pull request's
-    // build has already passed on this exact tree. A squash merge on an
-    // unchanged base gives the tree that build tested, so Install, Test and
-    // Build are skipped, and one line below names the tree (BF-058). The
-    // deployment does not depend on those stages: it uses the project's name
-    // and the commit. Any failure of the script, one that is missing (a
-    // platform older than this file) or out of time, prints no tree, and the
-    // stages run as before. A pull request's build never asks. Like the two
-    // stages above, this one cannot fail the build and sets no CURRENT_STAGE.
-    stage('Find a tested tree') {
-      when { expression { env.CHANGE_ID == null && env.BRANCH_NAME ==~ /dev|beta|prod/ } }
-      steps {
-        script {
-          def tree = sh(returnStdout: true, script: '''
-            timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh check "$PROJECT_NAME" \\
-              || echo "tested-tree.sh check exited $?: Install, Test and Build run" >&2
-          ''').trim()
-          if (tree ==~ /[0-9a-f]{40}([0-9a-f]{24})?/) {
-            env.TESTED_TREE = tree
-            echo "Skipping Install, Test and Build: tree ${tree} passed a pull request build"
-          }
         }
       }
     }

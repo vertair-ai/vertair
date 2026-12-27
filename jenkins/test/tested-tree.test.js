@@ -222,6 +222,14 @@ function shellOf(stage) {
   return stage.slice(open + 3, end).replace(/\\\\/g, '\\');
 }
 
+// The block of Resolve that asks for a tested tree.
+function checkBlock(source) {
+  const resolve = stageText('Resolve', source);
+  const at = resolve.indexOf('if (env.CHANGE_ID == null && env.BRANCH_NAME ==~ /dev|beta|prod/)');
+  assert.notEqual(at, -1, 'Resolve asks only on a build of dev, beta or prod with no CHANGE_ID');
+  return resolve.slice(at, resolve.indexOf('// Resolve is over:', at));
+}
+
 function withoutComments(text) {
   return text.split('\n').filter(line => !/^\s*\/\//.test(line)).join('\n');
 }
@@ -246,20 +254,20 @@ for (const [file, source] of Object.entries(FILES)) {
     // TESTED_TREE is set in one place only, the stage that asks.
     const setters = [...source.matchAll(/env\.TESTED_TREE\s*=(?!=)/g)].map(m => m.index);
     assert.equal(setters.length, 1, `${file}: TESTED_TREE is set once`);
-    const find = source.indexOf("stage('Find a tested tree')");
-    assert.ok(find < setters[0] && setters[0] < source.indexOf("stage('Install')"),
-      `${file}: TESTED_TREE is set inside Find a tested tree`);
+    const block = source.indexOf(checkBlock(source));
+    assert.ok(block < setters[0] && setters[0] < block + checkBlock(source).length,
+      `${file}: TESTED_TREE is set inside the check in Resolve`);
   });
 
   test(`${file}: only a build of dev, beta or prod checks, once, before Install, and a pull request build never does`, () => {
-    const stage = withoutComments(stageText('Find a tested tree', source));
-    assert.match(stage, /when \{ expression \{ env\.CHANGE_ID == null && env\.BRANCH_NAME ==~ \/dev\|beta\|prod\/ \} \}/);
+    const stage = withoutComments(checkBlock(source));
     assert.equal(source.split('/opt/vertair/jenkins/scripts/tested-tree.sh check').length - 1, 1, `${file}: check is called once`);
     assert.ok(stage.includes('tested-tree.sh check'));
     assert.match(stage, /timeout -k \d+ \d+ \/opt\/vertair\/jenkins\/scripts\/tested-tree\.sh check "\$PROJECT_NAME"/);
-    assert.doesNotMatch(stage, /CURRENT_STAGE/, `${file}: the stage cannot fail the build and is not named as a cause`);
-    const at = source.indexOf("stage('Find a tested tree')");
-    assert.ok(source.indexOf("stage('Report a late push')") < at && at < source.indexOf("stage('Install')"));
+    assert.doesNotMatch(stage, /CURRENT_STAGE|error\(|timeout\(/, `${file}: the check cannot fail the build`);
+    const at = source.indexOf('/opt/vertair/jenkins/scripts/tested-tree.sh check');
+    assert.ok(at < source.indexOf("env.PLATFORM_STAGE_DONE = 'Resolve'") && at < source.indexOf("stage('Install')"),
+      `${file}: the check is part of Resolve, before Install`);
   });
 
   test(`${file}: only a pull request build records, after Build and before the merge is queued`, () => {
@@ -272,7 +280,7 @@ for (const [file, source] of Object.entries(FILES)) {
   });
 
   test(`${file}: the check step prints a tree only when the script succeeds, and never fails`, () => {
-    const shell = shellOf(stageText('Find a tested tree', source));
+    const shell = shellOf(checkBlock(source));
     const pr = repo();
     const jh = home();
     const tree = git(pr, 'rev-parse', 'HEAD^{tree}');
@@ -305,8 +313,8 @@ for (const [file, source] of Object.entries(FILES)) {
   });
 }
 
-test('the two tested-tree stages and the three conditions read the same in both files', () => {
-  for (const name of ['Find a tested tree', 'Record the tested tree']) {
-    assert.equal(withoutComments(stageText(name, FILES.root)), withoutComments(stageText(name, FILES.template)), name);
-  }
+test('the check and the record read the same in both files', () => {
+  assert.equal(withoutComments(checkBlock(FILES.root)), withoutComments(checkBlock(FILES.template)), 'the check in Resolve');
+  assert.equal(withoutComments(stageText('Record the tested tree', FILES.root)),
+    withoutComments(stageText('Record the tested tree', FILES.template)), 'Record the tested tree');
 });
