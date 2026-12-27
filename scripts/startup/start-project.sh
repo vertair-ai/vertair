@@ -7,7 +7,7 @@
 # is no post-start command for anyone to run.
 #
 # The reload at the end is the rest of this step. Two services read
-# services/scrummaster/config/projects.json once, when they start, and
+# services/scrummaster/registry/projects.json once, when they start, and
 # both were started before step 7 registered the configured project in
 # it:
 #

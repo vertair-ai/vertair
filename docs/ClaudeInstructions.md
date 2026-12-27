@@ -846,7 +846,7 @@ the default flow above.
   (`scripts/startup/`) does this restart in its own step, so skip it there.
 
 **Optional per-project setting, `stallMinutes`**: a project's entry in
-`services/scrummaster/config/projects.json` may carry
+`services/scrummaster/registry/projects.json` may carry
 `"stallMinutes": { "pullRequestBuild": 60, "verification": 90 }`. Each value is
 a whole number of minutes above zero, and a value left out keeps its default
 (60 and 90). `pullRequestBuild` bounds how long an open pull request may go
@@ -1099,7 +1099,7 @@ docker exec vertair-redis redis-cli XLEN vertair:agent:<project>:refinement
 
 ScrumMaster's log names the work item and the agent it dispatched to. If
 the event stream grew but nothing was dispatched, check that the project
-is listed in `services/scrummaster/config/projects.json` and that
+is listed in `services/scrummaster/registry/projects.json` and that
 ScrumMaster has been restarted since it was added — it reads that file
 once, at startup.
 
@@ -1113,7 +1113,7 @@ docker logs core-consumers --tail 50
 
 A `core` group has to be listed, and the log has to name the project.
 The core service reads
-`services/scrummaster/config/projects.json` once at startup, exactly as
+`services/scrummaster/registry/projects.json` once at startup, exactly as
 ScrumMaster does, and creates each listed project's consumer groups then.
 If the group is missing, that service is older than the project's
 registration: a story is dispatched, the commands that follow it land on

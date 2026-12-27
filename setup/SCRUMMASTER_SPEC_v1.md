@@ -864,8 +864,11 @@ one message naming every problem if either is malformed (`src/registry.js`):
   other purpose. The two PM Agents, `pm-drafting-agent` (stream suffix
   `pm-drafting`) and `pm-adjudicating-agent` (suffix `pm-adjudicating`),
   carry it (PM Agents REQ-01, REQ-03).
-- `config/projects.json` — each project's allowed agents and its optional
-  `tools` policy (Agent Definitions REQ-08). A project naming an agent no
+- `registry/projects.json` — each project's allowed agents and its optional
+  `tools` policy (Agent Definitions REQ-08). It is the install's runtime
+  registry, mounted at `/app/config`: `scripts/init-project.sh` writes it,
+  `.gitignore` names it, and `scripts/startup/derive-env.sh` creates it once
+  from the tracked sample `config/projects.json` (BF-059). A project naming an agent no
   installed module offers still loads, with one log line per absent agent
   and project; every reader of the list skips it (Agent Discovery REQ-05).
 
@@ -892,7 +895,7 @@ one message naming every problem if either is malformed (`src/registry.js`):
 ```
 
 ```json
-// config/projects.json
+// registry/projects.json
 {
   "projects": [
     { "name": "hello-world", "jiraProjectKey": "HW", "agents": ["refinement-agent", "backend-agent", "frontend-agent", "devops-agent"],

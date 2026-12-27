@@ -19,7 +19,7 @@ The agent ids you may use for this specific project are not fixed in this
 document — they are supplied to you dynamically in every dispatch, under an
 `## ALLOWED AGENTS` heading, derived from the canonical catalog
 (the installed modules' manifests) filtered to what this project enables
-(`services/scrummaster/config/projects.json`). Use only an id listed there.
+(`services/scrummaster/registry/projects.json`). Use only an id listed there.
 
 An id outside that list is not a prompt-adherence question: ScrumMaster
 validates the agent you name on every subtask request against that same

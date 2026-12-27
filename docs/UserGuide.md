@@ -848,7 +848,7 @@ New projects start without the PM agents. The form then refuses the request: it 
 
 | What | Where | Without it |
 |---|---|---|
-| `pm-drafting-agent` in the project's list of agents | `services/scrummaster/config/projects.json`. Then restart Core, ScrumMaster and `pm-agents`: they read the list only when they start. | The form refuses the request. |
+| `pm-drafting-agent` in the project's list of agents | `services/scrummaster/registry/projects.json`. Then restart Core, ScrumMaster and `pm-agents`: they read the list only when they start. | The form refuses the request. |
 | `pm-adjudicating-agent` in the same list | The same file and the same restarts. | The drafting agent hands each question that no source answers to this agent. It puts the question to a person as a decision and records the answer. Without it, a draft that raises such a question cannot go on. |
 | A library credential for each of these agents | Issue it with Core's command `python manage.py issue_library_credential --class agent --name <agent id>`. Store the token in `services/pm-agents/credentials/<agent id>`, then restart `pm-agents`. | Core does not check it, so the form accepts the request. A missing credential shows only when the draft stops. |
 | A library repository with a working tree | Name it like the project, so the form can propose a folder. | Core refuses the folder when you save. |
@@ -938,7 +938,7 @@ You normally do nothing. When a build fails outside the project's own stages (in
 
 **A work item got a comment that its pull request has no build, or its verification has no report**
 
-ScrumMaster writes one such comment when an open pull request goes without a build longer than 60 minutes, or a verification goes without a report longer than 90 minutes. The comment changes no status. To change the bounds for a project, give its entry in `services/scrummaster/config/projects.json` the optional setting `"stallMinutes": { "pullRequestBuild": 60, "verification": 90 }`, each a whole number of minutes above zero, and restart ScrumMaster.
+ScrumMaster writes one such comment when an open pull request goes without a build longer than 60 minutes, or a verification goes without a report longer than 90 minutes. The comment changes no status. To change the bounds for a project, give its entry in `services/scrummaster/registry/projects.json` the optional setting `"stallMinutes": { "pullRequestBuild": 60, "verification": 90 }`, each a whole number of minutes above zero, and restart ScrumMaster.
 
 ---
 
