@@ -2432,6 +2432,7 @@ def thread_step_view(step: ThreadStep) -> dict:
         'endedAt': step.ended_at.isoformat() if step.ended_at else None,
         'outcome': step.outcome, 'stop': step.stop, 'messages': step.messages, 'toolCalls': step.tool_calls,
         'toolResults': step.tool_results, 'context': step.context, 'detail': step.detail,
+        'tokens': step.tokens,
     }
 
 
@@ -2467,18 +2468,47 @@ def start_thread_step(task_id: str, project: str, body: dict) -> dict:
     return thread_step_view(step)
 
 
+THREAD_STEP_TOKEN_COUNTS = ('input', 'output', 'cacheWrite', 'cacheRead')
+
+
+def _step_tokens(body: dict) -> Optional[dict]:
+    """Build Cost Telemetry REQ-02: the step's ``tokens``. A missing field
+    and null are unknown (None). Any other value must be an object with
+    exactly the keys ``input``, ``output``, ``cacheWrite``, ``cacheRead`` and
+    ``complete``: the four counts whole numbers of zero or more, and
+    ``complete`` true or false. A boolean is no count, although Python's
+    ``True`` is an ``int``."""
+    value = body.get('tokens')
+    if value is None:
+        return None
+    keys = (*THREAD_STEP_TOKEN_COUNTS, 'complete')
+    if not isinstance(value, dict) or set(value) != set(keys):
+        raise ThreadRefused(400, 'invalid', f'tokens must be null or an object with exactly the keys {", ".join(keys)}')
+    for name in THREAD_STEP_TOKEN_COUNTS:
+        count = value[name]
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ThreadRefused(400, 'invalid', f'tokens.{name} must be a whole number of zero or more')
+    if not isinstance(value['complete'], bool):
+        raise ThreadRefused(400, 'invalid', 'tokens.complete must be true or false')
+    return {name: value[name] for name in keys}
+
+
 def end_thread_step(task_id: str, step_id, project: str, body: dict) -> dict:
     """REQ-03: record a step's end. Body: ``outcome`` (``completed``,
     ``failed`` or ``cancelled``), and optionally ``stop`` (the stop rule that
     ended the session, such as a turn cap), ``messages``, ``toolCalls``,
-    ``toolResults``, ``context`` and ``detail``, each replacing the start's.
-    A step whose end is recorded is refused 409 ``step-ended`` and is not
-    changed (REQ-13: a cancelled attempt's late result is rejected); the
-    database's ``thread_step_end_final`` trigger refuses it too."""
+    ``toolResults``, ``context`` and ``detail``, each replacing the start's,
+    and ``tokens`` (Build Cost Telemetry REQ-02), the step's token counts
+    ``{input, output, cacheWrite, cacheRead, complete}``, or null when they
+    are unknown; a missing field is null too, and any other form is refused
+    400 ``invalid`` with the step left open. A step whose end is recorded is
+    refused 409 ``step-ended`` and is not changed (REQ-13: a cancelled
+    attempt's late result is rejected); the database's
+    ``thread_step_end_final`` trigger refuses it too."""
     outcome = body.get('outcome')
     if outcome not in THREAD_STEP_OUTCOMES:
         raise ThreadRefused(400, 'invalid', f'outcome must be one of {", ".join(THREAD_STEP_OUTCOMES)}')
-    updates = {'outcome': outcome, 'stop': _optional_text(body, 'stop')}
+    updates = {'outcome': outcome, 'stop': _optional_text(body, 'stop'), 'tokens': _step_tokens(body)}
     for name, column in (('messages', 'messages'), ('toolCalls', 'tool_calls'), ('toolResults', 'tool_results')):
         if name in body:
             updates[column] = _list_field(body, name)
