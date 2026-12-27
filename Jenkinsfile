@@ -13,6 +13,7 @@
 //      merges the PR into `dev` once this build reports success.
 //
 //   2. dev build (BRANCH_NAME = dev), triggered by the push that merge makes
+//      Delete the merged pull requests' branches, then
 //      Install -> Test -> Build again on the merged tip, then publish ONE
 //      `beta_deployed` event naming the pull requests that landed since the
 //      last one reported, with the commit's GitHub page as its link. The
@@ -71,7 +72,9 @@ pipeline {
   }
 
   stages {
-    // Each stage's first step records its own name in CURRENT_STAGE. The
+    // Each stage's first step records its own name in CURRENT_STAGE
+    // (`Delete merged branches` and `Report a late push` are the exceptions,
+    // and say why). The
     // failure handler below reads it. A failed build's `pipeline_retry` carries failed_stage and failure_log:
     // the last stage entered, and the end of the build log. A project's own
     // added stages do the same with one line: script { env.CURRENT_STAGE = '<name>' }
@@ -88,6 +91,7 @@ pipeline {
             // dev build takes from GitHub's commit -> PR association, so
             // both builds name work the same way.
             env.PROMOTE_PRS = env.CHANGE_URL ?: ''
+            env.PROMOTE_BRANCHES = env.CHANGE_URL && env.CHANGE_BRANCH ? "${env.CHANGE_URL}=${env.CHANGE_BRANCH}" : ''
             echo "PR #${env.CHANGE_ID}: ${env.CHANGE_BRANCH} -> ${env.CHANGE_TARGET}, ${env.PROMOTE_PRS ?: '(no PR url)'}"
           } else if (env.BRANCH_NAME == 'dev') {
             env.PIPELINE_KIND = 'dev'
@@ -120,15 +124,29 @@ pipeline {
             // `beta_deployed` event carries them as `merged_commits`, so core
             // can record which commit each pull request's merge put on the
             // branch. PROMOTE_PRS is derived from the pairs, unchanged in form.
+            //
+            // The same answer also names each pull request's branch. It goes
+            // to the file .merged-branches, one tab-separated line for each
+            // commit, which the `Delete merged branches` stage below reads:
+            // url, merged, base branch, branch in the same repository, merged
+            // head commit, branch name. A fork that was deleted has no
+            // repository, and counts as another one.
             env.PROMOTE_MERGED = sh(returnStdout: true, script: '''
+              : > .merged-branches
               for sha in $(git rev-list --first-parent --reverse "origin/reported..$PROMOTE_SHA"); do
-                url=$(
+                pr=$(
                   gh api "repos/{owner}/{repo}/commits/$sha/pulls" \
-                    --jq '.[] | select(.merged_at != null and .base.ref == "dev") | .html_url' \
+                    --jq '.[] | select(.merged_at != null and .base.ref == "dev") | [.html_url, .merged_at != null, .base.ref, (.head.repo != null and .head.repo.full_name == .base.repo.full_name), .head.sha, .head.ref] | @tsv' \
                     2>/dev/null | head -1 \
                   || { echo "WARN: PR lookup failed for $sha, carrying its SHA instead" >&2; true; }
                 )
-                if [ -n "$url" ]; then echo "$sha=$url"; else echo "$sha"; fi
+                url=$(printf '%s\\n' "$pr" | cut -f1)
+                if [ -n "$url" ]; then
+                  echo "$sha=$url"
+                  printf '%s\\n' "$pr" >> .merged-branches
+                else
+                  echo "$sha"
+                fi
               done | tr '\\n' ' '
             ''').trim()
             env.PROMOTE_PRS = sh(returnStdout: true, script: '''
@@ -139,15 +157,77 @@ pipeline {
                 esac
               done | awk '!seen[$0]++' | tr '\\n' ' '
             ''').trim()
+            // The branch of each of those pull requests (Delivery Monitoring
+            // REQ-08), as space-separated `<pull request url>=<branch>` tokens
+            // from the lookup above. Both messages this build can publish read
+            // this value, because the `Delete merged branches` stage removes
+            // the file. A git branch name holds no space.
+            env.PROMOTE_BRANCHES = sh(returnStdout: true, script: '''
+              awk -F '\\t' 'NF >= 6 && $6 != "" && !seen[$1]++ { print $1 "=" $6 }' .merged-branches | tr '\\n' ' '
+            ''').trim()
             if (env.PROMOTE_SHA == env.BETA_SHA) {
               echo "${env.PROMOTE_SHA} is already reported -- nothing to report"
             } else {
               echo "Reporting origin/reported..${env.PROMOTE_SHA} (pull requests: ${env.PROMOTE_PRS ?: '(none)'})"
             }
           } else {
-            // beta / prod / anything else: build-verify only.
+            // beta / prod / anything else: build-verify only, and for an
+            // agent's branch the `Report a late push` stage below.
             env.PIPELINE_KIND = 'other'
           }
+        }
+        // Resolve is over: a failure in an added stage that does not set
+        // CURRENT_STAGE is not a failure of Resolve (see `post`).
+        script { env.PLATFORM_STAGE_DONE = 'Resolve' }
+      }
+    }
+
+    // The branches of the pull requests this build's range merged. The merge
+    // is what started this build, so this is the first moment they can go. It
+    // stands before the project's own stages, so a failing test does not delay
+    // it. A merge stays in the range until a build reports it, so a missed
+    // delete is tried again until then.
+    //
+    // The script decides which branches may go, and deletes each one only while
+    // it is still at the commit that was merged. It reports a branch that has a
+    // later commit to the platform, as the next stage does. A branch that stays
+    // is a warning in the log and never changes this build's result: the script
+    // exits 0, and the `||` covers a script that is missing (a platform older
+    // than this file) or out of time. The time limit is the shell's, because
+    // the next dev build waits for this one, and because a Groovy timeout
+    // throws.
+    //
+    // This stage does not set CURRENT_STAGE, unlike the project's own ones: it
+    // cannot fail the build, so it must never be named as the cause of a
+    // failure.
+    stage('Delete merged branches') {
+      when { expression { env.PIPELINE_KIND == 'dev' } }
+      steps {
+        withCredentials([gitUsernamePassword(credentialsId: 'github-token', gitToolName: 'Default')]) {
+          sh '''
+            timeout -k 10 300 /opt/vertair/jenkins/scripts/merged-branches.sh delete .merged-branches \\
+              || echo "WARN: merged branches were not all deleted (merged-branches.sh exited $?)" >&2
+            rm -f .merged-branches
+          '''
+        }
+      }
+    }
+
+    // A push to a branch whose pull request has already merged reaches nobody,
+    // and a push after the deletion creates the branch again. Jenkins builds a
+    // branch that no open pull request uses, so that push started this build.
+    // The script looks the branch's pull requests up and reports its head
+    // commit to the platform, which comments on the work item. It deletes
+    // nothing. Before the project's own stages, the shell's time limit, the
+    // `||` and no CURRENT_STAGE: all as in the stage above.
+    stage('Report a late push') {
+      when { expression { env.PIPELINE_KIND == 'other' && env.BRANCH_NAME ==~ /(feature|bugfix|chore)\/.*/ } }
+      steps {
+        withCredentials([gitUsernamePassword(credentialsId: 'github-token', gitToolName: 'Default')]) {
+          sh '''
+            timeout -k 10 300 /opt/vertair/jenkins/scripts/merged-branches.sh report "$BRANCH_NAME" \\
+              || echo "WARN: $BRANCH_NAME was not checked for a late push (merged-branches.sh exited $?)" >&2
+          '''
         }
       }
     }
@@ -244,6 +324,7 @@ pipeline {
             echo "auto-merge already queued for PR #$CHANGE_ID"
           fi
         '''
+        script { env.PLATFORM_STAGE_DONE = 'Queue merge to dev' }
       }
     }
 
@@ -299,14 +380,17 @@ pipeline {
               rm -f "$PUBLISH_FAILURE_MARKER"
               PR_JSON=$(printf '%s\\n' $PROMOTE_PRS | jq -Rsc 'split("\\n") | map(select(length > 0))')
               MERGED_JSON=$(printf '%s\\n' $PROMOTE_MERGED | jq -Rsc 'split("\\n") | map(select(length > 0) | capture("^(?<sha>[^=]+)(=(?<pull_request>.*))?$"))')
+              BRANCHES_JSON=$(printf '%s\\n' $PROMOTE_BRANCHES | jq -Rsc 'split("\\n") | map(select(length > 0) | capture("^(?<key>[^=]+)=(?<value>.+)$")) | from_entries')
               jq -nc \
                   --argjson prs "$PR_JSON" \
                   --argjson merged "$MERGED_JSON" \
+                  --argjson branches "$BRANCHES_JSON" \
                   --arg sha "$DEPLOYED_SHA" \
                   --arg build "$BUILD_IDENTIFIER" \
                   --arg url "$BUILD_URL" \
                   --arg beta "$BETA_URL" \
-                  '{type:"beta_deployed",pull_requests:$prs,merged_commits:$merged,deployed_sha:$sha,build_identifier:$build,build_url:$url,beta_url:$beta}' \
+                  '{type:"beta_deployed",pull_requests:$prs,merged_commits:$merged,deployed_sha:$sha,build_identifier:$build,build_url:$url,beta_url:$beta}
+                   + (if $branches != {} then {branches:$branches} else {} end)' \
                 | node /agent-docs/commons/tools/gateway-publish.js "$PROJECT_NAME" - \
                 || { echo "WARN: could not publish beta_deployed for $DEPLOYED_SHA" >&2; echo "$DEPLOYED_SHA" >> "$PUBLISH_FAILURE_MARKER"; }
             '''
@@ -347,6 +431,16 @@ pipeline {
         if (!promotedPrs && env.CHANGE_ID && env.CHANGE_URL) {
           promotedPrs = [env.CHANGE_URL]
         }
+        def failedBranches = env.PROMOTE_BRANCHES ?: (env.CHANGE_URL && env.CHANGE_BRANCH ? "${env.CHANGE_URL}=${env.CHANGE_BRANCH}" : '')
+        // Delivery Monitoring REQ-06: a pull-request build that failed outside
+        // the project's own stages carries `infrastructure: true`, so that
+        // ScrumMaster runs the build again rather than asking an agent to fix
+        // it. That is a failed checkout, or a failure inside one of the two
+        // stages the platform owns, or a build that started before Jenkins last
+        // started. The shell decides the last one, because the start time is
+        // in a file. A failure on the post-merge dev build is never marked.
+        def platformFailure = env.CHANGE_ID && (checkoutFailed ||
+          (env.CURRENT_STAGE in ['Resolve', 'Queue merge to dev'] && env.PLATFORM_STAGE_DONE != env.CURRENT_STAGE))
         if (promotedPrs) {
           def what = "Pipeline failed on the post-merge dev build (${env.PROMOTE_SHA})."
           if (checkoutFailed) {
@@ -399,11 +493,15 @@ pipeline {
                 "FAILURE_TEXT=${what}",
                 "FAILED_STAGE=${failedStage}",
                 "CHECKOUT_FAILED=${checkoutFailed ? '1' : ''}",
+                "FAILED_BRANCHES=${failedBranches}",
+                "PLATFORM_FAILURE=${platformFailure ? '1' : ''}",
+                "BUILD_STARTED_AT=${env.CHANGE_ID ? currentBuild.startTimeInMillis : ''}",
                 "RETRY_FAILURE_MARKER=.pipeline-retry-failures"
               ]) {
                 sh '''
                   rm -f "$RETRY_FAILURE_MARKER"
                   PR_JSON=$(printf '%s\\n' $FAILED_PRS | jq -Rsc 'split("\\n") | map(select(length > 0))')
+                  BRANCHES_JSON=$(printf '%s\\n' $FAILED_BRANCHES | jq -Rsc 'split("\\n") | map(select(length > 0) | capture("^(?<key>[^=]+)=(?<value>.+)$")) | from_entries')
                   # The tail of this build's own console log, read from its file
                   # under JENKINS_HOME (the build URL is Jenkins' own address and
                   # is not reachable from a project container, so the log has to
@@ -433,8 +531,33 @@ pipeline {
                       FAILURE_TEXT="$FAILURE_TEXT Checkout error: $CHECKOUT_ERROR"
                     fi
                   fi
+                  # Delivery Monitoring REQ-06: jenkins/init.groovy.d/
+                  # 00-record-start-time.groovy writes the time Jenkins started,
+                  # in milliseconds. A build that started earlier was cut by the
+                  # restart. A missing file compares as false.
+                  INFRASTRUCTURE="$PLATFORM_FAILURE"
+                  SERVER_STARTED_AT=$(cat "${JENKINS_HOME:-/var/jenkins_home}/vertair-started-at" 2>/dev/null || true)
+                  if [ "$BUILD_STARTED_AT" -lt "$SERVER_STARTED_AT" ] 2>/dev/null; then
+                    INFRASTRUCTURE=1
+                  fi
+                  # The pull request's head commit, which the checkout left at
+                  # the pull request's own ref. After a failed checkout that ref
+                  # can still hold an earlier build's commit, so the commit comes
+                  # from the line on which Jenkins names the revision it took the
+                  # Jenkinsfile from. A commit that cannot be read is left out.
+                  HEAD_COMMIT=""
+                  if [ -n "$INFRASTRUCTURE" ]; then
+                    if [ -z "$CHECKOUT_FAILED" ]; then
+                      HEAD_COMMIT=$(git rev-parse --verify --quiet "refs/remotes/origin/PR-$CHANGE_ID^{commit}" 2>/dev/null | grep -xE '[0-9a-f]{40}' || true)
+                    elif [ -r "$LOG_FILE" ]; then
+                      HEAD_COMMIT=$(sed -nE 's/^Obtained .* from ([0-9a-f]{40})([+ ].*)?$/\\1/p' "$LOG_FILE" | head -n 1)
+                    fi
+                  fi
                   jq -nc \
                       --argjson prs "$PR_JSON" \
+                      --argjson branches "$BRANCHES_JSON" \
+                      --arg infrastructure "$INFRASTRUCTURE" \
+                      --arg head "$HEAD_COMMIT" \
                       --arg t "$FAILURE_TEXT" \
                       --arg u "$BUILD_URL" \
                       --arg n "$BUILD_NUMBER" \
@@ -442,7 +565,10 @@ pipeline {
                       --arg log "$FAILURE_LOG" \
                       '{type:"pipeline_retry",pull_requests:$prs,failure_text:$t,build_url:$u,build_number:$n}
                        + (if $stage != "" then {failed_stage:$stage} else {} end)
-                       + (if $log != "" then {failure_log:$log} else {} end)' \
+                       + (if $log != "" then {failure_log:$log} else {} end)
+                       + (if $branches != {} then {branches:$branches} else {} end)
+                       + (if $infrastructure != "" then {infrastructure:true} else {} end)
+                       + (if $head != "" then {head_commit:$head} else {} end)' \
                     | node /agent-docs/commons/tools/gateway-publish.js "$PROJECT_NAME" - \
                     || { echo "WARN: could not publish pipeline_retry for $FAILED_PRS" >&2; echo "$FAILED_PRS" >> "$RETRY_FAILURE_MARKER"; }
                 '''
