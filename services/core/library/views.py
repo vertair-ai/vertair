@@ -35,6 +35,14 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
   GET  /api/work-items                work items, filtered by ``project``, ``type``,
                                       ``status`` and ``assignee=me`` (UI Core Views
                                       REQ-04; ``library.work_items``)
+  GET  /api/work-items/new            what the form for a new work item offers:
+                                      the types, and each project's statuses,
+                                      agents, people and reason (Write a Story
+                                      REQ-01; ``library.new_work_item``)
+  POST /api/work-items/new            a new story or task, as the session's
+                                      person, or the same item for a repeated
+                                      request (Write a Story REQ-02, REQ-03;
+                                      ``library.new_work_item``)
   GET  /api/work-items/<id>           one work item, with its comments (Work Item
                                       Modal REQ-03; ``library.work_items``)
   POST /api/work-items/<id>/comments  a comment by the session's person (Work Item
