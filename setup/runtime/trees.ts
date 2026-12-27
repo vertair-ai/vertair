@@ -242,8 +242,19 @@ export interface Tree {
   hold(survivors: number[], reason: string): void;
 }
 
-async function checkoutConfig(checkout: string, name: string): Promise<string> {
-  return git(checkout, ['config', '--local', '--get', name]).catch(() => '');
+// The address of an agent's commits: its id under GitHub's no-reply domain,
+// the form the platform already gives a dispatched agent's own commits.
+export function agentAddress(agentId: string): string {
+  return `${agentId}@users.noreply.github.com`;
+}
+
+// Names a writer's commits after its agent (Returned Work and Commit Names
+// REQ-04, REQ-05): the tree's own settings only, never the shared checkout's,
+// and `--replace-all` so that several earlier values become one.
+async function nameCommits(dir: string, agentId: string): Promise<void> {
+  if (!agentId) throw new Error('a writer\'s tree needs the agent\'s id to name its commits');
+  await git(dir, ['config', '--local', '--replace-all', 'user.name', agentId]);
+  await git(dir, ['config', '--local', '--replace-all', 'user.email', agentAddress(agentId)]);
 }
 
 // The tracked files that name a path in `/workspace`, which would lead the
@@ -272,10 +283,6 @@ async function makeTree(root: string, checkout: string, name: string, threadId: 
     await git(dir, ['init', '--quiet']);
     fs.writeFileSync(path.join(dir, '.git', 'objects', 'info', 'alternates'), `${objects}\n`);
     await git(dir, ['remote', 'add', 'origin', await git(checkout, ['config', '--get', 'remote.origin.url'])]);
-    for (const setting of ['user.name', 'user.email']) {
-      const value = await checkoutConfig(checkout, setting);
-      if (value) await git(dir, ['config', '--local', setting, value]);
-    }
     await fetchBranches(dir);
     await git(dir, ['checkout', '--quiet', '--detach', 'refs/remotes/origin/dev']);
     const naming = await filesNamingCheckout(dir);
@@ -295,7 +302,7 @@ async function makeTree(root: string, checkout: string, name: string, threadId: 
 // TreeHeld when a process of an earlier turn still runs, and any other error
 // when there is no trees directory or the tree cannot be made. There is no
 // fallback to the shared checkout.
-export async function openTree(checkout: string, threadId: string, root = treesRoot()): Promise<Tree> {
+export async function openTree(checkout: string, threadId: string, agentId: string, root = treesRoot()): Promise<Tree> {
   if (!fs.existsSync(root)) throw new Error(`there is no trees directory at ${root}; the project's compose file must mount it`);
   const name = treeName(threadId);
   const dir = path.join(root, name);
@@ -320,6 +327,8 @@ export async function openTree(checkout: string, threadId: string, root = treesR
       console.error(`[runtime] Could not fetch in the working tree of thread ${threadId}; the turn uses it as it is: ${err.message}`);
     }
   }
+  // Before the record, so that a failure leaves the tree free.
+  await nameCommits(dir, agentId);
   let record: TreeRecord = { threadId, runtime: { pid: process.pid, start: processStart(process.pid) }, root: null };
   writeRecord(root, name, record);
   return {
