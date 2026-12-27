@@ -761,6 +761,101 @@ The button stays disabled while the box is empty.
 
 The **Outcome** part of the card then shows what became of your answer, and **Refresh** reads it again.
 
+### Affected items
+
+A decision can affect work items. The card and the decision's row in the **Decisions** list show them under **Affects**.
+Each item shows its link, its name, **Type**, **Status** and its full UUID. **Copy UUID** copies the UUID.
+Click the name to open the item.
+
+The link says how the decision affects the item:
+
+| Link | What it means |
+|---|---|
+| **Blocks** | The decision holds the item. The item waits until the decision is closed. |
+| **Relates to** | The decision only relates to the item. It does not hold it. |
+
+A decision that affects no item shows no **Affects** part.
+
+### Mark done
+
+An answer alone does not release a held item. The decision stays open until its assignee presses **Mark done**.
+That closes the decision. There is no confirmation step.
+Once it is closed, the agent that continues an affected item gets the decision and its answer in its prompt.
+This holds for **Blocks** and for **Relates to**. The answer to a decision that is still open reaches no agent.
+
+**Mark done** is on the card and in the decision's row of the list. It shows only when all of these hold:
+
+- You are the decision's assignee.
+- The decision is open.
+- The decision has an answer, or a record of its answer.
+
+Your own answer, sent with **None of these: send my own answer**, shows **Mark done** too.
+An answer that chose **Need more info**, or a comment that is neither an option nor your own answer, gives no **Mark done**. Neither does a decision with no answer yet.
+If Core refuses the close, its reason shows beside the button.
+
+---
+
+## Requesting a new PRD
+
+You can ask the PM Drafting Agent to write a new PRD.
+
+### Where the form opens
+
+Open a project's **Tasks** view and click **New PRD**. The form **New PRD** opens with that project chosen.
+The button shows even when the project has no work items yet.
+
+### The form
+
+| Field | What you write |
+|---|---|
+| **Project** | The project the PRD belongs to. You can choose another one here. |
+| **Title** | The PRD's title, on one line. |
+| **Folder** | Where the PRD goes: the name of a library repository, a slash, and the path inside it. The form proposes a folder from the title until you edit the field. |
+| **Brief** | What the PRD should cover, in your own words. |
+
+Every field must hold text. **Save** stays disabled until it does.
+
+The proposed folder lies in the library repository that has the project's name.
+It sits beside the folder of that repository's last PRD, or under `prds` when the repository holds none.
+When no library repository has the project's name, the form says so, and you name the folder yourself.
+A folder that already holds a PRD is refused when you save.
+
+If no answer arrives to **Save**, click **Save** again. The same request is sent, and it does not make a second one.
+
+### What happens after the request
+
+1. Core creates a drafting task, `Draft Major-version PRD: <title>`, for the PM Drafting Agent. It opens in the project's **Tasks** view.
+2. The agent writes the draft. It may also ask a question, or stop.
+3. When the drafting task is done, needs an answer, fails or is cancelled, you get a review task, `PRD draft: <title>`, assigned to you.
+
+Open the review task. Its panel says where the draft stands, links the drafting task, and lists the draft's documents.
+When the agent asked a question or stopped, the panel also shows its last comment.
+
+### Ending the review
+
+There are two ways to end the review. They show only to you, and only once the agent has stopped.
+
+- **Finish review** closes the review task. It does not change the document's status. When the agent asked a question or stopped, finishing gives the request up.
+- **Send back** opens a box: **What should change?** for a ready draft, **Your answer** for a question or a stopped draft.
+  Write your comment and click **Send to the agent**.
+  The comment goes to the drafting task, which starts again. When the agent stops again, you get a new review task.
+
+A request and each send-back start a paid agent turn.
+
+### What a project needs first
+
+New projects start without the PM agents. The form then refuses the request: it shows `A PRD cannot be requested for <project>:` and the reason, in place of **Save**.
+
+| What | Where | Without it |
+|---|---|---|
+| `pm-drafting-agent` in the project's list of agents | `services/scrummaster/config/projects.json`. Then restart Core, ScrumMaster and `pm-agents`: they read the list only when they start. | The form refuses the request. |
+| `pm-adjudicating-agent` in the same list | The same file and the same restarts. | The drafting agent hands each question that no source answers to this agent. It puts the question to a person as a decision and records the answer. Without it, a draft that raises such a question cannot go on. |
+| A library credential for each of these agents | Issue it with Core's command `python manage.py issue_library_credential --class agent --name <agent id>`. Store the token in `services/pm-agents/credentials/<agent id>`, then restart `pm-agents`. | Core does not check it, so the form accepts the request. A missing credential shows only when the draft stops. |
+| A library repository with a working tree | Name it like the project, so the form can propose a folder. | Core refuses the folder when you save. |
+| A person who may ask | An account that may change documents and add work items, and is in the group `assignable-users` (see [Accounts](#accounts)). | The form refuses the request. |
+
+A project with an external tracker cannot take a request either, because Core does not record its work items.
+
 ---
 
 ## Searching in Vertair
