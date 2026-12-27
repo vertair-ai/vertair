@@ -97,6 +97,10 @@
 # ignored by git (the repository's .gitignore ignores .env at every level). They
 # are written 0600.
 #
+# The runtime project registry, services/scrummaster/registry/projects.json,
+# is created from the tracked sample services/scrummaster/config/projects.json
+# when it is absent, and never overwritten (see its section below).
+#
 # One more file is written: the PM Agents' harness credential (PM Agents
 # REQ-02), services/pm-agents/harness/<VAR>, where <VAR> is the variable
 # env-contract.sh's REQUIRED_IN_METHOD names for the configured
@@ -308,6 +312,45 @@ SM_JENKINS_URL_NO_VALUE='^[[:space:]]*JENKINS_URL=[[:space:]]*("[[:space:]]*"|'"
 if ! grep -E '^[[:space:]]*JENKINS_URL=' "$SM_ENV" | grep -qvE "$SM_JENKINS_URL_NO_VALUE"; then
   set_env_var "$SM_ENV" JENKINS_URL "$SM_JENKINS_URL"
   log "set JENKINS_URL=$SM_JENKINS_URL in $SM_ENV"
+fi
+
+# --- The runtime project registry --------------------------------------
+# ScrumMaster, Core and pm-agents mount services/scrummaster/registry at
+# /app/config and read projects.json there. init-project.sh registers each
+# project in that file, which .gitignore names, so the checkout stays clean;
+# the tracked services/scrummaster/config/projects.json is only the sample it
+# starts from. This step runs before any container starts, so:
+#
+#   - the directory is created here, by the invoking user. A bind-mount
+#     source that does not exist is created by the daemon, as root, and
+#     init-project.sh could then not write into it;
+#
+#   - the runtime file is copied from the tracked one once, when it is
+#     absent. An install upgraded from a version that registered its projects
+#     in the tracked file therefore keeps them at its first start. A runtime
+#     file that exists is never overwritten, so a project registered since is
+#     never lost.
+#
+# The copy is whole or nothing: a temporary file in the same directory, then
+# a rename. It is 0644, so the containers' users can read it through their
+# read-only mount.
+REGISTRY_DIR="$SM_DIR/registry"
+REGISTRY_FILE="$REGISTRY_DIR/projects.json"
+REGISTRY_SAMPLE="$SM_DIR/config/projects.json"
+mkdir -p "$REGISTRY_DIR"
+if [[ -e "$REGISTRY_FILE" ]]; then
+  log "kept $REGISTRY_FILE"
+elif [[ -f "$REGISTRY_SAMPLE" ]]; then
+  REGISTRY_TMP="$(mktemp "$REGISTRY_DIR/.projects.json.XXXXXX")"
+  if ! cp "$REGISTRY_SAMPLE" "$REGISTRY_TMP"; then
+    rm -f "$REGISTRY_TMP"
+    die "could not copy $REGISTRY_SAMPLE to $REGISTRY_DIR"
+  fi
+  chmod 644 "$REGISTRY_TMP"
+  mv "$REGISTRY_TMP" "$REGISTRY_FILE"
+  log "created $REGISTRY_FILE from $REGISTRY_SAMPLE"
+else
+  echo "WARNING: neither $REGISTRY_FILE nor its sample $REGISTRY_SAMPLE exists; ScrumMaster, Core and pm-agents will find no project list until init-project.sh registers a project." >&2
 fi
 
 # --- PM Agents' harness credential ------------------------------------

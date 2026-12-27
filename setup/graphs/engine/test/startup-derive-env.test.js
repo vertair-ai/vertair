@@ -503,3 +503,65 @@ test("the method's credential missing from .env stops the run and writes no harn
   assert.match(result.stderr + result.stdout, /CLAUDE_CODE_OAUTH_TOKEN is missing or empty/);
   assert.deepEqual(fs.existsSync(harnessDir(root)) ? fs.readdirSync(harnessDir(root)) : [], []);
 });
+
+// ---- the runtime project registry (BF-059) ----
+
+const REAL_PROJECTS_SAMPLE = path.join(REPO_ROOT, 'services', 'scrummaster', 'config', 'projects.json');
+
+function withSample(root) {
+  const sample = path.join(root, 'services', 'scrummaster', 'config', 'projects.json');
+  fs.mkdirSync(path.dirname(sample), { recursive: true });
+  fs.copyFileSync(REAL_PROJECTS_SAMPLE, sample);
+  return sample;
+}
+
+test('the first start copies the tracked project list to the runtime registry, and a second start does not overwrite it', () => {
+  const root = makeRoot();
+  const sample = withSample(root);
+  const sampleText = fs.readFileSync(sample, 'utf8');
+  const registryDir = path.join(root, 'services', 'scrummaster', 'registry');
+  const registry = path.join(registryDir, 'projects.json');
+
+  const first = run(root);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(fs.readFileSync(registry, 'utf8'), sampleText);
+  assert.equal(fs.statSync(registry).mode & 0o777, 0o644);
+  // Created by the invoking user, before any daemon could create it as root.
+  assert.equal(fs.statSync(registryDir).uid, process.getuid());
+  assert.equal(fs.statSync(registry).uid, process.getuid());
+  // No temporary file left beside it.
+  assert.deepEqual(fs.readdirSync(registryDir), ['projects.json']);
+
+  // A project registered since the first start, then a second start.
+  const registered = JSON.parse(sampleText);
+  registered.projects.push({ name: 'registered-since', jiraProjectKey: null, agents: [] });
+  fs.writeFileSync(registry, JSON.stringify(registered));
+  const second = run(root);
+  assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(registry, 'utf8')), registered);
+  // The tracked sample is never written.
+  assert.equal(fs.readFileSync(sample, 'utf8'), sampleText);
+});
+
+test('an upgraded install keeps the projects it had registered in the tracked file', () => {
+  const root = makeRoot();
+  const sample = withSample(root);
+  // An install from before BF-059 registered its projects in the tracked file.
+  const local = { projects: [{ name: 'registered-before-upgrade', jiraProjectKey: 'RBU', agents: ['backend-agent'] }] };
+  fs.writeFileSync(sample, JSON.stringify(local));
+
+  const result = run(root);
+  assert.equal(result.status, 0, result.stderr);
+  const registry = path.join(root, 'services', 'scrummaster', 'registry', 'projects.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(registry, 'utf8')), local);
+});
+
+test('with neither the runtime registry nor its sample, the directory is still created and the run warns', () => {
+  const root = makeRoot();
+  const result = run(root);
+  assert.equal(result.status, 0, result.stderr);
+  const registryDir = path.join(root, 'services', 'scrummaster', 'registry');
+  assert.ok(fs.statSync(registryDir).isDirectory());
+  assert.deepEqual(fs.readdirSync(registryDir), []);
+  assert.match(result.stderr, /WARNING: neither .*registry\/projects\.json nor its sample/);
+});
