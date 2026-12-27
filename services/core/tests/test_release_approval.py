@@ -175,6 +175,15 @@ def test_req01_a_creation_takes_a_project_and_a_name_and_nothing_else(alice, bod
     assert_refused(post(alice, '/api/releases', body), before, 400, 'invalid body')
 
 
+def test_req01_a_release_in_a_project_that_does_not_exist_is_refused(alice):
+    before, events = stored(), OutboxEvent.objects.count()
+    answer = post(alice, '/api/releases', {'project': 'no-such-project', 'name': 'Spring'})
+    assert answer.status_code == 400, answer.content
+    assert answer.json() == {'error': 'UNKNOWN_PROJECT', 'message': 'There is no project named no-such-project.'}
+    assert stored() == before and OutboxEvent.objects.count() == events
+    assert not WorkItem.all_objects.filter(type='release').exists()
+
+
 def test_req01_two_identical_requests_start_one_job(alice):
     release = make('A release', type_='release', status='proposed')
     assert act(alice, release, 'request', status='proposed').status_code == 200
