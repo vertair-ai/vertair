@@ -508,8 +508,14 @@ platform startup:
 3. Create the shared volume and start Memory:
    ```bash
    docker volume create vertair-harness
-   cd ~/vertair/services/memory && docker compose up -d --build
+   cd ~/vertair/services/memory
+   docker compose build migrate
+   docker compose build memory-extractor memory-proposer
+   docker compose up -d
    ```
+   Most of Memory's services share the one image `vertair-memory`, so it is
+   built once, through `migrate`; `up -d --build` would build it once per
+   service, at the same time.
 
 Neither Memory nor a project has to come first: `init-project.sh` (3.1)
 creates the volume when it is absent, and `docker volume create` here leaves
@@ -913,6 +919,8 @@ docker compose exec dev pm2 list  # verify running
 
 Add this repo's CI job to `jenkins/jenkins.yaml` before `./scripts/init-jenkins.sh` runs: a `multibranchPipelineJob` entry under `jobs:`, naming this project's repo, modelled on the `hello-world-pipeline` job there (`setup/DEVOPS_HANDBOOK_v1.md`, Jenkins Setup: "a project's CI job is added to it by hand before `init-jenkins.sh` runs"). The job is configuration as code: one created only in Jenkins' UI lives only in Jenkins' data, and is lost with it.
 
+To add the job when Jenkins is already running, edit `jenkins/jenkins.yaml` the same way, then run `./scripts/init-jenkins.sh` again. The script rebuilds the image, replaces the `vertair-jenkins` container and applies the configuration again. A fresh start of the platform (`scripts/startup/`) starts no Jenkins; that is intended (`scripts/startup/confirm-health.sh`), so run `init-jenkins.sh` yourself.
+
 - Job scans for branches + PRs containing a Jenkinsfile
 - GitHub PAT credential (`github-token`) must be set as `usernamePassword`
 - The job auto-registers a GitHub webhook on first scan — tunnel must be live
@@ -1180,8 +1188,22 @@ cd ~/vertair/services/scrummaster && docker compose up -d --force-recreate scrum
 (set -o allexport; source ~/vertair/.env; set +o allexport
  docker compose -f ~/vertair/jenkins/docker-compose.yml up -d --force-recreate)
 
-# Any service — code change requiring image rebuild
+# ScrumMaster or a project container — code change requiring image rebuild
 docker compose up -d --build
+
+# core — code change requiring image rebuild. api, relay, consumers, librarian,
+# library-reconcile and migrate share the image vertair-core: build it once.
+# When services/core/.env sets CORE_PUBLISH_ADDRESS, run
+# scripts/startup/start-core.sh instead: only it writes the compose file that
+# publishes that address, and a plain `up` would drop it.
+cd ~/vertair/services/core && docker compose build migrate && docker compose up -d \
+  core-postgres migrate api relay consumers librarian library-reconcile
+# (pm-agents has its own image: docker compose up -d --build pm-agents)
+
+# Memory — code change requiring image rebuild: the same three commands as its
+# first start (§2.6), which build vertair-memory once
+cd ~/vertair/services/memory && docker compose build migrate \
+  && docker compose build memory-extractor memory-proposer && docker compose up -d
 ```
 
 ### Monitoring
