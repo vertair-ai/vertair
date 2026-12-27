@@ -30,8 +30,12 @@ export interface MockOptions {
   repos?: string[];
   artifacts?: { id: string; originalFilename: string; bytes: Uint8Array }[];
   workItems?: WorkItem[];
-  /** What `GET /api/work-items/<id>` adds to a listed item (Work Item Modal REQ-03), by id; the default is a plain item, commentable, with no comments and the null that Core sends for no description. */
-  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview'>>>;
+  /**
+   * What `GET /api/work-items/<id>` adds to a listed item (Work Item Modal REQ-03, Act on a Work Item REQ-01), by id. The default
+   * is a plain item, commentable, with no comments, the null that Core sends for no description, `DEFAULT_UPDATED_AT`, no story
+   * detail, no links, no history and `choices` null, so that no change control shows unless a test gives its own lists.
+   */
+  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview' | 'updated_at' | 'storyDetail' | 'links' | 'history' | 'choices'>>>;
   unmerged?: Record<string, number>;
   /**
    * What `GET /api/work-items/<id>/acceptance` answers (Story Acceptance REQ-07), by id; an item with none answers 404, as one that
@@ -46,6 +50,12 @@ export interface MockOptions {
   /** The answer to `GET /api/search` (Universal Search), or a function of the searched text that gives it; three empty groups when none is given. */
   search?: SearchAnswer | ((q: string) => SearchAnswer);
 }
+
+/** The `updated_at` of a single read whose test gives none, in the form Core sends it. */
+export const DEFAULT_UPDATED_AT = '2026-12-24T10:00:00.123456+00:00';
+
+/** What a single read holds when a test gives nothing else: the keys of Act on a Work Item REQ-01 empty, `choices` null. */
+const DETAIL_DEFAULTS = { description: null, decision: null, commentable: true, updated_at: DEFAULT_UPDATED_AT, storyDetail: null, links: [], history: [], choices: null };
 
 /** What `GET /api/search` answers when a test gives no answer: three groups with nothing in them. */
 export const EMPTY_SEARCH: SearchAnswer = {
@@ -332,7 +342,7 @@ export function mockApi(options: MockOptions = {}) {
       if (index < 0 || found === undefined) return { status: 404, body: { error: 'NOT_A_REVIEW_TASK', message: 'There is no PRD review task with this id.' } };
       const listed = workItems[index];
       if (listed.assignee_user !== username) return { status: 403, body: { error: 'NOT_THE_ASSIGNEE', message: `Only ${listed.assignee_user ?? 'its assignee'} can review this draft.` } };
-      const detail = () => ({ description: null, decision: null, commentable: true, ...options.details?.[id], ...workItems[index], comments: comments[id] ?? [], prdReview: reviews[id] }) as WorkItemDetail;
+      const detail = () => ({ ...DETAIL_DEFAULTS, ...options.details?.[id], ...workItems[index], comments: comments[id] ?? [], prdReview: reviews[id] }) as WorkItemDetail;
       if (['done', 'cancelled', 'failed'].includes(listed.status)) {
         if (!sendBack) return { status: 200, body: detail() };
         return { status: 409, body: { error: 'REVIEW_CLOSED', message: 'This review is already closed.' } };
@@ -358,7 +368,7 @@ export function mockApi(options: MockOptions = {}) {
       const extra = (comments[id] ??= [...(options.details?.[id]?.comments ?? [])]);
       if (one[2] === undefined) {
         const d = options.details?.[id] ?? {};
-        const detail: WorkItemDetail = { description: null, decision: null, commentable: true, ...d, ...listed, comments: extra, prdReview: reviews[id] ?? null } as WorkItemDetail;
+        const detail: WorkItemDetail = { ...DETAIL_DEFAULTS, ...d, ...listed, comments: extra, prdReview: reviews[id] ?? null } as WorkItemDetail;
         return { status: 200, body: detail };
       }
       if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
