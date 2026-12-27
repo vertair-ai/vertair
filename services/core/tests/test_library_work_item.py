@@ -84,7 +84,7 @@ def test_req03_a_story_answers_its_list_entry_with_its_comments_oldest_first(lib
     body = response.json()
     [entry] = [item for item in alice.get('/api/work-items').json() if item['id'] == story]
     comments = body.pop('comments')
-    assert body == {**entry, 'decision': None, 'commentable': True}
+    assert body == {**entry, 'decision': None, 'commentable': True, 'prdReview': None}
     assert [(c['id'], c['work_item_id'], c['author'], c['body']) for c in comments] == [
         (first['id'], story, 'bob', 'first'), (second['id'], story, 'alice', 'second')]
     assert set(comments[0]) == {'id', 'work_item_id', 'author', 'body', 'reference_file', 'reference_function',

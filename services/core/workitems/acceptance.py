@@ -206,12 +206,15 @@ class CriterionVerdict:
 
 @dataclass(frozen=True)
 class CurrentCheck:
-    """A story's current check with a verdict that counts. ``criteria`` maps a
-    criterion's text to its verdict and is empty without a readable report."""
+    """The current check of a story or of a release. ``verdict`` and its time
+    are None without a verdict that counts. ``criteria`` maps a criterion's
+    text to its verdict and is empty without a readable report."""
 
     id: UUID
-    verdict: str
-    verdict_at: datetime
+    status: str
+    baseline: Optional[str]
+    verdict: Optional[str]
+    verdict_at: Optional[datetime]
     criteria: Mapping[str, CriterionVerdict]
 
     @property
@@ -222,18 +225,23 @@ class CurrentCheck:
 
 def current_check(story: WorkItem) -> Optional[CurrentCheck]:
     """§2.1: the check of the story's newest delivery, when it is `done` and
-    has a verdict that counts, else None.
-
-    One statement reads the check, its newest move to `ready`, the verdict and
-    the report, because recording a verdict does not take the story's lock:
-    separate reads could join one run's verdict to another run's report. A
-    value from before that move belongs to an earlier run and does not count
-    (Verdict Check and Rework REQ-01)."""
+    has a verdict that counts, else None."""
     delivery = story_gate.newest_delivery(story)
     if delivery is None:
         return None
-    check_id = story_gate._check_id(story, delivery)
-    custom_statuses = project_config.get_custom_statuses(story.project)
+    check = read_check(story_gate._check_id(story, delivery), story.project)
+    return check if check and check.baseline == 'done' and check.verdict is not None else None
+
+
+def read_check(check_id: UUID, project: str) -> Optional[CurrentCheck]:
+    """The check with this id at any status, or None when there is none.
+
+    One statement reads the check, its newest move to `ready`, the verdict and
+    the report, because recording a verdict takes no lock that a reader holds:
+    separate reads could join one run's verdict to another run's report. A
+    value from before that move belongs to an earlier run and does not count
+    (Verdict Check and Rework REQ-01)."""
+    custom_statuses = project_config.get_custom_statuses(project)
     # The history holds the custom statuses' own names.
     ready = ['ready', *(row['status'] for row in custom_statuses if row['baseline_status'] == 'ready')]
     moves = (WorkItemHistory.objects.filter(work_item_id=OuterRef('id'), field='status', new_value__in=ready)
@@ -246,15 +254,16 @@ def current_check(story: WorkItem) -> Optional[CurrentCheck]:
         verdict=Subquery(verdict.values('value')[:1]), verdict_at=Subquery(verdict.values('updated_at')[:1]),
         report=Subquery(report.values('value')[:1]), report_at=Subquery(report.values('updated_at')[:1]),
     ).first()
-    if row is None or status_vocabulary.baseline_of(row['status'], custom_statuses) != 'done':
+    if row is None:
         return None
+    baseline = status_vocabulary.baseline_of(row['status'], custom_statuses)
 
     def counts(recorded_at: Optional[datetime]) -> bool:
         return row['ready_at'] is not None and recorded_at is not None and recorded_at > row['ready_at']
 
     if not counts(row['verdict_at']) or not isinstance(row['verdict'], str):
-        return None
-    return CurrentCheck(check_id, row['verdict'], row['verdict_at'],
+        return CurrentCheck(check_id, row['status'], baseline, None, None, {})
+    return CurrentCheck(check_id, row['status'], baseline, row['verdict'], row['verdict_at'],
                         _report_verdicts(row['report']) if counts(row['report_at']) else {})
 
 

@@ -23,6 +23,7 @@ const {
   maybeRedispatchForRework,
   handleBlockedClearedSideEffect,
   issueLikeFromCanonical,
+  preparedIssueLike,
 } = require('./dispatchConsumer');
 
 const PROJECT = 'hello-world';
@@ -136,7 +137,7 @@ test('issueLikeFromCanonical carries the canonical type, and every field of it i
 
   assert.equal(issueLike.type, 'story');
   assert.deepEqual(Object.keys(issueLike).sort(), [
-    'acceptanceCriteria', 'agent', 'artifactLinks', 'behavior', 'comments',
+    'acceptanceCriteria', 'affectedByDecisions', 'agent', 'artifactLinks', 'behavior', 'comments',
     'constraints', 'description', 'edgeCases', 'externalKey', 'jiraProjectKey',
     'key', 'outOfScope', 'parent', 'projectName', 'specificationLink', 'status',
     'summary', 'type',
@@ -740,4 +741,91 @@ test('REQ-06: a ready item with both assignees is dispatched to its agent once, 
   assert.deepEqual(h.dispatched, [{ key: 'wi-both-1', agentId: 'backend-agent' }]);
   assert.deepEqual(h.published.map(c => [c.command, c.status]), [['transitionStatus', 'in-progress']]);
   assert.deepEqual(h.personLines(), []);
+});
+
+// ---------------------------------------------------------------------------
+// Decisions in the UI REQ-08 — the full read's affectedByDecisions reaches the
+// issue-like object, and an item with a blocker takes it from a second read
+// made after admission.
+// ---------------------------------------------------------------------------
+
+const ANSWERED = {
+  id: 'd-1', decisionNumber: 3, question: 'Which store?', block: '1 Redis\n2 Postgres', link: 'blocks',
+  answer: { body: '2 because it must last', author: 'dana', createdAt: 't', relayedBy: null }, recordId: null,
+};
+
+test('REQ-08: issueLikeFromCanonical carries affectedByDecisions, and an absent or malformed one is empty', () => {
+  const base = { id: 'wi-d', project: PROJECT, display_name: 'X', status: 'ready', comments: [] };
+  assert.deepEqual(issueLikeFromCanonical({ ...base, affectedByDecisions: [ANSWERED] }).affectedByDecisions, [ANSWERED]);
+  assert.deepEqual(issueLikeFromCanonical(base).affectedByDecisions, []);
+  assert.deepEqual(issueLikeFromCanonical({ ...base, affectedByDecisions: null }).affectedByDecisions, []);
+});
+
+const blockedLink = id => ({ link_type: 'blocks', from_work_item_id: 'd-1', to_work_item_id: id });
+
+test('REQ-08: an item with a blocker takes only the array from a second full read', async (t) => {
+  const first = {
+    id: 'wi-b', project: PROJECT, type: 'task', status: 'ready', assignee_agent_id: 'backend-agent',
+    display_name: 'First', description: 'first description', comments: [], links: [blockedLink('wi-b')],
+  };
+  const reads = [];
+  t.mock.method(canonicalWorkItems, 'getWorkItem', async (id, opts) => {
+    reads.push([id, opts]);
+    return { ...first, display_name: 'Second', description: 'second description', affectedByDecisions: [ANSWERED] };
+  });
+  t.mock.method(canonicalWorkItems, 'getMode', async () => ({ mode: 'local', jiraProjectKey: null }));
+
+  const issueLike = await preparedIssueLike(first, { dispatch: {} });
+
+  assert.deepEqual(reads, [['wi-b', { full: true }]]);
+  assert.deepEqual(issueLike.affectedByDecisions, [ANSWERED]);
+  assert.equal(issueLike.summary, 'First', 'everything else stays from the first read');
+  assert.equal(issueLike.description, 'first description');
+});
+
+test('REQ-08: a second read without the key gives an empty array, and one that finds no item keeps the first', async (t) => {
+  const first = {
+    id: 'wi-b2', project: PROJECT, type: 'task', status: 'ready', assignee_agent_id: 'backend-agent',
+    display_name: 'X', comments: [], links: [blockedLink('wi-b2')], affectedByDecisions: [ANSWERED],
+  };
+  t.mock.method(canonicalWorkItems, 'getMode', async () => ({ mode: 'local', jiraProjectKey: null }));
+  const answer = { value: { ...first, affectedByDecisions: undefined } };
+  t.mock.method(canonicalWorkItems, 'getWorkItem', async () => answer.value);
+  assert.deepEqual((await preparedIssueLike(first, { dispatch: {} })).affectedByDecisions, []);
+  answer.value = null;
+  assert.deepEqual((await preparedIssueLike(first, { dispatch: {} })).affectedByDecisions, [ANSWERED]);
+});
+
+test('REQ-08: an item with no blocker, or only a link it is the blocker of, is not read again', async (t) => {
+  t.mock.method(canonicalWorkItems, 'getMode', async () => ({ mode: 'local', jiraProjectKey: null }));
+  const reads = [];
+  t.mock.method(canonicalWorkItems, 'getWorkItem', async id => { reads.push(id); return null; });
+  for (const links of [undefined, [], [{ link_type: 'blocks', from_work_item_id: 'wi-n', to_work_item_id: 'other' }],
+    [{ link_type: 'relates-to', from_work_item_id: 'd-1', to_work_item_id: 'wi-n' }]]) {
+    const full = {
+      id: 'wi-n', project: PROJECT, type: 'task', status: 'ready', assignee_agent_id: 'backend-agent',
+      display_name: 'X', comments: [], links, affectedByDecisions: [{ ...ANSWERED, link: 'relates-to' }],
+    };
+    assert.deepEqual((await preparedIssueLike(full, { dispatch: {} })).affectedByDecisions, [{ ...ANSWERED, link: 'relates-to' }]);
+  }
+  assert.deepEqual(reads, []);
+});
+
+test('REQ-08: the dispatch of an item that a decision affects carries the section in its prompt', async (t) => {
+  t.mock.method(canonicalWorkItems, 'getWorkItem', async () => ({
+    id: 'wi-dp', project: PROJECT, type: 'task', status: 'ready', assignee_agent_id: 'backend-agent',
+    display_name: 'X', description: 'desc', comments: [], affectedByDecisions: [{ ...ANSWERED, link: 'relates-to' }],
+  }));
+  t.mock.method(canonicalWorkItems, 'getMode', async () => ({ mode: 'local', jiraProjectKey: null }));
+  const dispatched = [];
+  t.mock.method(handlers, 'dispatchTask', async (issue, agent, opts) => {
+    dispatched.push(opts.promptFactory({ id: issue.key, contextId: issue.key }, { messageId: 'm-dp' }));
+  });
+
+  await maybeDispatch('wi-dp', { messageId: 'env-dp' });
+
+  assert.equal(dispatched.length, 1);
+  assert.match(dispatched[0], /## DECISIONS THAT AFFECT THIS TASK/);
+  assert.match(dispatched[0], /### Decision 3: Which store\?/);
+  assert.match(dispatched[0], /^2 because it must last$/m);
 });

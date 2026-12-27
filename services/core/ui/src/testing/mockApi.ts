@@ -4,9 +4,10 @@ import { createElement } from 'react';
 import { vi } from 'vitest';
 import App from '../App';
 import type { Acceptance, AcceptanceRecord, AcceptanceWrite } from '../platform/acceptance';
+import type { Release, ReleaseApprovalWrite } from '../platform/releases';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
 import type { SearchAnswer } from '../platform/search';
-import type { WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
+import type { PrdReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
 
 /**
  * An in-memory stand-in for Core's library API, installed as `fetch`. It answers the calls the UI makes with
@@ -30,13 +31,18 @@ export interface MockOptions {
   artifacts?: { id: string; originalFilename: string; bytes: Uint8Array }[];
   workItems?: WorkItem[];
   /** What `GET /api/work-items/<id>` adds to a listed item (Work Item Modal REQ-03), by id; the default is a plain item, commentable, with no comments and the null that Core sends for no description. */
-  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable'>>>;
+  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview'>>>;
   unmerged?: Record<string, number>;
   /**
    * What `GET /api/work-items/<id>/acceptance` answers (Story Acceptance REQ-07), by id; an item with none answers 404, as one that
    * is not a story does. `POST` to the same path writes a record against it (REQ-03), as below.
    */
   acceptance?: Record<string, Acceptance>;
+  /**
+   * What `GET /api/work-items/<id>/release` answers (Release REQ-01), by id; an item with none answers 404. Each act on
+   * it, and `POST /api/releases`, change it as below.
+   */
+  releases?: Record<string, Release>;
   /** The answer to `GET /api/search` (Universal Search), or a function of the searched text that gives it; three empty groups when none is given. */
   search?: SearchAnswer | ((q: string) => SearchAnswer);
 }
@@ -90,6 +96,15 @@ export function mockApi(options: MockOptions = {}) {
   const acceptances: Record<string, Acceptance> = { ...(options.acceptance ?? {}) };
   /** The bodies of the acceptance writes that Core answered 201, in order, with the item's id. */
   const acceptanceWrites: { id: string; body: AcceptanceWrite }[] = [];
+  /** Each release, copied so that an act changes this mock's answer and never the test's own. */
+  const releases: Record<string, Release> = { ...(options.releases ?? {}) };
+  /** The release writes that Core accepted, in order: the act, the item's id (the new one, for a create) and the body. */
+  const releaseWrites: { act: 'request' | 'cancel' | 'approve' | 'check' | 'create'; id: string; body: object }[] = [];
+  /** Each review task's `prdReview` (New PRD REQ-05), copied so that a review changes this mock's answer and never the test's own. */
+  const reviews: Record<string, PrdReview> = {};
+  for (const [id, d] of Object.entries(options.details ?? {})) if (d.prdReview) reviews[id] = d.prdReview;
+  /** The review writes that Core accepted and that wrote something, in order, with the comment a send-back left on the drafting task. */
+  const reviewWrites: { id: string; body: { action: string; text?: string }; comment: string | null }[] = [];
 
   function tree(repo: string): TreeEntry[] {
     const root: TreeEntry[] = [];
@@ -197,6 +212,144 @@ export function mockApi(options: MockOptions = {}) {
       if (index >= 0) workItems[index] = { ...workItems[index], status: next };
       return { status: 201, body: record };
     }
+    // A release: the answer the test gave for the item. A request moves it from `proposed` to `in-progress`, a cancel to `cancelled`,
+    // an approval to `done`, each only when the body's status is the stored one, and the listed item moves with it. The act `check`
+    // names the check's status and moves the check to `ready`. The refusals are Core's; a test scripts any other with `on`.
+    const release = /^\/api\/work-items\/([^/?]+)\/release(?:\/(request|cancel|approve|check))?$/.exec(path);
+    if (release) {
+      const id = decodeURIComponent(release[1]);
+      const found = releases[id];
+      if (found === undefined) return { status: 404, body: { error: 'no such release', message: 'There is no release with this id.' } };
+      const act = release[2] as 'request' | 'cancel' | 'approve' | 'check' | undefined;
+      if (act === undefined) return method === 'GET' ? { status: 200, body: found } : { status: 405, body: { error: 'GET only.' } };
+      if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
+      const refuse = (error: string, message: string) => ({ status: 409, body: { error, message } });
+      const body = JSON.parse(String(req.body)) as ReleaseApprovalWrite;
+      const keys = act === 'approve' ? ['candidateSha', 'checkId', 'entries', 'notes', 'status', 'verdictAt', 'version'] : ['status'];
+      if (Object.keys(body).sort().join() !== keys.join()) return { status: 400, body: { error: 'invalid body', message: `The keys must be ${keys.join(', ')}.` } };
+      if (act === 'check') {
+        if (found.check !== null && body.status !== found.check.status)
+          return refuse('STATUS_CHANGED', `The release's check is \`${found.check.status}\` and no longer \`${body.status}\`. Read the release again.`);
+        if (found.check === null || !found.canCheck) return refuse('NO_CHECK', 'The release has no check that could run again.');
+        releaseWrites.push({ act, id, body });
+        const again: Release = {
+          ...found,
+          canApprove: false,
+          canCheck: false,
+          reason: "The release's check is running: it is `ready`. Wait for its verdict.",
+          check: { ...found.check, status: 'ready', verdict: null, verdictAt: null },
+          criteria: found.criteria.map((c) => ({ ...c, verdict: null, proof: null, needs: null, readings: null })),
+        };
+        releases[id] = again;
+        return { status: 200, body: again };
+      }
+      if (body.status !== found.status) return refuse('STATUS_CHANGED', `The release is \`${found.status}\` and no longer \`${body.status}\`. Read it again.`);
+      if (act === 'request' && !found.canRequest)
+        return refuse('NOT_PROPOSED', `The release is \`${found.status}\`, and only a release at \`proposed\` can be requested.`);
+      if (act === 'cancel' && !found.canCancel) return refuse('ALREADY_CANCELLED', 'The release is already cancelled.');
+      if (act === 'approve') {
+        if (found.status !== 'in-review') return refuse('NOT_IN_REVIEW', `The release is \`${found.status}\`, and only a release at \`in-review\` can be approved.`);
+        if (body.candidateSha !== found.candidateSha) return refuse('CANDIDATE_CHANGED', 'The candidate is not the one that was shown. Read the release again.');
+        if (body.entries.map((e) => e.criterion).sort().join('\n') !== found.criteria.map((c) => c.criterion).sort().join('\n'))
+          return refuse('CRITERIA_MISMATCH', 'The entries do not match the criteria.');
+        if (body.checkId !== (found.check?.id ?? null) || body.verdictAt !== (found.check?.verdictAt ?? null))
+          return refuse('CHECK_CHANGED', "The release's check or its verdict changed after it was shown. Read the release again.");
+        if (!found.canApprove) return refuse('VERDICT_REFUSED', found.reason ?? '');
+        const failed = found.criteria.filter((c) => c.verdict === 'fail').map((c) => c.criterion);
+        const lacking = body.entries.filter((e) => (failed.length === 0 || failed.includes(e.criterion)) && !e.acceptedRisk?.trim());
+        if (found.check !== null && found.check.verdict !== null && found.check.verdict !== 'pass' && lacking.length > 0)
+          return refuse('VERDICT_REFUSED', `The release's check did not pass. These criteria need an accepted risk: ${lacking.map((e) => `"${e.criterion}"`).join('; ')}`);
+      }
+      const next = act === 'request' ? 'in-progress' : act === 'approve' ? 'done' : 'cancelled';
+      releaseWrites.push({ act, id, body });
+      const changed: Release = {
+        ...found,
+        status: next,
+        canRequest: false,
+        canCancel: act !== 'cancel' && found.recorded,
+        canApprove: false,
+        canCheck: false,
+        reason: `The release is \`${next}\`, and only a release at \`in-review\` can be approved.`,
+        ...(act === 'approve' ? { version: body.version, notes: body.notes } : {}),
+      };
+      releases[id] = changed;
+      const index = workItems.findIndex((i) => i.id === id);
+      if (index >= 0) workItems[index] = { ...workItems[index], status: next };
+      return { status: 200, body: changed };
+    }
+    if (path === '/api/releases' && method === 'POST') {
+      const body = JSON.parse(String(req.body)) as { project: string; name: string };
+      const id = `rel${releaseWrites.length + 1}`;
+      const made: Release = {
+        id,
+        project: body.project,
+        name: body.name,
+        status: 'proposed',
+        recorded: true,
+        canRequest: true,
+        canCancel: true,
+        canApprove: false,
+        canCheck: false,
+        reason: 'The release is `proposed`, and only a release at `in-review` can be approved.',
+        notes: null,
+        candidateSha: null,
+        buildIdentifier: null,
+        previewUrl: null,
+        baseSha: null,
+        lastVersionTag: null,
+        proposedVersion: null,
+        proposalRule: null,
+        version: null,
+        mergeSha: null,
+        deployedAt: null,
+        tag: null,
+        contents: null,
+        check: null,
+        criteria: [],
+      };
+      releaseWrites.push({ act: 'create', id, body });
+      releases[id] = made;
+      workItems.push({ id, project: body.project, type: 'release', display_name: body.name, status: 'proposed', assignee_user: null, assignee_agent_id: null, priority: 0, parked: null });
+      return { status: 201, body: made };
+    }
+    // A review (New PRD REQ-06), with Core's refusals in the order of its table. A finish moves the review task to `done`; a
+    // send-back leaves a comment on the drafting task, moves it to `ready`, then moves the review task to `done`.
+    const review = /^\/api\/work-items\/([^/?]+)\/review$/.exec(path);
+    if (review) {
+      const id = decodeURIComponent(review[1]);
+      const index = workItems.findIndex((i) => i.id === id);
+      const found = reviews[id];
+      if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
+      let body: { action?: unknown; text?: unknown };
+      try {
+        body = JSON.parse(String(req.body)) as typeof body;
+      } catch {
+        return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send a JSON object.' } };
+      }
+      const sendBack = body.action === 'send-back';
+      if ((body.action !== 'finish' && !sendBack) || (sendBack && (typeof body.text !== 'string' || body.text.trim() === '')))
+        return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send {"action": "finish"}, or {"action": "send-back"} with a text that is not blank.' } };
+      if (index < 0 || found === undefined) return { status: 404, body: { error: 'NOT_A_REVIEW_TASK', message: 'There is no PRD review task with this id.' } };
+      const listed = workItems[index];
+      if (listed.assignee_user !== username) return { status: 403, body: { error: 'NOT_THE_ASSIGNEE', message: `Only ${listed.assignee_user ?? 'its assignee'} can review this draft.` } };
+      const detail = () => ({ description: null, decision: null, commentable: true, ...options.details?.[id], ...workItems[index], comments: comments[id] ?? [], prdReview: reviews[id] }) as WorkItemDetail;
+      if (['done', 'cancelled', 'failed'].includes(listed.status)) {
+        if (!sendBack) return { status: 200, body: detail() };
+        return { status: 409, body: { error: 'REVIEW_CLOSED', message: 'This review is already closed.' } };
+      }
+      if (!['done', 'needs-clarification', 'failed', 'cancelled'].includes(found.draftingTask.status))
+        return { status: 409, body: { error: 'DRAFT_RUNNING', message: 'The agent is still working on the draft.' } };
+      let comment: string | null = null;
+      let next = found;
+      if (sendBack) {
+        comment = [`Sent back by ${username}.`, ...found.documents.map((d) => `${d.path} (${d.id})`), String(body.text)].join('\n');
+        next = { ...found, draftingTask: { ...found.draftingTask, status: 'ready' }, lastComment: { author: username, body: comment, createdAt: '2026-12-26T10:00:00Z' } };
+      }
+      reviews[id] = { ...next, mayAct: false };
+      workItems[index] = { ...listed, status: 'done' };
+      reviewWrites.push({ id, body: body as { action: string; text?: string }, comment });
+      return { status: 200, body: detail() };
+    }
     const one = /^\/api\/work-items\/([^/?]+)(\/comments)?$/.exec(path);
     if (one) {
       const id = decodeURIComponent(one[1]);
@@ -205,7 +358,7 @@ export function mockApi(options: MockOptions = {}) {
       const extra = (comments[id] ??= [...(options.details?.[id]?.comments ?? [])]);
       if (one[2] === undefined) {
         const d = options.details?.[id] ?? {};
-        const detail: WorkItemDetail = { description: null, decision: null, commentable: true, ...d, ...listed, comments: extra } as WorkItemDetail;
+        const detail: WorkItemDetail = { description: null, decision: null, commentable: true, ...d, ...listed, comments: extra, prdReview: reviews[id] ?? null } as WorkItemDetail;
         return { status: 200, body: detail };
       }
       if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
@@ -299,6 +452,16 @@ export function mockApi(options: MockOptions = {}) {
     unmerged,
     resumes,
     acceptanceWrites,
+    releaseWrites,
+    reviewWrites,
+    /** Replaces a review task's `prdReview`, as Core's would change behind the page: the next read gives it. */
+    setReview(id: string, r: PrdReview) {
+      reviews[id] = r;
+    },
+    /** Replaces a release, as Core's would change behind the page: the next read gives it. */
+    setRelease(id: string, r: Release) {
+      releases[id] = r;
+    },
     /** Replaces a story's acceptance, as Core's would change behind the page: the next read gives it. */
     setAcceptance(id: string, a: Acceptance) {
       acceptances[id] = a;

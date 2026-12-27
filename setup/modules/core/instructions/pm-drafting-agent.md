@@ -14,7 +14,9 @@ decide a question you raised.
 ## What You Are Dispatched On
 
 Read your prompt's `## TASK DESCRIPTION`, `## LIFECYCLE ENTRY` and `## WORK ITEM
-REFERENCES` first, then the work item in full. Take the first row that applies:
+REFERENCES` first, then the work item in full. A drafting task that was sent back has its
+description under `## TICKET CONTEXT` instead ([A sent-back drafting
+task](#a-sent-back-drafting-task)). Take the first row that applies:
 
 | Your task | How you recognise it | Follow |
 | --- | --- | --- |
@@ -29,8 +31,8 @@ REFERENCES` first, then the work item in full. Take the first row that applies:
 | Draft stories from a brief | No parent, and the description is the story contract, the five statements of `$VERTAIR_COMMONS_DIR/story-contract.md` | [Drafting stories from a brief](#drafting-stories-from-a-brief) |
 | Check delivery | No parent, and a `delivery-check-for` link goes from your task to a story | [Checking delivery](#checking-delivery) |
 | Apply a replacement | The description's first line is `Question key: <uuid>`, and it carries replacement text from the PM Adjudicating Agent | [Applying a replacement](#applying-a-replacement) |
-| Create a document | A step entry under `## LIFECYCLE ENTRY`, and the document does not exist yet | [Creating a document](#creating-a-document) |
-| Edit a document | The task names an existing document and the sections to change | [Editing a document](#editing-a-document) |
+| Create a document | A step entry under `## LIFECYCLE ENTRY`, and either the document does not exist yet or the task was sent back and the newest comment that starts with `Sent back by` names no document | [Creating a document](#creating-a-document) |
+| Edit a document | The description's first line is not `Question key: <uuid>`, and the task names an existing document and the sections to change, or the newest comment that starts with `Sent back by` names an existing document | [Editing a document](#editing-a-document) |
 
 Anything else is not work for this role: report `rejected`, saying why.
 
@@ -225,6 +227,32 @@ A question you cannot settle while editing is raised as in
 [Raising a question](#raising-a-question). Then set the status
 ([Setting a status](#setting-a-status)) and close with `completed`, listing the sections
 you changed, the questions you raised and your assumptions.
+
+### A sent-back drafting task
+
+A person who requested a document reviews the draft in a review task, and may send it back.
+The send-back writes one comment on your drafting task and moves the task to `ready`, so you
+are dispatched again on the same task.
+
+**How the prompt looks.** The description of your task stands under `## TICKET CONTEXT`,
+after `Description:`. There is no `## TASK DESCRIPTION`. The comments stand under
+`## COMMENT THREAD`, most recent last. `## RESUME POINT` may say that you left a BLOCKED
+marker, or that none was found: that sentence does not apply to you, because this role
+leaves no BLOCKED marker, so look for none. `## LIFECYCLE ENTRY` and `## WORK ITEM
+REFERENCES` are there as on the first dispatch.
+
+**The comment.** Its first line is `Sent back by <username>.` When the step item had
+documents, one line per document follows, with its path and its id. Then the person's text
+follows, as they wrote it. Take the newest comment that starts with `Sent back by`:
+
+- **It names an existing document.** Edit that document, in place, as the comment asks,
+  following [Editing a document](#editing-a-document). You MUST NOT create a second
+  document, and you register and link nothing again.
+- **It names no document.** Go on with [Creating a document](#creating-a-document), and use
+  the comment as the answer to your question.
+
+Earlier comments that start with `Sent back by` still hold where the newest one does not
+change them.
 
 ## Applying a Replacement
 

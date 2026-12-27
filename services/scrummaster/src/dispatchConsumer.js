@@ -40,9 +40,10 @@ const { resolveDispatch } = require('./dispatchResolver');
 const admission = require('./admission');
 const rework = require('./rework');
 const storyChecks = require('./storyChecks');
+const releaseChecks = require('./releaseChecks');
 const { criteriaOf } = require('./criteria');
 const {
-  QUALITY_ENGINEER_ID, VERIFY_PULL_REQUEST, VERIFY_STORY, PULL_REQUEST_URL, isVerifyItem, verificationOf,
+  QUALITY_ENGINEER_ID, VERIFY_PULL_REQUEST, VERIFY_STORY, VERIFY_RELEASE, PULL_REQUEST_URL, isVerifyItem, verificationOf,
 } = require('./verifications');
 
 const consumers = [];
@@ -131,7 +132,20 @@ function issueLikeFromCanonical(full, mode = null) {
       ? { artifactId: full.specification_link.artifact_id, requirementId: full.specification_link.requirement_id }
       : null,
     artifactLinks: (full.artifact_links || []).map(l => l.artifact_id),
+    // Decisions in the UI REQ-08: the answered decisions that affect the item,
+    // from Core's full read. An absent array is an empty one.
+    affectedByDecisions: affectedByDecisionsOf(full),
   };
+}
+
+function affectedByDecisionsOf(full) {
+  return Array.isArray(full && full.affectedByDecisions) ? full.affectedByDecisions : [];
+}
+
+// Whether the read shows a `blocks` link to the item: the item admission reads
+// the blockers of (admission.js's readBlockers).
+function hasBlockerLink(full) {
+  return (full.links || []).some(link => link.link_type === 'blocks' && String(link.to_work_item_id) === String(full.id));
 }
 
 // Whether every dispatch of the work item gets the full task prompt. The
@@ -308,7 +322,7 @@ async function reportNotDispatched(full, refusalKey, reason) {
 }
 
 // The Quality Engineer's dispatch (Quality Engineer REQ-02). Its work item is a
-// story whose summary names what to verify, in one of two forms, and the form
+// story whose summary names what to verify, in one of three forms, and the form
 // gives the `Pin` the runtime builds its verifier snapshot at:
 //
 //   Verify pull request: https://github.com/<owner>/<repo>/pull/<number>
@@ -318,17 +332,23 @@ async function reportNotDispatched(full, refusalKey, reason) {
 //   Verify story: <work item id>
 //     -> the commit that Beta runs, for a work item of the project (Story Gate
 //        REQ-04), and dev where an external tracker holds the status
+//   Verify release: <release id>
+//     -> the candidate of a release of the project (Release Candidate Verdict
+//        REQ-03)
 //
 // Returns undefined for any other agent (no `Pin`: Agent Runtime REQ-12),
 // null when the work item is refused (the comment saying why is posted,
 // keyed by `refusalKey`, so a redelivery posts no second comment), or
-// `{ pin }`, with the deployment record as `beta` for a story check. No empty-criteria check is made here: Core refuses to move a story
+// `{ pin }`, with the deployment record as `beta` for a story check and the
+// release's detail as `release` for a release check. No empty-criteria check of
+// the item itself is made here: Core refuses to move a story
 // out of `proposed` while its acceptance criteria field is empty.
 const fs = require('fs');
 const path = require('path');
 
 const EXPECTED_FORMS = 'the summary must be `Verify pull request: https://github.com/<owner>/<repo>/pull/<number>`, '
-  + 'for a pull request of this project\'s repository, or `Verify story: <work item id>`';
+  + 'for a pull request of this project\'s repository, `Verify story: <work item id>`, '
+  + 'or `Verify release: <release id>`, for a release of this project with a recorded candidate and acceptance criteria';
 
 async function prepareQualityEngineerDispatch(full, refusalKey) {
   if (full.assignee_agent_id !== QUALITY_ENGINEER_ID) return undefined;
@@ -347,6 +367,17 @@ async function prepareQualityEngineerDispatch(full, refusalKey) {
     }
     if ((await canonicalWorkItems.getMode(full.project)).mode === 'jira') return { pin: 'dev' };
     return prepareStoryCheck(full, refusalKey);
+  }
+
+  const named = VERIFY_RELEASE.exec(summary);
+  if (named) {
+    const target = await canonicalWorkItems.getWorkItem(named[1], { full: true });
+    const release = target && target.type === 'release' && target.project === full.project ? target.releaseDetail : null;
+    if (release && /^[0-9a-f]{40}$/.test(release.candidate_sha) && (release.criteria || []).length > 0) {
+      return { pin: release.candidate_sha, release };
+    }
+    await reportNotDispatched(full, refusalKey, `\`${named[1]}\` is not a release of project ${full.project} with a recorded candidate and acceptance criteria. ${EXPECTED_FORMS[0].toUpperCase()}${EXPECTED_FORMS.slice(1)}.`);
+    return null;
   }
 
   const pull = VERIFY_PULL_REQUEST.exec(summary);
@@ -612,6 +643,7 @@ async function passGate(full, refusalKey, attempt) {
     agent,
     pm,
     beta,
+    release: verifier && verifier.release,
     dispatch: resolution.dispatch,
     effectiveConfiguration: resolution.effectiveConfiguration,
     admission: { attempt, move: admitted.move },
@@ -622,9 +654,20 @@ async function passGate(full, refusalKey, attempt) {
 // `## DISPATCH` block's terms and, for a PM Agent, its own sections.
 async function preparedIssueLike(full, prepared) {
   const issueLike = await issueLikeFor(full);
+  // The first read is older than admission's read of the blockers, so a
+  // decision that closed between the two, and so released the item, is not in
+  // its array. When the item has a blocker, it is read once more, after
+  // admission, and only the array is taken from that read; everything else in
+  // the prompt stays from the first (Decisions in the UI REQ-08). A second
+  // read that finds no item keeps the first read's array.
+  if (hasBlockerLink(full)) {
+    const again = await canonicalWorkItems.getWorkItem(full.id, { full: true });
+    if (again) issueLike.affectedByDecisions = affectedByDecisionsOf(again);
+  }
   issueLike.dispatch = prepared.dispatch;
   if (prepared.pm) issueLike.pm = prepared.pm;
   if (prepared.beta) issueLike.beta = prepared.beta;
+  if (prepared.release) issueLike.release = prepared.release;
   // The description of ScrumMaster's own verification names the commit and
   // quotes the builder, so its prompt carries it (Pull Request Verification
   // REQ-09).
@@ -998,6 +1041,7 @@ async function routeReleaseEvent(data, projectName, messageId) {
   if (kind === 'requested') {
     await handlers.handleReleaseRequested(ref, { messageId });
   } else if (kind === 'abandoned') {
+    await releaseChecks.cancelCheck(projectName, workItemId);
     await handlers.handleReleaseAbandoned(ref, { messageId });
   } else if (kind === 'done') {
     await handlers.handleDone(ref, { messageId });
@@ -1039,6 +1083,11 @@ async function handleWorkItemEventEnvelope(envelope, projectName) {
 
   if (eventType === 'work_item.story_check_due') {
     await storyChecks.startCheck(projectName, data, envelope.createdAt);
+    return;
+  }
+
+  if (eventType === 'work_item.release_candidate_recorded') {
+    await releaseChecks.startCheck(projectName, data);
     return;
   }
 

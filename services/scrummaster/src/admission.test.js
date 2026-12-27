@@ -2071,3 +2071,134 @@ test('REQ-01: an offer pass removes the flight of an item that finished, also wh
   await offerHeldWork(PROJECT);
   assert.deepEqual(Object.keys(w.records('flights')), ['W']);
 });
+
+// ---------------------------------------------------------------------------
+// Decisions in the UI REQ-07, REQ-08 — closing a decision is the one trigger,
+// and the item it affects is dispatched with its answer.
+// ---------------------------------------------------------------------------
+
+// Core's full read with `affectedByDecisions`: every decision with the stored
+// status `done` and an answer that links to the item. `afterRead` runs once
+// an item has been read, so a test can close a decision between two reads.
+function withDecisions(t, w) {
+  const read = canonicalWorkItems.getWorkItem;
+  w.reads = [];
+  w.afterRead = null;
+  t.mock.method(canonicalWorkItems, 'getWorkItem', async (id, opts) => {
+    w.reads.push(id);
+    const full = withAffected(await read(id, opts), id);
+    if (w.afterRead) w.afterRead(id);
+    return full;
+  });
+  const withAffected = (full, id) => {
+    if (!full || full.type === 'decision') return full;
+    const affected = Object.values(w.items)
+      .filter(d => d.type === 'decision' && d.status === 'done' && d.answer)
+      .flatMap(d => d.links
+        .filter(l => ['blocks', 'relates-to'].includes(l.link_type) && l.from_work_item_id === d.id && l.to_work_item_id === id)
+        .map(l => ({
+          id: d.id, decisionNumber: d.decisionNumber, question: d.display_name, block: d.description,
+          link: l.link_type, answer: d.answer, recordId: null,
+        })));
+    return affected.length > 0 ? { ...full, affectedByDecisions: affected } : full;
+  };
+  return w;
+}
+
+function decision(w, id, number) {
+  w.add(id, {
+    type: 'decision', agent: null, status: 'in-review', decisionNumber: number,
+    display_name: `Question ${number}?`, description: `1 Keep it\n2 Change it to ${number}`,
+    answer: { body: `2 because ${number} is better`, author: 'dana', createdAt: 't', relayedBy: null },
+  });
+}
+
+function relate(w, id, by) {
+  for (const end of [id, by]) w.items[end].links.push({ link_type: 'relates-to', from_work_item_id: by, to_work_item_id: id });
+}
+
+const close = async (w, id) => { w.move(id, 'done'); await statusChanged(id); };
+const promptOf = (w, id) => w.sent.filter(message => message.id === id).map(message => message.prompt);
+
+test('Decisions REQ-07, REQ-08: a ready item is held behind an open decision, and its close dispatches it once, with the answer', async t => {
+  const w = withDecisions(t, world(t));
+  decision(w, 'D', 4);
+  w.add('B', { files: ['src/b/'] });
+  w.block('B', 'D');
+  await arrive('B');
+  assert.equal(w.sentTo('B'), 0);
+  assert.ok(w.hold('B'));
+
+  await close(w, 'D');
+  assert.equal(w.sentTo('B'), 1);
+  const [prompt] = promptOf(w, 'B');
+  assert.match(prompt, /## DECISIONS THAT AFFECT THIS TASK/);
+  assert.match(prompt, /### Decision 4: Question 4\?/);
+  assert.match(prompt, /^2 Change it to 4$/m);
+  assert.match(prompt, /^2 because 4 is better$/m);
+
+  // The record task closes the decision again later: nothing changes.
+  await statusChanged('D');
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('B'), 1);
+});
+
+test('Decisions REQ-08: a decision that closes after the first read of the item and before admission reads its blockers is in the prompt', async t => {
+  const w = withDecisions(t, world(t));
+  decision(w, 'D', 5);
+  w.add('B', { files: ['src/b/'] });
+  w.block('B', 'D');
+  w.afterRead = id => { if (id === 'B') { w.move('D', 'done'); w.afterRead = null; } };
+
+  await arrive('B');
+
+  assert.equal(w.sentTo('B'), 1, 'admission reads the decision as done and lets the item go');
+  const [prompt] = promptOf(w, 'B');
+  assert.match(prompt, /### Decision 5: Question 5\?/);
+  assert.match(prompt, /^2 because 5 is better$/m);
+});
+
+test('Decisions REQ-07, REQ-08: a relates-to decision holds nothing, and only a closed one is in the prompt', async t => {
+  const w = withDecisions(t, world(t));
+  decision(w, 'D', 6);
+  w.add('B', { files: ['src/b/'] });
+  relate(w, 'B', 'D');
+  const reads = w.reads.length;
+  await arrive('B');
+  assert.equal(w.sentTo('B'), 1, 'dispatched without waiting');
+  assert.doesNotMatch(promptOf(w, 'B')[0], /DECISIONS THAT AFFECT/, 'an open decision is absent');
+  assert.equal(w.reads.slice(reads).filter(id => id === 'B').length, 1, 'an item with no blocker is read once');
+
+  await close(w, 'D');
+  assert.equal(w.sentTo('B'), 1, 'its close starts nothing');
+
+  decision(w, 'E', 7);
+  w.add('C', { files: ['src/c/'] });
+  relate(w, 'C', 'E');
+  w.move('E', 'done');
+  await arrive('C');
+  assert.match(promptOf(w, 'C')[0], /### Decision 7: Question 7\?[\s\S]*Link: this decision relates to this task\./);
+});
+
+test('Decisions REQ-07: an item that has already started is not dispatched again by the close of a decision that blocks it', async t => {
+  const w = withDecisions(t, world(t));
+  w.add('B', { files: ['src/b/'] });
+  await arrive('B');
+  assert.equal(w.sentTo('B'), 1);
+  decision(w, 'D', 8);
+  w.block('B', 'D');
+  await close(w, 'D');
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('B'), 1);
+  assert.equal(w.items.B.status, 'in-progress');
+});
+
+test('Decisions REQ-08: an item that no decision affects is dispatched with the prompt it had before', async t => {
+  const w = withDecisions(t, world(t));
+  w.add('Y', { status: 'done' });
+  w.add('B', { files: ['src/b/'] });
+  w.block('B', 'Y');
+  await arrive('B');
+  assert.equal(w.sentTo('B'), 1);
+  assert.doesNotMatch(promptOf(w, 'B')[0], /DECISIONS THAT AFFECT/);
+});

@@ -1723,10 +1723,22 @@ async function handleCreatePersonTask(data, { workItemId, project, pmActor, ctx 
       toWorkItemId: ids.personTaskId,
       linkType: 'records',
     }, { dedupeKey: `${ctx.messageId}:records-link` });
+    // Decisions in the UI REQ-03: the open decision relates to the step item
+    // the message names as its parent. Not `blocks`: nothing waits for the
+    // decision, whose answer comes back as a new task (REQ-17).
+    await canonicalWorkItems.publishCommand(ctx.projectName, {
+      command: 'createLink',
+      actor: pmActor,
+      fromWorkItemId: ids.personTaskId,
+      toWorkItemId: data.parentId,
+      linkType: 'relates-to',
+    }, { dedupeKey: `${ctx.messageId}:affects-link` });
   }
   console.log(
     `[gateway] create_person_task from ${workItemId}: ${ids.personTaskId} for "${data.assigneeUser}"` +
-    (withRecordTask ? `, record task ${ids.recordTaskId} linked to it by "records"` : '')
+    (withRecordTask
+      ? `, record task ${ids.recordTaskId} linked to it by "records", related to ${data.parentId} by "relates-to"`
+      : '')
   );
   return ids;
 }

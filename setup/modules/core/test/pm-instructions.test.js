@@ -1,8 +1,10 @@
 // The rules the PM Agents' instruction files must state: the Drafting Agent
-// names a Feature Specification's governing PRD (Governing PRD Link REQ-08),
-// and the Adjudicating Agent records a relayed answer and an outside session's
-// decision (Decision Card REQ-11). A test reads the section the agent follows
-// for that step, so a rule in the wrong place fails.
+// names a Feature Specification's governing PRD (Governing PRD Link REQ-08)
+// and edits a draft a person sent back (New PRD REQ-07), and the Adjudicating
+// Agent records a relayed answer and an outside session's decision (Decision
+// Card REQ-11) and finds the requester when no version item is above (New PRD
+// REQ-07). A test reads the section the agent follows for that step, so a rule
+// in the wrong place fails.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -81,4 +83,67 @@ test('adjudicating: an own answer is recorded as an added option, chosen, and cl
   assert.match(step, /read it back and close the open decision as in 2a/);
   assert.match(step, /its description quotes the own answer verbatim after the replacement text/);
   assert.match(step, /You MUST NOT change the own answer's text, in the record or in that quotation, and MUST NOT match it to a similar option/);
+});
+
+// The rows of the Drafting Agent's dispatch table, by the name in their first cell.
+function dispatchRows() {
+  const text = fs.readFileSync(path.join(dir, DRAFTING), 'utf8');
+  const lines = text.slice(text.indexOf('| Your task | How you recognise it | Follow |')).split('\n');
+  const rows = lines.slice(2, lines.findIndex(line => !line.startsWith('|')));
+  return Object.fromEntries(rows.map(row => row.split(' | ').slice(0, 2).map(cell => cell.replace(/^\| /, ''))));
+}
+
+test('drafting: a sent-back draft that names a document is edited, one that names none is created (New PRD REQ-07)', () => {
+  const rows = dispatchRows();
+  assert.match(rows['Edit a document'], /or the newest comment that starts with `Sent back by` names an existing document$/);
+  assert.match(rows['Create a document'], /either the document does not exist yet or the task was sent back and the newest comment that starts with `Sent back by` names no document$/);
+  const step = part(DRAFTING, '### A sent-back drafting task', '## Applying a Replacement');
+  assert.match(step, /\*\*It names an existing document\.\*\* Edit that document, in place, as the comment asks/);
+  assert.match(step, /You MUST NOT create a second document/);
+  assert.match(step, /\*\*It names no document\.\*\* Go on with \[Creating a document\]\(#creating-a-document\), and use the comment as the answer to your question/);
+  assert.match(step, /Earlier comments that start with `Sent back by` still hold where the newest one does not change them/);
+});
+
+test('drafting: a sent-back task\'s prompt has its description under TICKET CONTEXT and a BLOCKED sentence that does not apply (New PRD REQ-07)', () => {
+  const step = part(DRAFTING, '### A sent-back drafting task', '## Applying a Replacement');
+  assert.match(step, /The description of your task stands under `## TICKET CONTEXT`, after `Description:`\. There is no `## TASK DESCRIPTION`/);
+  assert.match(step, /may say that you left a BLOCKED marker, or that none was found: that sentence does not apply to you/);
+  assert.match(part(DRAFTING, '## What You Are Dispatched On', '| Your task |'), /sent back has its description under `## TICKET CONTEXT` instead \(\[A sent-back drafting task\]\(#a-sent-back-drafting-task\)\)/);
+});
+
+test('drafting: each task of a requested PRD matches exactly one row of the dispatch table (New PRD REQ-07)', () => {
+  const rows = dispatchRows();
+  assert.equal(Object.keys(rows).length, 13, 'the table has its thirteen rows');
+  // The drafting task has a parent, the step item, and the name
+  // `Draft Major-version PRD: <title>`: no row for a parentless task or for a
+  // display-name prefix takes it.
+  const name = 'Draft Major-version PRD: Work in the UI';
+  let prefixes = 0;
+  for (const [row, recognise] of Object.entries(rows)) {
+    if (/^No parent/.test(recognise)) continue;
+    const prefix = recognise.match(/^The display name starts with `([^`]+)`$/);
+    if (prefix) prefixes += 1;
+    if (prefix) assert.ok(!name.startsWith(prefix[1]), `${row} does not take the drafting task`);
+  }
+  assert.equal(prefixes, 5, 'the five audit rows are read');
+  assert.match(rows['Open a version'], /says this is an `"Open version"` task$/);
+  assert.match(rows['Open a feature'], /says this is an `"Open feature"` task$/);
+  // Its first dispatch, and a send-back that names no document, are Create;
+  // a send-back that names an existing document is Edit, and Create's first
+  // condition then fails because that document exists.
+  assert.match(rows['Create a document'], /names no document$/);
+  assert.match(rows['Edit a document'], /names an existing document$/);
+  // A replacement task under it starts with `Question key:`, and Edit leaves
+  // that task to Apply a replacement.
+  assert.match(rows['Apply a replacement'], /^The description's first line is `Question key: <uuid>`/);
+  assert.match(rows['Edit a document'], /^The description's first line is not `Question key: <uuid>`, and /);
+});
+
+test('adjudicating: without a version item, the requester is the first actor of the topmost step item (New PRD REQ-07)', () => {
+  const step = part(ADJUDICATING, '## Who Answers', '## Adjudicating a Question');
+  const [version, fallback, unassignable] = ['the work item whose `type` is `version`', 'When there is no version item above it', 'That actor is not an assignable user'].map(s => step.indexOf(s));
+  assert.ok(version !== -1 && version < fallback && fallback < unassignable, 'the version item first, then the step item, then the rule for an actor who cannot be assigned');
+  assert.match(step, /take the `actor` of the first `history` row of the topmost step item instead: the highest item on that walk whose `type` starts with `urn:vertair:ontology:`/);
+  assert.match(step, /That actor is the requester/);
+  assert.match(step, /create no open decision, and report `input-required`/);
 });
