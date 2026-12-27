@@ -2202,3 +2202,93 @@ test('Decisions REQ-08: an item that no decision affects is dispatched with the 
   assert.equal(w.sentTo('B'), 1);
   assert.doesNotMatch(promptOf(w, 'B')[0], /DECISIONS THAT AFFECT/);
 });
+
+// ---------------------------------------------------------------------------
+// Complete and File a Work Item REQ-05 — an edit does not disturb an agent
+// ---------------------------------------------------------------------------
+
+// A person's edit in the modal: Core changes the stored item and announces it
+// with `work_item.updated`, naming the stored fields it changed, sorted.
+const STORY = { behavior: 'It works.', acceptance_criteria: '- It works.', constraints: '', edge_cases: '', out_of_scope: '' };
+async function edited(w, id, changes) {
+  const { story, ...fields } = changes;
+  if (story) w.items[id].storyDetail = { ...(w.items[id].storyDetail || {}), ...story };
+  Object.assign(w.items[id], fields);
+  const changed = [...Object.keys(story || {}), ...Object.keys(fields)].sort();
+  await handleWorkItemEventEnvelope(envelope('work_item.updated', id, { data: { id, changed } }), PROJECT);
+}
+
+test('Complete and File REQ-05: an edit of an item in flight keeps its status, assignees and flight record, and sends nothing', async t => {
+  for (const status of ['in-progress', 'in-review']) {
+    const w = world(t);
+    w.add('A', { type: 'story', files: ['src/a/'], storyDetail: { ...STORY, constraints: 'Old.' } });
+    await arrive('A');
+    if (status !== 'in-progress') w.move('A', status, { actor: 'backend-agent' });
+    const flight = w.records('flights').A;
+    const before = { sent: w.sent.length, commands: w.commands.length, comments: w.comments('A').length };
+
+    await edited(w, 'A', {
+      story: { acceptance_criteria: '- It works.\n- It is tested.', constraints: '' },
+      writes_files: ['src/a/', 'docs/a.md'],
+      writes_services: ['core'],
+    });
+    await offerHeldWork(PROJECT);
+
+    assert.deepEqual(w.records('flights').A, flight, status);
+    assert.equal(w.sent.length, before.sent, status);
+    assert.equal(w.commands.length, before.commands, status);
+    assert.equal(w.comments('A').length, before.comments, status);
+    assert.equal(w.items.A.status, status);
+    assert.equal(w.items.A.assignee_agent_id, 'backend-agent');
+    assert.equal(w.items.A.assignee_user, null);
+    assert.equal(await inFlight(w, 'A'), true, status);
+  }
+});
+
+test('Complete and File REQ-05: a held subtask starts at the next offer after an edit removes the overlap, and not at the edit', async t => {
+  const removeOverlap = {
+    "the subtask's own list": w => edited(w, 'B', { writes_files: ['src/b/'] }),
+    "the list of the item in flight": w => edited(w, 'A', { writes_files: ['src/elsewhere/'] }),
+  };
+  for (const [whose, edit] of Object.entries(removeOverlap)) {
+    const w = world(t);
+    w.add('P', { type: 'story', status: 'in-progress', agent: null, assignee_user: 'pat' });
+    w.add('A', { files: ['src/a/'] });
+    await arrive('A');
+    w.add('B', { type: 'subtask', parent_id: 'P', files: ['src/a/b.js'] });
+    await arrive('B');
+    const { firstHeldAt } = w.hold('B');
+    assert.equal(w.sentTo('B'), 0, whose);
+
+    await edit(w);
+    assert.equal(w.sentTo('B'), 0, whose);
+    assert.equal(w.hold('B').firstHeldAt, firstHeldAt, whose);
+    assert.deepEqual(w.moves('B'), [], whose);
+
+    await offerHeldWork(PROJECT);
+    assert.equal(w.sentTo('B'), 1, whose);
+    assert.equal(w.hold('B'), undefined, whose);
+    assert.deepEqual(w.moves('B'), ['in-progress'], whose);
+    assert.ok(w.records('flights').B.publishedAt, whose);
+    await offerHeldWork(PROJECT);
+    assert.equal(w.sentTo('B'), 1, whose);
+  }
+});
+
+test('Complete and File REQ-05: after an edit changes the list of an item in flight to `b/`, a second writer of `b/` is held behind it', async t => {
+  const w = world(t);
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A');
+  await edited(w, 'A', { writes_files: ['b/'] });
+  assert.equal(w.sentTo('A'), 1);
+
+  w.add('C', { files: ['b/c.js'] });
+  await arrive('C');
+  assert.equal(w.sentTo('C'), 0);
+  assert.deepEqual(w.hold('C').reasons.map(reason => reason.workItemId), ['A']);
+
+  w.add('D', { files: ['src/a/d.js'] });
+  await arrive('D');
+  assert.equal(w.sentTo('D'), 1);
+  assert.equal(w.hold('D'), undefined);
+});
