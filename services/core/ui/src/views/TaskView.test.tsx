@@ -612,3 +612,37 @@ describe('the New PRD control (New PRD REQ-03)', () => {
     expect(screen.getByLabelText('Folder')).toHaveValue('beta/prds');
   });
 });
+
+describe('the New work item control (Write a Story REQ-04)', () => {
+  test('shows beside New PRD without any work item, and then names no project', async () => {
+    mockApi({ username: 'alice', workItems: [] });
+    renderApp('#/tasks');
+    await screen.findByText('No work items.');
+    const link = screen.getByRole('link', { name: 'New work item' });
+    expect(link).toHaveAttribute('href', '#/new-work-item');
+    expect(link.parentElement).toBe(screen.getByRole('link', { name: 'New PRD' }).parentElement);
+  });
+
+  test("opens the form at #/new-work-item with the board's project", async () => {
+    const { api, user } = await open('#/tasks?project=beta');
+    const link = screen.getByRole('link', { name: 'New work item' });
+    expect(link).toHaveAttribute('href', '#/new-work-item?project=beta');
+    api.on((req) =>
+      req.path === '/api/work-items/new' && req.method === 'GET'
+        ? {
+            status: 200,
+            body: {
+              types: ['story', 'task'],
+              projects: [
+                { project: 'alpha', statuses: ['proposed'], agents: [], people: [], reason: null },
+                { project: 'beta', statuses: ['proposed'], agents: [], people: [], reason: null },
+              ],
+            },
+          }
+        : undefined,
+    );
+    await user.click(link);
+    expect(await screen.findByRole('form', { name: 'New work item' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Project')).toHaveValue('beta');
+  });
+});

@@ -366,10 +366,14 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
         )}
       </FilterPanel>
       {/* The "New PRD" control (New PRD REQ-03): a link to the form, which opens with this project chosen. It does not wait for a
-          project, because a project without work items can need its first PRD. */}
-      <div className="mb-3">
+          project, because a project without work items can need its first PRD. Beside it, "New work item" (Write a Story REQ-04)
+          links to that form in the same way. */}
+      <div className="mb-3 flex flex-wrap gap-2">
         <a href={formatRoute({ view: 'new-prd', project })} className={`${button} inline-flex items-center text-foreground no-underline`}>
           New PRD
+        </a>
+        <a href={formatRoute({ view: 'new-work-item', project })} className={`${button} inline-flex items-center text-foreground no-underline`}>
+          New work item
         </a>
       </div>
       {ready && (

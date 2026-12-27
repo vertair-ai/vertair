@@ -149,3 +149,11 @@ test('the New PRD form has its own route, with the project it opens with', () =>
   expect(formatRoute({ view: 'new-prd' })).toBe('#/new-prd');
   expect(parseHash(formatRoute({ view: 'new-prd', project: 'a b', item: 'w1' }))).toEqual({ view: 'new-prd', project: 'a b', item: 'w1' });
 });
+
+test('the new work item form has its own route, with the project it opens with (Write a Story REQ-04)', () => {
+  expect(parseHash('#/new-work-item')).toEqual({ view: 'new-work-item', project: undefined });
+  expect(parseHash('#/new-work-item?project=alpha')).toEqual({ view: 'new-work-item', project: 'alpha' });
+  expect(formatRoute({ view: 'new-work-item', project: 'a b' })).toBe('#/new-work-item?project=a+b');
+  expect(formatRoute({ view: 'new-work-item' })).toBe('#/new-work-item');
+  expect(parseHash(formatRoute({ view: 'new-work-item', project: 'a b', item: 'w1' }))).toEqual({ view: 'new-work-item', project: 'a b', item: 'w1' });
+});
