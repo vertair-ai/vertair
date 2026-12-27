@@ -316,7 +316,9 @@ def test_req02_an_agent_token_no_library_permission_and_no_csrf_token_are_refuse
     before = counts()
     refused(Client().post(URL, data=json.dumps(story_body()), content_type='application/json',
                           headers=bearer(issue(AGENT).token)), before, 403)
-    refused(create(creator('bob', permitted=False), story_body()), before, 403)
+    # The library permission is checked before the CSRF token, so any token serves.
+    body = refused(create(creator('bob', permitted=False), story_body(), token='any'), before, 403)
+    assert 'artifacts.change_artifact' in body['error']
     refused(creator().post(URL, data=json.dumps(story_body()), content_type='application/json'), before, 403)
 
 
