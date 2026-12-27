@@ -9,7 +9,7 @@ from django.urls import path, re_path
 
 from . import (
     acceptance, activity, chat, decisions, prd_requests, prd_reviews, prototypes, releases, search, semantics,
-    statuses, views, work_items,
+    statuses, views, work_item_changes, work_items,
 )
 
 urlpatterns = [
@@ -22,6 +22,7 @@ urlpatterns = [
     path('api/work-items/<uuid:work_item_id>', work_items.work_item),
     path('api/work-items/<str:work_item_id>/comments', work_items.comment_on_work_item),
     path('api/work-items/<str:work_item_id>/resume', work_items.resume_work_item),
+    path('api/work-items/<str:work_item_id>/change', work_item_changes.change),
     path('api/work-items/<str:work_item_id>/review', prd_reviews.review),
     path('api/work-items/<str:work_item_id>/acceptance', acceptance.acceptance),
     path('api/work-items/<str:work_item_id>/release', releases.read),
