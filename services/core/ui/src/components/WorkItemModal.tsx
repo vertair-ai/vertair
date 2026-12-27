@@ -3,6 +3,8 @@ import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { announceWorkItem, parkedOf, postComment, readWorkItem, type WorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
 import { AcceptancePanel } from './AcceptancePanel';
+import { ItemChange } from './ItemChange';
+import { ItemRecord } from './ItemRecord';
 import { ParkedPanel } from './ParkedPanel';
 import { PrdReviewPanel } from './PrdReviewPanel';
 import { ReleasePanel } from './ReleasePanel';
@@ -44,7 +46,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 function Details({ item }: { item: WorkItemDetail }) {
   const description = item.description ?? '';
-  const assignee = item.assignee_user ?? item.assignee_agent_id ?? 'unassigned';
   return (
     <>
       <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
@@ -54,9 +55,17 @@ function Details({ item }: { item: WorkItemDetail }) {
         <Field label="Status">
           <span data-field="status">{item.status}</span>
         </Field>
-        <Field label="Assignee">
-          <span data-field="assignee">{assignee}</span>
-        </Field>
+        {/* The agent and the person are two values (Act REQ-08); an open decision shows neither, as its card owns what it shows. */}
+        {item.decision !== 'open' && (
+          <>
+            <Field label="Agent">
+              <span data-field="agent">{item.assignee_agent_id ?? 'nobody'}</span>
+            </Field>
+            <Field label="Person">
+              <span data-field="person">{item.assignee_user ?? 'nobody'}</span>
+            </Field>
+          </>
+        )}
         <Field label="Priority">
           <span data-field="priority">{item.priority === 0 ? 'none' : item.priority}</span>
         </Field>
@@ -141,9 +150,9 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
   );
 }
 
-/** The item as `GET /api/work-items` gives it, for the view behind: the single read's own fields are left out. */
+/** The item as `GET /api/work-items` gives it, for the view behind: the single read's own fields are left out (Act REQ-08, point 12). */
 export function listedOf(item: WorkItemDetail): WorkItem {
-  const { description, comments, decision, commentable, prdReview, ...listed } = item;
+  const { description, comments, decision, commentable, prdReview, updated_at, storyDetail, links, history, choices, ...listed } = item;
   return listed;
 }
 
@@ -248,6 +257,13 @@ export function WorkItemModal({
     }
   };
 
+  /** Shows Core's answer to an accepted write of the record's controls, and tells the view behind (Act REQ-08). */
+  const changed = useCallback((next: WorkItemDetail) => {
+    ++latest.current;
+    setRead({ state: 'ok', item: next });
+    announceWorkItem(listedOf(next));
+  }, []);
+
   const item = read.state === 'ok' ? read.item : null;
   const title = read.state === 'missing' ? 'No such work item' : (item?.display_name ?? 'Work item');
 
@@ -305,6 +321,13 @@ export function WorkItemModal({
               <p role="alert" className="m-0 text-[13px] text-destructive">
                 {resumeRefusal}
               </p>
+            )}
+            {/* A closed decision shows the record and its controls; an open one shows neither (Act REQ-08, point 14). */}
+            {item.decision !== 'open' && (
+              <>
+                <ItemChange item={item} onChanged={changed} onReread={() => load(true)} />
+                <ItemRecord item={item} onChanged={changed} onReread={() => load(true)} />
+              </>
             )}
             {item.type === 'story' && <AcceptancePanel key={item.id} itemId={item.id} status={item.status} onChanged={() => void load(true)} />}
             {item.type === 'release' && <ReleasePanel key={item.id} itemId={item.id} status={item.status} onChanged={() => void load(true)} />}

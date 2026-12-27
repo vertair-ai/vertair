@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createElement } from 'react';
 import { caretAt, docText, type as typeText } from '../testing/editor';
-import { mockApi, openDocument, renderApp, type MockApi } from '../testing/mockApi';
+import { DEFAULT_UPDATED_AT, mockApi, openDocument, renderApp, type MockApi } from '../testing/mockApi';
 import { mockSemantics } from '../views/ontology/mockSemantics';
 import { FILES, semanticsOptions, SPEC } from '../views/ontology/ontologyFixture';
 import type { WorkItem, WorkItemDetail } from '../platform/workItems';
@@ -50,6 +50,9 @@ const DETAILS: Record<string, Partial<WorkItemDetail>> = {
   d2: { description: 'Question?', decision: 'closed', commentable: true },
   d3: { description: 'Question?', decision: 'closed', commentable: false },
 };
+
+/** The keys that every single read holds besides the listed item's own (Act on a Work Item REQ-01), empty, for a test's own answer. */
+const READ_KEYS = { updated_at: '2026-12-20T09:30:00.123456+00:00', storyDetail: null, links: [], history: [], choices: null };
 
 function setup(hash: string, options: Parameters<typeof mockApi>[0] = {}) {
   const api = mockApi({ workItems: ITEMS, details: DETAILS, ...options });
@@ -285,13 +288,15 @@ describe('REQ-02: the three links open the modal and nothing asks for an admin p
 });
 
 describe('REQ-04: the modal shows the work item', () => {
-  it('shows a story with every field: name, type, status, assignee, priority, description as Markdown, and comments in order', async () => {
+  it('shows a story with every field: name, type, status, agent, person, priority, description as Markdown, and comments in order', async () => {
     setup(`#/tasks?project=alpha&item=a1`);
     const d = await dialog();
     await within(d).findByText('first', { exact: false });
     expect(d.querySelector('[data-field="type"]')).toHaveTextContent('story');
     expect(d.querySelector('[data-field="status"]')).toHaveTextContent('ready');
-    expect(d.querySelector('[data-field="assignee"]')).toHaveTextContent('alice');
+    expect(d.querySelector('[data-field="assignee"]')).toBeNull();
+    expect(d.querySelector('[data-field="agent"]')).toHaveTextContent('nobody');
+    expect(d.querySelector('[data-field="person"]')).toHaveTextContent('alice');
     expect(d.querySelector('[data-field="priority"]')).toHaveTextContent('3');
     const description = within(d).getByRole('region', { name: 'Description' });
     expect(description.querySelector('.cm-content')).not.toBeNull();
@@ -302,12 +307,13 @@ describe('REQ-04: the modal shows the work item', () => {
     expect((comments[0].querySelector('p:last-child') as HTMLElement).textContent).toBe('first\nsecond line');
   });
 
-  it('shows an item with no description, assignee or comments, and says so', async () => {
+  it('shows an item with no description, person or comments, and says so, with its agent as a value of its own', async () => {
     setup('#/tasks?project=alpha&item=a3');
     const d = await dialog();
     expect(await within(d).findByText('No description.')).toBeInTheDocument();
     expect(within(d).getByText('No comments.')).toBeInTheDocument();
-    expect(d.querySelector('[data-field="assignee"]')).toHaveTextContent('unassigned');
+    expect(d.querySelector('[data-field="agent"]')).toHaveTextContent('nobody');
+    expect(d.querySelector('[data-field="person"]')).toHaveTextContent('nobody');
     expect(d.querySelector('[data-field="priority"]')).toHaveTextContent('none');
   });
 
@@ -359,7 +365,7 @@ describe('REQ-04: the modal shows the work item', () => {
     let commentable = false;
     api.on((req) => {
       if (req.path !== '/api/work-items/d3') return undefined;
-      return { status: 200, body: { ...ITEMS.find((i) => i.id === 'd3'), description: 'Q', decision: 'closed', commentable, comments: [] } };
+      return { status: 200, body: { ...ITEMS.find((i) => i.id === 'd3'), ...READ_KEYS, description: 'Q', decision: 'closed', commentable, comments: [] } };
     });
     function TestCard({ onRefresh }: DecisionCardProps) {
       return createElement('button', { type: 'button', onClick: () => void onRefresh() }, 'Refresh');
@@ -543,5 +549,133 @@ describe('New PRD: the review panel in the modal', () => {
     const story = await screen.findByRole('dialog', { name: 'Alpha story' });
     await waitFor(() => expect(story.querySelectorAll('[data-comment]')).toHaveLength(2));
     expect(story.querySelector('[data-draft]')).toBeNull();
+  });
+});
+
+describe('Act on a Work Item REQ-08: the record and its controls in the modal', () => {
+  const CHOICES = { statuses: ['proposed', 'ready', 'in-progress', 'cancelled'], agents: ['agent-9', 'coder'], people: ['alice', 'bob'], linkTypes: ['blocks', 'relates-to'] };
+  const STORY = { work_item_id: 'a1', behavior: 'It works.', acceptance_criteria: 'It is checked.', constraints: '', edge_cases: 'None known.', out_of_scope: 'More.', value_hypothesis: '', test_measurement: '' };
+  const RECORD: Record<string, Partial<WorkItemDetail>> = {
+    ...DETAILS,
+    a1: {
+      ...DETAILS.a1,
+      storyDetail: STORY,
+      links: [{ id: 'l1', linkType: 'blocks', direction: 'to', item: { id: 'a2', display_name: 'Alpha task', status: 'ready' } }],
+      history: [{ id: 'h1', work_item_id: 'a1', field: 'status', old_value: null, new_value: 'ready', actor: 'alice', occurred_at: '2026-12-20T09:00:00.000001+00:00' }],
+      choices: CHOICES,
+    },
+    a2: { links: [{ id: 'l1', linkType: 'blocks', direction: 'from', item: { id: 'a1', display_name: 'Alpha story', status: 'ready' } }], choices: CHOICES },
+    d1: { ...DETAILS.d1, links: [{ id: 'l9', linkType: 'blocks', direction: 'from', item: { id: 'a1', display_name: 'Alpha story', status: 'ready' } }] },
+    d2: { ...DETAILS.d2, choices: CHOICES },
+    r1: { choices: { ...CHOICES, statuses: [] } },
+  };
+  const WORK = [...ITEMS, item('r1', { display_name: 'Release 1.2', type: 'release', assignee_user: null })];
+  const parts = (d: HTMLElement) => ({
+    change: within(d).queryByRole('form', { name: 'Change the status and assignees' }),
+    status: within(d).queryByRole('combobox', { name: 'Status' }),
+    links: within(d).queryByRole('region', { name: 'Links' }),
+    history: within(d).queryByRole('group', { name: 'History' }),
+    agent: d.querySelector('[data-field="agent"]'),
+    person: d.querySelector('[data-field="person"]'),
+  });
+
+  it('shows every part for a story with a blocker, reads no list when it opens, and a link opens the other item', async () => {
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const user = renderApp(TASKS);
+    const card = await screen.findByRole('link', { name: 'Alpha story' });
+    const reads = listReads(api);
+    await user.click(card);
+    const d = await dialog();
+    await within(d).findByRole('region', { name: 'Story' });
+    const p = parts(d);
+    expect(p.agent).toHaveTextContent('nobody');
+    expect(p.person).toHaveTextContent('alice');
+    expect(p.change).toBeInTheDocument();
+    expect(p.status).toHaveValue('ready');
+    expect(within(d).getByRole('combobox', { name: 'Agent' })).toHaveValue('');
+    expect(within(d).getByRole('combobox', { name: 'Person' })).toHaveValue('alice');
+    expect(within(within(d).getByRole('region', { name: 'Story' })).getByText('Not filled in')).toBeInTheDocument();
+    expect(p.links).toHaveTextContent('Waits for');
+    expect(p.history).not.toHaveAttribute('open');
+    expect(within(p.links!).getByRole('button', { name: 'Add a link' })).toBeInTheDocument();
+    expect(within(p.links!).getByRole('button', { name: 'Remove the link: Waits for Alpha task' })).toBeInTheDocument();
+    expect(listReads(api)).toBe(reads);
+    await user.click(within(p.links!).getByRole('link', { name: 'Alpha task' }));
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveAccessibleName('Alpha task'));
+    const other = await within(screen.getByRole('dialog')).findByRole('region', { name: 'Links' });
+    expect(other).toHaveTextContent('Blocks');
+    expect(within(screen.getByRole('dialog')).queryByRole('region', { name: 'Story' })).toBeNull();
+    expect(listReads(api)).toBe(reads);
+  });
+
+  it('shows none of the parts for an open decision', async () => {
+    setup('#/decisions?item=d1', { workItems: WORK, details: RECORD });
+    const d = await dialog();
+    await waitFor(() => expect(d.querySelector('[data-field="type"]')).not.toBeNull());
+    expect(parts(d)).toEqual({ change: null, status: null, links: null, history: null, agent: null, person: null });
+    expect(within(d).queryByRole('button', { name: 'Add a link' })).toBeNull();
+  });
+
+  it('shows the record and the controls for a closed decision', async () => {
+    setup('#/tasks?project=alpha&item=d2', { workItems: WORK, details: RECORD });
+    const d = await dialog();
+    await within(d).findByRole('region', { name: 'Links' });
+    const p = parts(d);
+    for (const part of [p.change, p.status, p.history, p.agent, p.person]) expect(part).not.toBeNull();
+  });
+
+  it('shows no status control for a release, and still its assignees and its links', async () => {
+    setup('#/tasks?project=alpha&item=r1', { workItems: WORK, details: RECORD });
+    const d = await dialog();
+    await within(d).findByRole('region', { name: 'Links' });
+    const p = parts(d);
+    expect(p.status).toBeNull();
+    expect(p.change).not.toBeNull();
+    expect(within(d).getByRole('combobox', { name: 'Agent' })).toBeInTheDocument();
+  });
+
+  it("shows Core's answer to an accepted change and tells the view behind, without the read's own keys", async () => {
+    const announced: WorkItem[] = [];
+    const listen = (e: Event) => announced.push((e as CustomEvent<WorkItem>).detail);
+    window.addEventListener('vertair:work-item-changed', listen);
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const answer = { ...item('a1', { display_name: 'Alpha story', status: 'cancelled' }), ...RECORD.a1, description: 'Plain', comments: [], decision: null, commentable: true, prdReview: null, updated_at: '2026-12-22T10:00:00.000002+00:00' };
+    api.on((req) => (req.path === '/api/work-items/a1/change' ? { status: 200, body: answer } : undefined));
+    const user = renderApp('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await user.selectOptions(await within(d).findByRole('combobox', { name: 'Status' }), 'cancelled');
+    await user.click(within(d).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(d.querySelector('[data-field="status"]')).toHaveTextContent('cancelled'));
+    window.removeEventListener('vertair:work-item-changed', listen);
+    const sent = api.requests.filter((r) => r.path === '/api/work-items/a1/change').map((r) => JSON.parse(String(r.body)) as unknown);
+    // Only the changed field, and the read's own text of `updated_at` to the last digit.
+    expect(sent).toEqual([{ updatedAt: DEFAULT_UPDATED_AT, status: 'cancelled' }]);
+    expect(announced.map((i) => [i.id, i.status])).toEqual([['a1', 'cancelled']]);
+    for (const key of ['updated_at', 'storyDetail', 'links', 'history', 'choices', 'description', 'comments', 'decision', 'commentable', 'prdReview']) expect(announced[0]).not.toHaveProperty(key);
+  });
+
+  it("shows Core's answer to an added link and tells the view behind", async () => {
+    const announced: WorkItem[] = [];
+    const listen = (e: Event) => announced.push((e as CustomEvent<WorkItem>).detail);
+    window.addEventListener('vertair:work-item-changed', listen);
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const links = [...RECORD.a1.links!, { id: 'l2', linkType: 'relates-to', direction: 'from' as const, item: { id: 'a3', display_name: 'Alpha bare', status: 'ready' } }];
+    const answer = { ...item('a1', { display_name: 'Alpha story' }), ...RECORD.a1, links, description: 'Plain', comments: [], decision: null, commentable: true, prdReview: null, updated_at: '2026-12-20T09:30:00.000001+00:00' };
+    api.on((req) => (req.path === '/api/work-items/a1/links' ? { status: 200, body: answer } : undefined));
+    const user = renderApp('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    const region = await within(d).findByRole('region', { name: 'Links' });
+    await user.click(within(region).getByRole('button', { name: 'Add a link' }));
+    const form = within(region).getByRole('form', { name: 'Add a link' });
+    await user.selectOptions(within(form).getByRole('combobox', { name: 'Link' }), 'Related to');
+    await user.click(await within(form).findByRole('radio', { name: /Alpha bare/ }));
+    expect(within(form).queryByRole('radio', { name: /Alpha story/ })).toBeNull();
+    expect(within(form).queryByRole('radio', { name: /Beta bug/ })).toBeNull();
+    await user.click(within(form).getByRole('button', { name: 'Add link' }));
+    await waitFor(() => expect(region).toHaveTextContent('Related to'));
+    window.removeEventListener('vertair:work-item-changed', listen);
+    expect(api.requests.filter((r) => r.path === '/api/work-items/a1/links').map((r) => JSON.parse(String(r.body)) as unknown)).toEqual([{ linkType: 'relates-to', direction: 'from', item: 'a3' }]);
+    expect(announced.map((i) => i.id)).toEqual(['a1']);
+    expect(announced[0]).not.toHaveProperty('links');
   });
 });
