@@ -1,12 +1,12 @@
 import type { Decision } from '../../platform/decisions';
-import type { WorkItemComment, WorkItemDetail } from '../../platform/workItems';
+import type { WorkItemChoices, WorkItemComment, WorkItemDetail } from '../../platform/workItems';
 import type { MockApi } from '../../testing/mockApi';
 
 /**
  * A stand-in for Core's decision routes as Decision Card REQ-01, REQ-02, REQ-06, REQ-13 and REQ-14 state them: the list
  * and its three parameters, the one read with its number, and the answer write, by option or in the person's own words,
  * with its refusals, and the close by its User Assignee (REQ-06 of the affects brief), with the refusals in Core's order. It also serves each decision's work item read, whose
- * `decision` and `commentable` follow Work Item Modal REQ-03 and REQ-05, and whose `prdReview` is null, as a decision is no review task (New PRD REQ-05). The card and its calls run for real; only Core is replaced.
+ * `decision` and `commentable` follow Work Item Modal REQ-03 and REQ-05, and whose `prdReview` is null, as a decision is no review task (New PRD REQ-05), and whose `choices` is null while it is open (Act on a Work Item REQ-01). The card and its calls run for real; only Core is replaced.
  */
 export const MENU = [
   '### Decision 1: Which database?',
@@ -27,6 +27,13 @@ export const MENU = [
 const KEY = '11111111-2222-4333-8444-555555555555';
 const NOW = '2026-12-24T10:00:00Z';
 const CLOSED = ['done', 'cancelled', 'failed'];
+/** What Core offers for a task in a project with no custom status and no installed agent (Act on a Work Item REQ-02). */
+const TASK_CHOICES = (person: string): WorkItemChoices => ({
+  statuses: ['proposed', 'ready', 'waiting-on-dependency', 'assigned', 'in-progress', 'needs-clarification', 'in-review', 'done', 'cancelled', 'failed'],
+  agents: [],
+  people: [person],
+  linkTypes: ['blocks', 'relates-to'],
+});
 
 export const comment = (id: string, author: string, body: string, created_at = '2026-12-20T09:30:00Z'): WorkItemComment => ({
   id,
@@ -110,7 +117,9 @@ export function mockDecisions(api: MockApi, seed: Decision[], options: { closedS
       const closed = isClosed(d);
       const { id, project, type, display_name, status, assignee_user, assignee_agent_id, priority, description, comments } = d;
       const fields = { id, project, type, display_name, status, assignee_user, assignee_agent_id, priority, description, comments };
-      return json(200, { ...fields, decision: closed ? 'closed' : 'open', commentable: closed && d.recordTask.status !== 'proposed', prdReview: null } satisfies WorkItemDetail);
+      // Act on a Work Item REQ-01 and REQ-02: no story detail, links or history, and `choices` only for a closed decision, a task's.
+      const record = { updated_at: d.created_at, storyDetail: null, links: [], history: [], choices: closed ? TASK_CHOICES(api.username) : null };
+      return json(200, { ...fields, decision: closed ? 'closed' : 'open', commentable: closed && d.recordTask.status !== 'proposed', prdReview: null, ...record } satisfies WorkItemDetail);
     }
     const added = /^\/api\/work-items\/([^/]+)\/comments$/.exec(url.pathname);
     if (added !== null && decisions.has(added[1])) {
