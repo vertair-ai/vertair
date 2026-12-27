@@ -5,7 +5,9 @@ through Core's real HTTP routes and real session middleware.
 
 One test per row of REQ-03's table finds that the refusal writes nothing,
 and one test finds that a refused status takes the assignees back, with
-their history rows and their event.
+their history rows and their event. One test makes two real database
+connections meet, to find that ``updatedAt`` is compared under the item's
+lock.
 """
 
 from __future__ import annotations
@@ -16,18 +18,20 @@ import uuid
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.db import transaction
 from django.test import Client
 from django.utils import timezone
 
 from library.work_item_changes import CHANGE_PERMISSION
 from tests.jira_fixture import permissive_jira
-from tests.test_library_app_support import AGENT, bearer, csrf, issue, lib
-from tests.test_library_work_item import PROJECT, new_decision, new_item, person, read_item
+from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
+from tests.test_library_work_item import PROJECT, new_decision, new_item, person, read_item, set_status
+from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 from tests.test_library_work_item_record import STORY_FIELDS
 from workitems import project_config, store, write_gate
 from workitems.models import OutboxEvent, WorkItem, WorkItemHistory
 
-__all__ = ['lib', 'permissive_jira']
+__all__ = ['lib', 'committed_lib', 'permissive_jira']
 
 AGENT_ID = 'backend-agent'
 ASSIGNED = 'work_item.assigned'
@@ -371,6 +375,20 @@ def test_req03_a_status_left_out_by_choices_but_equal_to_the_present_one_is_not_
     assert snapshot(release) == before
 
 
+def test_req03_an_old_updated_at_is_refused_item_changed_before_a_status_that_is_not_offered(lib):
+    """REQ-03's table: the ``updatedAt`` comparison comes before the offered
+    statuses, so a request that fails both answers ``ITEM_CHANGED``."""
+    alice = changer()
+    person('bob')
+    item = new_item()
+    read = updated_at(alice, item)
+    assert change(alice, item, assigneeUser='bob').status_code == 200
+    before = snapshot(item)
+
+    refused(post_change(alice, item, {'updatedAt': read, 'status': 'no-such-status'}), before, item, 409,
+            'ITEM_CHANGED')
+
+
 # ---------------------------------------------------------------- REQ-04
 
 def test_req04_of_two_requests_with_the_same_updated_at_the_second_is_refused_item_changed(lib):
@@ -409,3 +427,29 @@ def test_req04_a_comment_or_a_link_added_after_the_read_does_not_cause_the_refus
     response = post_change(alice, item, {'updatedAt': read, 'status': 'ready'})
 
     assert response.status_code == 200, response.content
+
+
+def test_req04_updated_at_is_compared_under_the_items_lock_so_a_change_committed_while_waiting_refuses(
+        committed_lib):
+    """Two real connections. This test's transaction changes the item and
+    holds its row; the request, sent with the ``updatedAt`` read before that
+    change, must wait for the row and then compare against the committed
+    change. A route that compares before it locks, or that takes no lock,
+    sees the old ``updated_at``, writes the assignee and answers 200."""
+    alice = changer()
+    person('bob')
+    token = csrf(alice)
+    item = new_item()
+    read = updated_at(alice, item)
+
+    with transaction.atomic():
+        set_status(item, 'ready')
+        thread, outcome = in_thread(
+            lambda: post_change(alice, item, {'updatedAt': read, 'assigneeUser': 'bob'}, token=token))
+        wait_for_a_blocked_backend()
+        assert outcome == {}
+    before = snapshot(item)
+
+    refused(finish(thread, outcome), before, item, 409, 'ITEM_CHANGED')
+    stored = WorkItem.objects.get(id=item)
+    assert (stored.status, stored.assignee_user_id) == ('ready', None)
