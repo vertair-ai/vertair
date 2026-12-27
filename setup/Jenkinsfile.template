@@ -16,16 +16,17 @@
 // has to live in the build the merge itself triggers:
 //
 //   1. PR build  (BRANCH_NAME = PR-N, CHANGE_ID set)
-//      Install -> Test -> Build, then `gh pr merge --auto`. GitHub squash-
-//      merges the PR into `dev` once this build reports success. Nothing
-//      beta- or review-status-related happens here. The work item stays In
-//      Progress.
+//      Install -> Test -> Build, record the tree it tested, then
+//      `gh pr merge --auto`. GitHub squash-merges the PR into `dev` once
+//      this build reports success. Nothing beta- or review-status-related
+//      happens here. The work item stays In Progress.
 //
 //   2. dev build (BRANCH_NAME = dev), triggered by the push that merge makes
 //      Delete the merged pull requests' branches, then
 //      Install -> Test -> Build again on the merged tip (the only build that
-//      ever sees the real post-merge `dev`), then fast-forward `beta` to
-//      exactly this commit, deploy it to the Beta VM, record the deployed
+//      ever sees the real post-merge `dev`), unless a PR build already passed
+//      on that same tree (stage "Find a tested tree"), then fast-forward
+//      `beta` to exactly this commit, deploy it to the Beta VM, record the deployed
 //      commit in `refs/vertair/beta-deployed`, and publish ONE canonical
 //      `beta_deployed` event naming the pull requests that landed since the
 //      last recorded successful Beta deploy. The platform decides what
@@ -295,7 +296,33 @@ pipeline {
       }
     }
 
+    // A build of `dev`, `beta` or `prod` asks once whether a pull request's
+    // build has already passed on this exact tree. A squash merge on an
+    // unchanged base gives the tree that build tested, so Install, Test and
+    // Build are skipped, and one line below names the tree (BF-058). The
+    // deployment does not depend on those stages: it uses the project's name
+    // and the commit. Any failure of the script, one that is missing (a
+    // platform older than this file) or out of time, prints no tree, and the
+    // stages run as before. A pull request's build never asks. Like the two
+    // stages above, this one cannot fail the build and sets no CURRENT_STAGE.
+    stage('Find a tested tree') {
+      when { expression { env.CHANGE_ID == null && env.BRANCH_NAME ==~ /dev|beta|prod/ } }
+      steps {
+        script {
+          def tree = sh(returnStdout: true, script: '''
+            timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh check "$PROJECT_NAME" \\
+              || echo "tested-tree.sh check exited $?: Install, Test and Build run" >&2
+          ''').trim()
+          if (tree ==~ /[0-9a-f]{40}([0-9a-f]{24})?/) {
+            env.TESTED_TREE = tree
+            echo "Skipping Install, Test and Build: tree ${tree} passed a pull request build"
+          }
+        }
+      }
+    }
+
     stage('Install') {
+      when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }
       steps {
         script { env.CURRENT_STAGE = 'Install' }
         // TODO: project-specific dependency install, e.g.:
@@ -306,6 +333,7 @@ pipeline {
     }
 
     stage('Test') {
+      when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }
       steps {
         script { env.CURRENT_STAGE = 'Test' }
         // TODO: project-specific test command, e.g.:
@@ -316,11 +344,26 @@ pipeline {
     }
 
     stage('Build') {
+      when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }
       steps {
         script { env.CURRENT_STAGE = 'Build' }
         // TODO: project-specific build command, e.g.:
         //   sh 'npm run build'
         echo 'TODO: build artifact'
+      }
+    }
+
+    // A pull request's build records the tree it tested, its checked-out merge
+    // commit, once Build has passed, and before the merge is queued, so the
+    // build of `dev` that the merge starts finds it. A record that fails, or a
+    // script that is missing, is a warning and never fails this build.
+    stage('Record the tested tree') {
+      when { expression { env.CHANGE_ID != null } }
+      steps {
+        sh '''
+          timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh record "$PROJECT_NAME" \\
+            || echo "WARN: the tested tree was not recorded (tested-tree.sh exited $?)" >&2
+        '''
       }
     }
 
