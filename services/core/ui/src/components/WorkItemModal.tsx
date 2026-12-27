@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Compone
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { announceWorkItem, parkedOf, postComment, readWorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
+import { AcceptancePanel } from './AcceptancePanel';
 import { ParkedPanel } from './ParkedPanel';
 import { MarkdownView } from './MarkdownView';
 import { sidewaysScroll } from './ui/sidewaysScroll';
@@ -170,11 +171,17 @@ export function WorkItemModal({
   const latest = useRef(0);
   const live = useRef(true);
 
-  const load = useCallback(async () => {
+  /** Reads the item. With `announce`, as after a write of the acceptance panel, the view behind is told the item as the list gives it. */
+  const load = useCallback(async (announce = false) => {
     const mine = ++latest.current;
     try {
       const item = await readWorkItem(itemId);
-      if (live.current && mine === latest.current) setRead({ state: 'ok', item });
+      if (!live.current || mine !== latest.current) return;
+      setRead({ state: 'ok', item });
+      if (announce) {
+        const { description, comments, decision, commentable, ...listed } = item;
+        announceWorkItem(listed);
+      }
     } catch (e) {
       if (!live.current || mine !== latest.current || e instanceof GateError) return;
       if (e instanceof ApiError && e.status === 404) return setRead({ state: 'missing' });
@@ -294,7 +301,8 @@ export function WorkItemModal({
                 {resumeRefusal}
               </p>
             )}
-            {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={load} onAnswered={onAnswered} />}
+            {item.type === 'story' && <AcceptancePanel key={item.id} itemId={item.id} status={item.status} onChanged={() => void load(true)} />}
+            {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={() => load()} onAnswered={onAnswered} />}
             {item.decision === null && <Comments comments={item.comments} />}
             {item.commentable && (
               <CommentForm

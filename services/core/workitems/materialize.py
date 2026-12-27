@@ -21,6 +21,7 @@ from django.db import transaction
 
 from . import assignment, jira_writer, store, write_gate
 from .models import WorkItem
+from .story_gate import QUALITY_ENGINEER
 
 logger = logging.getLogger(__name__)
 
@@ -218,25 +219,39 @@ def _assert_proposal_artifacts_resolve(proposal: dict) -> None:
 PM_AGENT_IDS = ('pm-drafting-agent', 'pm-adjudicating-agent')
 REFINEMENT_AGENT_ID = 'refinement-agent'
 REFINEMENT_MAY_NOT_ASSIGN_PM_AGENT = 'REFINEMENT_MAY_NOT_ASSIGN_PM_AGENT'
+# Pull Request Verification REQ-10: nor any other agent whose manifest entry
+# sets `assignableByRefinement` to false. The field is optional, so the
+# Quality Engineer, which every project lists, is refused by its id as well.
+REFINEMENT_MAY_NOT_ASSIGN_AGENT = 'REFINEMENT_MAY_NOT_ASSIGN_AGENT'
+
+
+def _refinement_may_assign(agent_id) -> bool:
+    if agent_id in PM_AGENT_IDS or agent_id == QUALITY_ENGINEER:
+        return False
+    entry = assignment.registry.get_agent(agent_id)
+    return not entry or entry.get('assignableByRefinement') is not False
 
 
 def _reject_pm_agents_from_refinement(project: str, subtasks: list, validation: dict,
                                       actor: Optional[str]) -> dict:
     """PM Agents REQ-03: a batch whose actor's agent id (the part before any
-    `:`) is `refinement-agent` and any of whose subtasks names a PM Agent is
+    `:`) is `refinement-agent` and any of whose subtasks names a PM Agent, or
+    another agent it may not assign (Pull Request Verification REQ-10), is
     rejected whole, through the same error the assignment check raises. A
-    batch from any other actor, or naming no PM Agent, is returned as it came.
-    A subtask the assignment check already rejected keeps its own reason."""
+    batch from any other actor, or naming no such agent, is returned as it came.
+    A subtask the assignment check already rejected keeps its own reason. A
+    rejected batch's permitted agents leave out those it may not assign."""
     agent_id = (actor or REFINEMENT_AGENT_ID).split(':', 1)[0]
     if agent_id != REFINEMENT_AGENT_ID:
         return validation
     already = {r.get('subtaskId') for r in validation.get('rejected', [])}
     extra = [
         {'subtaskId': s.get('id'), 'displayName': s.get('displayName'), 'requestedAgent': s.get('agent'),
-         'code': REFINEMENT_MAY_NOT_ASSIGN_PM_AGENT}
-        for s in subtasks or [] if s.get('agent') in PM_AGENT_IDS and s.get('id') not in already
+         'code': REFINEMENT_MAY_NOT_ASSIGN_PM_AGENT if s.get('agent') in PM_AGENT_IDS
+         else REFINEMENT_MAY_NOT_ASSIGN_AGENT}
+        for s in subtasks or [] if not _refinement_may_assign(s.get('agent')) and s.get('id') not in already
     ]
-    if not extra:
+    if validation['ok'] and not extra:
         return validation
     rejected = [*validation.get('rejected', []), *extra]
     permitted = validation.get('permittedAgents')
@@ -244,7 +259,7 @@ def _reject_pm_agents_from_refinement(project: str, subtasks: list, validation: 
         found = assignment.registry.get_project(project)
         permitted = assignment.registry.get_installed_project_agents(project) if found else []
     return {'ok': False, 'errorCode': 'INVALID_AGENT_ASSIGNMENT', 'rejected': rejected,
-            'permittedAgents': permitted}
+            'permittedAgents': [a for a in permitted if _refinement_may_assign(a)]}
 
 
 ACCEPTANCE_CRITERIA_HEADING = '## Acceptance Criteria'
@@ -304,7 +319,9 @@ def _reject_new_subtasks_without_criteria(parent_work_item_id, subtasks: list, v
         return
 
     keys = {_id_key(s.get('id')) for s in subtasks} - {None}
-    existing = {str(item_id) for item_id in WorkItem.objects.filter(id__in=keys).values_list('id', flat=True)}
+    # BF-042: a deleted item still holds its id, so its proposal is no new
+    # subtask to check here; `materialize_decomposition` refuses it by name.
+    existing = {str(item_id) for item_id in WorkItem.all_objects.filter(id__in=keys).values_list('id', flat=True)}
     keyed = jira_writer.keyed_proposal_ids(subtasks) if verdict == write_gate.PUSH else set()
 
     faults = []
@@ -536,6 +553,9 @@ def _record_decomposition(project: str, parent_work_item_id, subtasks: list[dict
         for proposal in subtasks:
             existing = store.get_work_item(proposal['id'])
             if existing is None:
+                # BF-042: an id a deleted item holds is refused, with a
+                # message that says so, before anything is written.
+                store.refuse_identity_of_deleted_item(proposal['id'], what='materializeDecomposition')
                 continue
             if _id_key(existing.parent_id) != _id_key(parent_work_item_id):
                 raise MaterializationExistingItemError(proposal['id'])

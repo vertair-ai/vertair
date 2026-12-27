@@ -970,7 +970,8 @@ webhook — `canonical-delivery-state.md` REQ-09):
 - Verify ScrumMaster dispatches to the correct agent channel
 - Verify subtask transitions to In Progress
 - Verify agent reads the correct definition from `/agent-docs` and works in its own directory under `/trees`, not in `/workspace`
-- Verify subtask transitions to Done with a completion comment, and that its story waits at In Review once every subtask is Done
+- Verify subtask transitions to Done with a completion comment, and that its story waits at In Review once every subtask is Done and its story check passes on Beta: ScrumMaster creates `Verify story: <id>` for the Quality Engineer, who judges the application at the Beta address, and only its pass moves the story (a project with an external tracker keeps the earlier behaviour)
+- Verify that a failed story check creates a subtask "Fix story check: <story>" (at most two for one story, after which the story is parked for a person), and that no commit status or branch protection depends on the verdict: a green build merges whatever it says
 
 **Jenkins leg**:
 - Verify Jenkins detects the PR
@@ -1163,8 +1164,10 @@ open https://jenkins.yourdomain.com
 A status change reaches Core in one of two ways: the HTTP request `POST /admin/work-items/<id>/transition`, or a `transitionStatus` command on the project's command stream. Both accept an optional `expectedStatus` beside `status`. Send it when the change is right only if nobody else has moved the item first.
 
 ```json
-{"status": "done", "expectedStatus": "in-review"}
+{"status": "in-progress", "expectedStatus": "in-review"}
 ```
+
+A delivered story's `done` comes only from the acceptance write, so neither way moves such a story to `done`.
 
 Core decides in this order:
 

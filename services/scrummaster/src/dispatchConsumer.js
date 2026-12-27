@@ -33,11 +33,17 @@ const streams = require('./streams');
 const canonicalWorkItems = require('./canonicalWorkItems');
 const taskStore = require('./a2a/taskStore');
 const handlers = require('./handlers');
-const { buildTaskPrompt, buildUnblockPrompt, buildRetryPrompt, withLastSessionSection } = require('./prompt');
+const { buildTaskPrompt, buildUnblockPrompt, buildResumedPrompt, buildRetryPrompt, withLastSessionSection, oneLine } = require('./prompt');
 const dispatchContext = require('./dispatchContext');
 const lifecycle = require('./lifecycle');
 const { resolveDispatch } = require('./dispatchResolver');
 const admission = require('./admission');
+const rework = require('./rework');
+const storyChecks = require('./storyChecks');
+const { criteriaOf } = require('./criteria');
+const {
+  QUALITY_ENGINEER_ID, VERIFY_PULL_REQUEST, VERIFY_STORY, PULL_REQUEST_URL, isVerifyItem, verificationOf,
+} = require('./verifications');
 
 const consumers = [];
 
@@ -126,6 +132,20 @@ function issueLikeFromCanonical(full, mode = null) {
       : null,
     artifactLinks: (full.artifact_links || []).map(l => l.artifact_id),
   };
+}
+
+// Whether every dispatch of the work item gets the full task prompt. The
+// Refinement Agent's needs the project's allowed-agent set. A verifier starts
+// in a new session with nothing of the last one, so it always needs the
+// criteria (Pull Request Verification REQ-03).
+function needsTaskPrompt(full) {
+  return full.assignee_agent_id === 'refinement-agent' || isVerifyItem(full);
+}
+
+// The project's allowed-agent set, for the Refinement Agent's prompt only: less
+// every agent the catalog marks as not assignable by it (PM Agents REQ-03).
+function allowedAgentsFor(full) {
+  return full.assignee_agent_id === 'refinement-agent' ? registry.getRefinementAssignableAgents(full.project) : undefined;
 }
 
 // The canonical record IS the full record, in every mode: from v5.1 no
@@ -292,22 +312,21 @@ async function reportNotDispatched(full, refusalKey, reason) {
 // gives the `Pin` the runtime builds its verifier snapshot at:
 //
 //   Verify pull request: https://github.com/<owner>/<repo>/pull/<number>
-//     -> refs/pull/<number>/head, for the project's own repository only
+//     -> refs/pull/<number>/head, for the project's own repository only, or the
+//        judged commit when ScrumMaster made the work item (Pull Request
+//        Verification REQ-03)
 //   Verify story: <work item id>
-//     -> dev, for a work item of the project
+//     -> the commit that Beta runs, for a work item of the project (Story Gate
+//        REQ-04), and dev where an external tracker holds the status
 //
 // Returns undefined for any other agent (no `Pin`: Agent Runtime REQ-12),
 // null when the work item is refused (the comment saying why is posted,
-// keyed by `refusalKey`, so a redelivery posts no second comment), or the
-// `Pin`. No empty-criteria check is made here: Core refuses to move a story
+// keyed by `refusalKey`, so a redelivery posts no second comment), or
+// `{ pin }`, with the deployment record as `beta` for a story check. No empty-criteria check is made here: Core refuses to move a story
 // out of `proposed` while its acceptance criteria field is empty.
 const fs = require('fs');
 const path = require('path');
 
-const QUALITY_ENGINEER_ID = 'quality-engineer-agent';
-const VERIFY_PULL_REQUEST = /^Verify pull request: (\S+)$/;
-const VERIFY_STORY = /^Verify story: (\S+)$/;
-const PULL_REQUEST_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)$/;
 const EXPECTED_FORMS = 'the summary must be `Verify pull request: https://github.com/<owner>/<repo>/pull/<number>`, '
   + 'for a pull request of this project\'s repository, or `Verify story: <work item id>`';
 
@@ -326,18 +345,56 @@ async function prepareQualityEngineerDispatch(full, refusalKey) {
       await reportNotDispatched(full, refusalKey, `\`${story[1]}\` is not a work item of project ${full.project}.`);
       return null;
     }
-    return 'dev';
+    if ((await canonicalWorkItems.getMode(full.project)).mode === 'jira') return { pin: 'dev' };
+    return prepareStoryCheck(full, refusalKey);
   }
 
   const pull = VERIFY_PULL_REQUEST.exec(summary);
   const url = pull && PULL_REQUEST_URL.exec(pull[1]);
   const own = url && projectRepository(full.project);
   if (url && own && url[1].toLowerCase() === own.owner && url[2].toLowerCase() === own.repo) {
-    return `refs/pull/${url[3]}/head`;
+    const verification = verificationOf(full);
+    return { pin: verification ? verification.commit : `refs/pull/${url[3]}/head` };
   }
   const unknown = url && !own ? ` (this project's repository is unknown: its checkout under ${projectsBasePath()} has no origin to compare)` : '';
   await reportNotDispatched(full, refusalKey, `${EXPECTED_FORMS}${unknown}.`);
   return null;
+}
+
+// Story Gate REQ-04: a story check judges the application that runs on Beta, so
+// it reads what the newest deployment record says at this dispatch. A failed
+// read raises, and the event is tried again.
+async function prepareStoryCheck(full, refusalKey) {
+  let beta;
+  try {
+    beta = await canonicalWorkItems.getNewestBetaDeployment(full.project);
+  } catch (err) {
+    if (!err.response || err.response.status !== 404) throw err;
+    await reportNotDispatched(full, refusalKey, 'Core cannot give the newest Beta deployment record. It may be older than ScrumMaster.');
+    return null;
+  }
+  if (!beta) {
+    await reportNotDispatched(full, refusalKey, `project ${full.project} has no Beta deployment record, so there is no running application to judge.`);
+    return null;
+  }
+  if (!/^[0-9a-f]{40}$/.test(beta.deployedSha)) {
+    await reportNotDispatched(full, refusalKey, 'the newest Beta deployment record names no full commit id, so the code that runs on Beta is not known.');
+    return null;
+  }
+  return { pin: beta.deployedSha, beta };
+}
+
+// The one comment that says what a dispatch of a story check judges, so that
+// its verdict does too.
+async function reportBeta(full, { deployedSha, buildIdentifier, betaUrl }, dispatchId) {
+  await canonicalWorkItems.publishCommand(full.project, {
+    command: 'appendComment',
+    actor: 'system',
+    workItemId: full.id,
+    author: 'system',
+    body: `[system] This check judges what Beta runs.\nRevision: ${deployedSha}\nBuild: ${oneLine(buildIdentifier)}\nBeta address: ${betaUrl ? oneLine(betaUrl) : 'none recorded'}\nTicket: ${full.id}`,
+    sourceMessageId: `${dispatchId}:beta`,
+  });
 }
 
 function projectsBasePath() {
@@ -525,8 +582,8 @@ async function passGate(full, refusalKey, attempt) {
   const repairing = await admission.holdForRepairs(full, attempt);
   if (repairing) return { held: repairing };
 
-  const pin = await prepareQualityEngineerDispatch(full, refusalKey);
-  if (pin === null) return null;
+  const verifier = await prepareQualityEngineerDispatch(full, refusalKey);
+  if (verifier === null) return null;
 
   const pm = await preparePmDispatch(full, refusalKey);
   if (pm === null) return null;
@@ -542,16 +599,19 @@ async function passGate(full, refusalKey, attempt) {
     return null;
   }
 
-  if (pin !== undefined) resolution.dispatch.pin = pin;
+  if (verifier) resolution.dispatch.pin = verifier.pin;
 
   const admitted = await admission.admit(full, resolution.effectiveConfiguration.tools.granted, attempt);
   if (admitted.unwanted) return null;
   if (admitted.held) return admitted;
 
   await reportVersionChanges(full, resolution.effectiveConfiguration, refusalKey);
+  const beta = verifier && verifier.beta;
+  if (beta) await reportBeta(full, beta, attempt.dispatchId);
   return {
     agent,
     pm,
+    beta,
     dispatch: resolution.dispatch,
     effectiveConfiguration: resolution.effectiveConfiguration,
     admission: { attempt, move: admitted.move },
@@ -564,6 +624,11 @@ async function preparedIssueLike(full, prepared) {
   const issueLike = await issueLikeFor(full);
   issueLike.dispatch = prepared.dispatch;
   if (prepared.pm) issueLike.pm = prepared.pm;
+  if (prepared.beta) issueLike.beta = prepared.beta;
+  // The description of ScrumMaster's own verification names the commit and
+  // quotes the builder, so its prompt carries it (Pull Request Verification
+  // REQ-09).
+  issueLike.isVerification = verificationOf(full) !== null;
   return issueLike;
 }
 
@@ -597,19 +662,20 @@ async function dispatchArrival(full, arrivalId) {
     // Task and dispatchTask registering or reopening it, or two consumers
     // dispatching one work item could both read it as new (I-07).
     const { retrieved, record: memoryRecord } = await dispatchContext.retrieveForDispatch(issueLike);
-    const isRefinement = full.assignee_agent_id === 'refinement-agent';
+    const resumed = await rework.resumedBy(full);
     const existingTask = taskStore.getTaskById(issueLike.key);
 
     let promptFactory;
-    if (isRefinement) {
-      // The Refinement Agent always gets the full task prompt (with the
-      // project's allowed-agent set), never the bare unblock prompt, whether
-      // this is the story's first dispatch or a redispatch after its required
-      // fields were filled in.
-      // Less every agent the catalog marks as not assignable by the Refinement
-      // Agent (PM Agents REQ-03).
-      const allowedAgents = registry.getRefinementAssignableAgents(full.project);
+    if (needsTaskPrompt(full)) {
+      // Never the bare unblock prompt, whether this is the story's first
+      // dispatch or a later one, such as a redispatch after the Refinement
+      // Agent's required fields were filled in.
+      const allowedAgents = allowedAgentsFor(full);
       promptFactory = (task, message) => buildTaskPrompt(issueLike, agent, { allowedAgents, task, message, retrieved });
+    } else if (resumed) {
+      // Verdict Check and Rework REQ-10. Also after a restart, when this
+      // process holds no Task of the item.
+      promptFactory = (task, message) => buildResumedPrompt(issueLike, agent, task, message, { criteria: criteriaOf(full), retrieved });
     } else if (!existingTask) {
       // A fresh dispatch: the first time this item has ever been assigned a
       // Task.
@@ -655,8 +721,8 @@ async function dispatchRework(full, dispatchId) {
     // arrival at ready: the rework prompt says a pull request has merged and
     // tells the agent to open another, and it lacks the allowed-agent set the
     // Refinement Agent needs to create subtasks (Subtask Completion REQ-12).
-    const promptFactory = full.assignee_agent_id === 'refinement-agent'
-      ? (task, message) => buildTaskPrompt(issueLike, agent, { allowedAgents: registry.getRefinementAssignableAgents(full.project), task, message, retrieved })
+    const promptFactory = needsTaskPrompt(full)
+      ? (task, message) => buildTaskPrompt(issueLike, agent, { allowedAgents: allowedAgentsFor(full), task, message, retrieved })
       : (task, message) => buildRetryPrompt(issueLike, agent, { kind: 'human_rework' }, task, message, retrieved);
     await handlers.dispatchTask(issueLike, agent, {
       dispatchId,
@@ -691,7 +757,9 @@ async function dispatchClearedBlock(full, dispatchId) {
     const { retrieved, record: memoryRecord } = await dispatchContext.retrieveForDispatch(issueLike);
     await handlers.dispatchTask(issueLike, agent, {
       dispatchId,
-      promptFactory: (task, message) => buildUnblockPrompt(issueLike, agent, task, message, blockedMarker, retrieved),
+      promptFactory: isVerifyItem(full)
+        ? (task, message) => buildTaskPrompt(issueLike, agent, { task, message, retrieved })
+        : (task, message) => buildUnblockPrompt(issueLike, agent, task, message, blockedMarker, retrieved),
       memoryRecord,
       effectiveConfiguration,
     });
@@ -722,9 +790,11 @@ async function dispatchRePrompt(full, dispatchId, evidence) {
 // path above chooses it.
 async function endedPrompt(full, issueLike, agent, { endedDispatchId, path: endedPath, evidence }) {
   const { ARRIVAL, REWORK, CLEARED_BLOCK } = admission.PATHS;
-  const isRefinement = full.assignee_agent_id === 'refinement-agent';
-  if ((isRefinement && [ARRIVAL, REWORK].includes(endedPath)) || (endedPath === ARRIVAL && await startedTask(full, endedDispatchId))) {
-    const allowedAgents = isRefinement ? registry.getRefinementAssignableAgents(full.project) : undefined;
+  if (endedPath === ARRIVAL && !needsTaskPrompt(full) && await rework.resumedBy(full)) {
+    return (task, message, retrieved) => buildResumedPrompt(issueLike, agent, task, message, { criteria: criteriaOf(full), retrieved });
+  }
+  if (isVerifyItem(full) || (needsTaskPrompt(full) && [ARRIVAL, REWORK].includes(endedPath)) || (endedPath === ARRIVAL && await startedTask(full, endedDispatchId))) {
+    const allowedAgents = allowedAgentsFor(full);
     return (task, message, retrieved) => buildTaskPrompt(issueLike, agent, { allowedAgents, task, message, retrieved });
   }
   if (endedPath === ARRIVAL || endedPath === CLEARED_BLOCK) {
@@ -964,6 +1034,11 @@ async function handleWorkItemEventEnvelope(envelope, projectName) {
 
   if (eventType === 'work_item.jira_release_event') {
     await routeReleaseEvent(data, projectName, envelope.messageId);
+    return;
+  }
+
+  if (eventType === 'work_item.story_check_due') {
+    await storyChecks.startCheck(projectName, data, envelope.createdAt);
     return;
   }
 

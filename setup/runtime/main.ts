@@ -24,11 +24,13 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { checkoutDir } from './checkout.ts';
 import { createCoreClient, readProjectToken } from './core-client.ts';
+import { clearEngine } from './engine.ts';
 import { removeHomeSkills } from './launch.ts';
 import { createLoop } from './loop.ts';
 import { createQueue } from './queue.ts';
 import { checkLeftTrees, removeEndedTrees, treesRoot } from './trees.ts';
 import { endLeftTurn } from './turn.ts';
+import { checkVerifierUser } from './verifier-user.ts';
 
 const require = createRequire(import.meta.url);
 const { createClient } = require('redis');
@@ -140,6 +142,10 @@ async function main() {
   // both before the first consumer starts.
   if (checkoutDir() && !fs.existsSync(treesRoot())) {
     console.error(`[runtime] There is no trees directory at ${treesRoot()}: every writer of this project fails until its compose file mounts one`);
+  }
+  if (checkoutDir()) {
+    await checkVerifierUser().catch(err => console.error(`[runtime] Every verifier of this project fails: ${err.message}`));
+    await clearEngine();
   }
   const passOverTrees = () => removeEndedTrees({ core, holder: `${holder}/trees`, leaseTtlMs: config.leaseTtlMs, stopping: () => stopping });
   await checkLeftTrees();
