@@ -53,14 +53,20 @@ function setup(first: WorkItemDetail, change: (req: Recorded) => Answer | Promis
   function Harness() {
     const [shown, setShown] = useState(first);
     return (
-      <ItemChange
-        item={shown}
-        onChanged={(i) => {
-          answers.push(i);
-          setShown(i);
-        }}
-        onReread={async () => setShown(await readWorkItem(ID))}
-      />
+      <>
+        <ItemChange
+          item={shown}
+          onChanged={(i) => {
+            answers.push(i);
+            setShown(i);
+          }}
+          onReread={async () => setShown(await readWorkItem(ID))}
+        />
+        {/* A read of the item that the control did not ask for, as the modal's own reads after another panel's write. */}
+        <button type="button" onClick={() => void readWorkItem(ID).then(setShown)}>
+          Read the item
+        </button>
+      </>
     );
   }
   const user = userEvent.setup();
@@ -248,6 +254,54 @@ describe('the status and assignee control', () => {
     await user.selectOptions(box('Status'), 'ready');
     await user.click(save());
     expect(await screen.findByRole('alert')).toHaveTextContent(ITEM_CHANGED_UNREAD_TEXT);
+  });
+
+  // BF-104: the box shows what Save sends, even when the newer read's list no longer offers the kept choice.
+  it.each([
+    ['Status', 'cancelled', { choices: { statuses: ['proposed', 'ready'], agents: ['coder', 'tester'], people: ['alice', 'bob'], linkTypes: [] } }, { status: 'cancelled' }],
+    ['Agent', 'tester', { choices: { statuses: ['proposed', 'ready', 'cancelled'], agents: ['coder'], people: ['alice', 'bob'], linkTypes: [] } }, { assigneeAgentId: 'tester' }],
+    ['Person', 'bob', { choices: { statuses: ['proposed', 'ready', 'cancelled'], agents: ['coder', 'tester'], people: ['alice'], linkTypes: [] } }, { assigneeUser: 'bob' }],
+  ] as [string, string, Partial<WorkItemDetail>, Record<string, unknown>][])('shows a kept %s choice that the newer lists leave out, and Save sends that choice', async (name, pick, behind, expected) => {
+    const { core, user, sent } = setup(item(), () => ({ status: 409, body: { error: 'ITEM_CHANGED', message: 'This work item changed since it was read.' } }));
+    await user.selectOptions(box(name), pick);
+    core.read = item({ ...behind, updated_at: '2026-12-21T09:50:00.444444+00:00' });
+    await user.click(save());
+    expect(await screen.findByRole('alert')).toHaveTextContent(ITEM_CHANGED_TEXT);
+    expect(optionsOf(name)).toContain(pick);
+    expect(box(name)).toHaveValue(pick);
+    await user.click(save());
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1]).toEqual({ updatedAt: '2026-12-21T09:50:00.444444+00:00', ...expected });
+  });
+
+  // BF-105: a newer read makes "could not be read again" untrue, so that notice goes; the choices stay.
+  it('clears the notice that the item could not be read again when a newer read arrives, and keeps the choice', async () => {
+    const { core, user, reads } = setup(item(), () => ({ status: 409, body: { error: 'ITEM_CHANGED', message: 'This work item changed since it was read.' } }));
+    core.readFails = true;
+    await user.selectOptions(box('Status'), 'ready');
+    await user.click(save());
+    expect(await screen.findByRole('alert')).toHaveTextContent(ITEM_CHANGED_UNREAD_TEXT);
+    core.readFails = false;
+    core.read = item({ assignee_user: 'alice', updated_at: '2026-12-21T09:51:00.555555+00:00' });
+    await user.click(screen.getByRole('button', { name: 'Read the item' }));
+    await waitFor(() => expect(box('Person')).toHaveValue('alice'));
+    expect(reads()).toHaveLength(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(box('Status')).toHaveValue('ready');
+  });
+
+  it('keeps a refusal when the item is read again, and keeps the choices', async () => {
+    const message = "The story cannot be ready: the field 'acceptance_criteria' is empty.";
+    const { core, user, reads } = setup(item({ type: 'story' }), () => ({ status: 409, body: { error: 'STORY_INCOMPLETE', message } }));
+    await user.selectOptions(box('Status'), 'ready');
+    await user.click(save());
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    core.read = item({ type: 'story', assignee_user: 'alice' });
+    await user.click(screen.getByRole('button', { name: 'Read the item' }));
+    await waitFor(() => expect(box('Person')).toHaveValue('alice'));
+    expect(reads()).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(box('Status')).toHaveValue('ready');
   });
 
   it('says above Save that the save starts the agent, and asks for no confirmation', async () => {

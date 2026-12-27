@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { readWorkItem, type WorkItem, type WorkItemDetail, type WorkItemLink } from '../platform/workItems';
 import { mockApi, type Recorded } from '../testing/mockApi';
-import { ADD_LOST_TEXT, ADD_LOST_UNREAD_TEXT, ItemRecord, NOT_FILLED_IN, REMOVE_LOST_TEXT, REMOVE_LOST_UNREAD_TEXT } from './ItemRecord';
+import { ADD_LOST_TEXT, ADD_LOST_UNREAD_TEXT, GONE_TEXT, GONE_UNREAD_TEXT, ItemRecord, NOT_FILLED_IN, REMOVE_LOST_TEXT, REMOVE_LOST_UNREAD_TEXT } from './ItemRecord';
 
 /** Act on a Work Item REQ-08 (the record and the link controls) and REQ-09 for the links, with canned answers in the shapes of Core's. */
 
@@ -87,14 +87,20 @@ function setup(first: WorkItemDetail, links: (req: Recorded) => Answer | Promise
   function Harness() {
     const [shown, setShown] = useState(first);
     return (
-      <ItemRecord
-        item={shown}
-        onChanged={(i) => {
-          answers.push(i);
-          setShown(i);
-        }}
-        onReread={async () => setShown(await readWorkItem(ID))}
-      />
+      <>
+        <ItemRecord
+          item={shown}
+          onChanged={(i) => {
+            answers.push(i);
+            setShown(i);
+          }}
+          onReread={async () => setShown(await readWorkItem(ID))}
+        />
+        {/* A read of the item that the record did not ask for, as the modal's own reads after another panel's write. */}
+        <button type="button" onClick={() => void readWorkItem(ID).then(setShown)}>
+          Read the item
+        </button>
+      </>
     );
   }
   const user = userEvent.setup();
@@ -291,6 +297,53 @@ describe('adding a link', () => {
     expect(reads()).toHaveLength(1);
     expect(within(addForm()).getByRole('radio', { name: /Write the runbook/ })).toBeChecked();
   });
+
+  // BF-103: after a 404 the words follow whether the read again succeeded.
+  it('on a 404 whose read again fails, says the item could not be read again, and keeps the choices', async () => {
+    const { core, user, reads } = setup(item(), () => {
+      core.readFails = true;
+      return { status: 404, body: { error: 'no such work item' } };
+    });
+    await chooseLink(user, 'Blocks', 'runbook', 'Write the runbook');
+    await user.click(within(addForm()).getByRole('button', { name: 'Add link' }));
+    expect(await within(addForm()).findByRole('alert')).toHaveTextContent(GONE_UNREAD_TEXT);
+    expect(within(addForm()).getByRole('alert')).not.toHaveTextContent('The item was read again');
+    expect(reads()).toHaveLength(1);
+    expect(within(addForm()).getByRole('radio', { name: /Write the runbook/ })).toBeChecked();
+  });
+
+  // BF-105: a newer read makes "could not be read again" untrue, so that notice goes; the choices stay.
+  it('clears the notice that the item could not be read again when a newer read arrives, and keeps the choices', async () => {
+    const { core, user, reads } = setup(item(), () => {
+      core.readFails = true;
+      throw new TypeError('Failed to fetch');
+    });
+    await chooseLink(user, 'Blocks', 'runbook', 'Write the runbook');
+    await user.click(within(addForm()).getByRole('button', { name: 'Add link' }));
+    expect(await within(addForm()).findByRole('alert')).toHaveTextContent(ADD_LOST_UNREAD_TEXT);
+    core.readFails = false;
+    core.read = item({ links: [...LINKS, link('l5', 'blocks', 'from', WAITER, 'Write the runbook')] });
+    await user.click(screen.getByRole('button', { name: 'Read the item' }));
+    await waitFor(() => expect(rowOf('l5')).toBeInTheDocument());
+    expect(reads()).toHaveLength(2);
+    expect(within(addForm()).queryByRole('alert')).toBeNull();
+    expect(within(addForm()).getByRole('searchbox', { name: 'Find an item by name' })).toHaveValue('runbook');
+    expect(within(addForm()).getByRole('radio', { name: /Write the runbook/ })).toBeChecked();
+  });
+
+  it('keeps a refusal when the item is read again, and keeps the choices', async () => {
+    const message = 'The other work item belongs to another project.';
+    const { core, user, reads } = setup(item(), () => ({ status: 409, body: { error: 'VALIDATION_ERROR', message } }));
+    await chooseLink(user, 'Blocks', 'runbook', 'Write the runbook');
+    await user.click(within(addForm()).getByRole('button', { name: 'Add link' }));
+    expect(await within(addForm()).findByRole('alert')).toHaveTextContent(message);
+    core.read = item({ links: LINKS.filter((l) => l.id !== 'l3') });
+    await user.click(screen.getByRole('button', { name: 'Read the item' }));
+    await waitFor(() => expect(rowOf('l3')).toBeNull());
+    expect(reads()).toHaveLength(1);
+    expect(within(addForm()).getByRole('alert')).toHaveTextContent(message);
+    expect(within(addForm()).getByRole('radio', { name: /Write the runbook/ })).toBeChecked();
+  });
 });
 
 describe('removing a link', () => {
@@ -327,7 +380,8 @@ describe('removing a link', () => {
       return { status: 404, body: { error: 'no such work item link' } };
     });
     await user.click(within(rowOf('l2')).getByRole('button', { name: /^Remove/ }));
-    expect(await within(linksRegion()).findByRole('alert')).toHaveTextContent('This link or work item is no longer there. The item was read again.');
+    expect(await within(linksRegion()).findByRole('alert')).toHaveTextContent(GONE_TEXT);
+    expect(GONE_TEXT).toBe('This link or work item is no longer there. The item was read again.');
     await waitFor(() => expect(reads()).toHaveLength(1));
     await waitFor(() => expect(rowOf('l2')).toBeNull());
   });
@@ -353,5 +407,45 @@ describe('removing a link', () => {
     expect(within(linksRegion()).getByRole('alert')).not.toHaveTextContent('The item was read again');
     expect(reads()).toHaveLength(1);
     expect(rowOf('l1')).toBeInTheDocument();
+  });
+
+  // BF-103: after a 404 the words follow whether the read again succeeded.
+  it('on a 404 whose read again fails, says the link is gone and the item could not be read again', async () => {
+    const { core, user, reads } = setup(item(), () => {
+      core.readFails = true;
+      return { status: 404, body: { error: 'no such work item link' } };
+    });
+    await user.click(within(rowOf('l2')).getByRole('button', { name: /^Remove/ }));
+    expect(await within(linksRegion()).findByRole('alert')).toHaveTextContent(GONE_UNREAD_TEXT);
+    expect(within(linksRegion()).getByRole('alert')).not.toHaveTextContent('The item was read again');
+    expect(reads()).toHaveLength(1);
+  });
+
+  // BF-105: a newer read makes "could not be read again" untrue, so that notice goes.
+  it('clears the notice that the item could not be read again when a newer read arrives', async () => {
+    const { core, user, reads } = setup(item(), () => {
+      core.readFails = true;
+      throw new TypeError('Failed to fetch');
+    });
+    await user.click(within(rowOf('l1')).getByRole('button', { name: /^Remove/ }));
+    expect(await within(linksRegion()).findByRole('alert')).toHaveTextContent(REMOVE_LOST_UNREAD_TEXT);
+    core.readFails = false;
+    core.read = item({ links: LINKS.filter((l) => l.id !== 'l1') });
+    await user.click(screen.getByRole('button', { name: 'Read the item' }));
+    await waitFor(() => expect(rowOf('l1')).toBeNull());
+    expect(reads()).toHaveLength(2);
+    expect(within(linksRegion()).queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps a refusal when the item is read again', async () => {
+    const message = 'An open decision is changed through its card.';
+    const { core, user, reads } = setup(item(), () => ({ status: 409, body: { error: 'OPEN_DECISION', message } }));
+    await user.click(within(rowOf('l2')).getByRole('button', { name: /^Remove/ }));
+    expect(await within(linksRegion()).findByRole('alert')).toHaveTextContent(message);
+    core.read = item({ links: LINKS.filter((l) => l.id !== 'l3') });
+    await user.click(screen.getByRole('button', { name: 'Read the item' }));
+    await waitFor(() => expect(rowOf('l3')).toBeNull());
+    expect(reads()).toHaveLength(1);
+    expect(within(linksRegion()).getByRole('alert')).toHaveTextContent(message);
   });
 });
