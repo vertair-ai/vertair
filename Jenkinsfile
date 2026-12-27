@@ -13,6 +13,7 @@
 //      merges the PR into `dev` once this build reports success.
 //
 //   2. dev build (BRANCH_NAME = dev), triggered by the push that merge makes
+//      Delete the merged pull requests' branches, then
 //      Install -> Test -> Build again on the merged tip, then publish ONE
 //      `beta_deployed` event naming the pull requests that landed since the
 //      last one reported, with the commit's GitHub page as its link. The
@@ -71,7 +72,9 @@ pipeline {
   }
 
   stages {
-    // Each stage's first step records its own name in CURRENT_STAGE. The
+    // Each stage's first step records its own name in CURRENT_STAGE
+    // (`Delete merged branches` and `Report a late push` are the exceptions,
+    // and say why). The
     // failure handler below reads it. A failed build's `pipeline_retry` carries failed_stage and failure_log:
     // the last stage entered, and the end of the build log. A project's own
     // added stages do the same with one line: script { env.CURRENT_STAGE = '<name>' }
@@ -168,9 +171,60 @@ pipeline {
               echo "Reporting origin/reported..${env.PROMOTE_SHA} (pull requests: ${env.PROMOTE_PRS ?: '(none)'})"
             }
           } else {
-            // beta / prod / anything else: build-verify only.
+            // beta / prod / anything else: build-verify only, and for an
+            // agent's branch the `Report a late push` stage below.
             env.PIPELINE_KIND = 'other'
           }
+        }
+      }
+    }
+
+    // The branches of the pull requests this build's range merged. The merge
+    // is what started this build, so this is the first moment they can go. It
+    // stands before the project's own stages, so a failing test does not delay
+    // it. A merge stays in the range until a build reports it, so a missed
+    // delete is tried again until then.
+    //
+    // The script decides which branches may go, and deletes each one only while
+    // it is still at the commit that was merged. It reports a branch that has a
+    // later commit to the platform, as the next stage does. A branch that stays
+    // is a warning in the log and never changes this build's result: the script
+    // exits 0, and the `||` covers a script that is missing (a platform older
+    // than this file) or out of time. The time limit is the shell's, because
+    // the next dev build waits for this one, and because a Groovy timeout
+    // throws.
+    //
+    // This stage does not set CURRENT_STAGE, unlike the project's own ones: it
+    // cannot fail the build, so it must never be named as the cause of a
+    // failure.
+    stage('Delete merged branches') {
+      when { expression { env.PIPELINE_KIND == 'dev' } }
+      steps {
+        withCredentials([gitUsernamePassword(credentialsId: 'github-token', gitToolName: 'Default')]) {
+          sh '''
+            timeout -k 10 300 /opt/vertair/jenkins/scripts/merged-branches.sh delete .merged-branches \\
+              || echo "WARN: merged branches were not all deleted (merged-branches.sh exited $?)" >&2
+            rm -f .merged-branches
+          '''
+        }
+      }
+    }
+
+    // A push to a branch whose pull request has already merged reaches nobody,
+    // and a push after the deletion creates the branch again. Jenkins builds a
+    // branch that no open pull request uses, so that push started this build.
+    // The script looks the branch's pull requests up and reports its head
+    // commit to the platform, which comments on the work item. It deletes
+    // nothing. Before the project's own stages, the shell's time limit, the
+    // `||` and no CURRENT_STAGE: all as in the stage above.
+    stage('Report a late push') {
+      when { expression { env.PIPELINE_KIND == 'other' && env.BRANCH_NAME ==~ /(feature|bugfix|chore)\/.*/ } }
+      steps {
+        withCredentials([gitUsernamePassword(credentialsId: 'github-token', gitToolName: 'Default')]) {
+          sh '''
+            timeout -k 10 300 /opt/vertair/jenkins/scripts/merged-branches.sh report "$BRANCH_NAME" \\
+              || echo "WARN: $BRANCH_NAME was not checked for a late push (merged-branches.sh exited $?)" >&2
+          '''
         }
       }
     }
