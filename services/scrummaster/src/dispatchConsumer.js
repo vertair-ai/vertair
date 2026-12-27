@@ -761,9 +761,9 @@ async function dispatchRework(full, dispatchId) {
     const issueLike = await preparedIssueLike(full, prepared);
     const { retrieved, record: memoryRecord } = await dispatchContext.retrieveForDispatch(issueLike);
     // A rejected story assigned to the Refinement Agent gets the prompt of its
-    // arrival at ready: the rework prompt says a pull request has merged and
-    // tells the agent to open another, and it lacks the allowed-agent set the
-    // Refinement Agent needs to create subtasks (Subtask Completion REQ-12).
+    // arrival at ready: the rework prompt is about a pull request and its
+    // checks, and it lacks the allowed-agent set the Refinement Agent needs to
+    // create subtasks (Subtask Completion REQ-12).
     let promptFactory;
     if (needsTaskPrompt(full)) {
       promptFactory = (task, message) => buildTaskPrompt(issueLike, agent, { allowedAgents: allowedAgentsFor(full), task, message, retrieved });
