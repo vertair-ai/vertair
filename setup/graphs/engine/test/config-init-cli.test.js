@@ -936,3 +936,32 @@ test('a registration into an existing runtime registry keeps its other projects 
   assert.equal(fs.statSync(runtime).mode & 0o777, 0o640);
   assert.deepEqual(fs.readdirSync(runtimeDir), ['projects.json']);
 });
+
+// ---- a registry directory this user cannot write (BF-106) ----
+// A service started before startup made the registry directory lets Docker
+// make it as root. root can write it anyway, so this skips as root.
+
+test('a registry directory it cannot write stops registration, naming the folder and the repair, and writes no list', { skip: typeof process.getuid === 'function' && process.getuid() === 0 && 'root can write any folder' }, () => {
+  const { root, env } = makeIsolatedEnv();
+  const registryDir = path.join(root, 'registry');
+  fs.mkdirSync(registryDir);
+  env.VERTAIR_PROJECTS_CONFIG = path.join(registryDir, 'projects.json');
+  const configPath = writeConfigFile(root, 'config.json', VALID_CONFIG);
+  fs.chmodSync(registryDir, 0o555);
+  let result;
+  let entries;
+  try {
+    result = runScript(['--config', configPath], { env });
+    entries = fs.readdirSync(registryDir);
+  } finally {
+    fs.chmodSync(registryDir, 0o755);
+  }
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.ok(result.stderr.includes(`cannot write ${registryDir}`), result.stderr);
+  assert.match(result.stderr, /Docker makes a missing folder as root when a service starts before startup/);
+  assert.ok(result.stderr.includes(`sudo chown "$(id -u):$(id -g)" ${registryDir}`), result.stderr);
+  assert.doesNotMatch(result.stderr, /Permission denied/);
+  assert.doesNotMatch(result.stdout, /Created .*projects\.json|Added\.|^Done\.$/m);
+  // Neither the list nor a temporary file was made.
+  assert.deepEqual(entries, []);
+});
