@@ -176,6 +176,9 @@ pipeline {
             env.PIPELINE_KIND = 'other'
           }
         }
+        // Resolve is over: a failure in an added stage that does not set
+        // CURRENT_STAGE is not a failure of Resolve (see `post`).
+        script { env.PLATFORM_STAGE_DONE = 'Resolve' }
       }
     }
 
@@ -321,6 +324,7 @@ pipeline {
             echo "auto-merge already queued for PR #$CHANGE_ID"
           fi
         '''
+        script { env.PLATFORM_STAGE_DONE = 'Queue merge to dev' }
       }
     }
 
@@ -428,6 +432,15 @@ pipeline {
           promotedPrs = [env.CHANGE_URL]
         }
         def failedBranches = env.PROMOTE_BRANCHES ?: (env.CHANGE_URL && env.CHANGE_BRANCH ? "${env.CHANGE_URL}=${env.CHANGE_BRANCH}" : '')
+        // Delivery Monitoring REQ-06: a pull-request build that failed outside
+        // the project's own stages carries `infrastructure: true`, so that
+        // ScrumMaster runs the build again rather than asking an agent to fix
+        // it. That is a failed checkout, or a failure inside one of the two
+        // stages the platform owns, or a build that started before Jenkins last
+        // started. The shell decides the last one, because the start time is
+        // in a file. A failure on the post-merge dev build is never marked.
+        def platformFailure = env.CHANGE_ID && (checkoutFailed ||
+          (env.CURRENT_STAGE in ['Resolve', 'Queue merge to dev'] && env.PLATFORM_STAGE_DONE != env.CURRENT_STAGE))
         if (promotedPrs) {
           def what = "Pipeline failed on the post-merge dev build (${env.PROMOTE_SHA})."
           if (checkoutFailed) {
@@ -481,6 +494,8 @@ pipeline {
                 "FAILED_STAGE=${failedStage}",
                 "CHECKOUT_FAILED=${checkoutFailed ? '1' : ''}",
                 "FAILED_BRANCHES=${failedBranches}",
+                "PLATFORM_FAILURE=${platformFailure ? '1' : ''}",
+                "BUILD_STARTED_AT=${env.CHANGE_ID ? currentBuild.startTimeInMillis : ''}",
                 "RETRY_FAILURE_MARKER=.pipeline-retry-failures"
               ]) {
                 sh '''
@@ -516,9 +531,33 @@ pipeline {
                       FAILURE_TEXT="$FAILURE_TEXT Checkout error: $CHECKOUT_ERROR"
                     fi
                   fi
+                  # Delivery Monitoring REQ-06: jenkins/init.groovy.d/
+                  # 00-record-start-time.groovy writes the time Jenkins started,
+                  # in milliseconds. A build that started earlier was cut by the
+                  # restart. A missing file compares as false.
+                  INFRASTRUCTURE="$PLATFORM_FAILURE"
+                  SERVER_STARTED_AT=$(cat "${JENKINS_HOME:-/var/jenkins_home}/vertair-started-at" 2>/dev/null || true)
+                  if [ "$BUILD_STARTED_AT" -lt "$SERVER_STARTED_AT" ] 2>/dev/null; then
+                    INFRASTRUCTURE=1
+                  fi
+                  # The pull request's head commit, which the checkout left at
+                  # the pull request's own ref. After a failed checkout that ref
+                  # can still hold an earlier build's commit, so the commit comes
+                  # from the line on which Jenkins names the revision it took the
+                  # Jenkinsfile from. A commit that cannot be read is left out.
+                  HEAD_COMMIT=""
+                  if [ -n "$INFRASTRUCTURE" ]; then
+                    if [ -z "$CHECKOUT_FAILED" ]; then
+                      HEAD_COMMIT=$(git rev-parse --verify --quiet "refs/remotes/origin/PR-$CHANGE_ID^{commit}" 2>/dev/null | grep -xE '[0-9a-f]{40}' || true)
+                    elif [ -r "$LOG_FILE" ]; then
+                      HEAD_COMMIT=$(sed -nE 's/^Obtained .* from ([0-9a-f]{40})([+ ].*)?$/\\1/p' "$LOG_FILE" | head -n 1)
+                    fi
+                  fi
                   jq -nc \
                       --argjson prs "$PR_JSON" \
                       --argjson branches "$BRANCHES_JSON" \
+                      --arg infrastructure "$INFRASTRUCTURE" \
+                      --arg head "$HEAD_COMMIT" \
                       --arg t "$FAILURE_TEXT" \
                       --arg u "$BUILD_URL" \
                       --arg n "$BUILD_NUMBER" \
@@ -527,7 +566,9 @@ pipeline {
                       '{type:"pipeline_retry",pull_requests:$prs,failure_text:$t,build_url:$u,build_number:$n}
                        + (if $stage != "" then {failed_stage:$stage} else {} end)
                        + (if $log != "" then {failure_log:$log} else {} end)
-                       + (if $branches != {} then {branches:$branches} else {} end)' \
+                       + (if $branches != {} then {branches:$branches} else {} end)
+                       + (if $infrastructure != "" then {infrastructure:true} else {} end)
+                       + (if $head != "" then {head_commit:$head} else {} end)' \
                     | node /agent-docs/commons/tools/gateway-publish.js "$PROJECT_NAME" - \
                     || { echo "WARN: could not publish pipeline_retry for $FAILED_PRS" >&2; echo "$FAILED_PRS" >> "$RETRY_FAILURE_MARKER"; }
                 '''
