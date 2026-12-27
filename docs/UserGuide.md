@@ -789,7 +789,7 @@ The controls show even to a person who may not change work items. Core then refu
 
 A story's five story fields, and the files and services of any item, can be filled in after the item was created. Use this to complete a story that was saved with blank fields, or to correct the files of a subtask that is held because its files overlap other work.
 
-- The **Story** section of a story and the declared files and services each have an **Edit** button. A `done` item and an open decision have none.
+- The **Story** section of a story and the declared files and services each have an **Edit** button. A `done` or `cancelled` item and an open decision have none.
 - **Edit** opens an editor with the same labels as the form **New work item**: **Behavior**, **Acceptance Criteria**, **Constraints**, **Edge Cases** and **Out of Scope**, or **Files it will change** and **Services it will change**, with one path or service on each line. **Value hypothesis** and **Test measurement** cannot be edited.
 - The editor's save sends only the fields you changed. A field you did not touch keeps the value the item has, also when someone else changes it meanwhile.
 - An empty list clears the files or the services. A blank line is dropped.
