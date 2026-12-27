@@ -20,7 +20,9 @@ from tests.test_library_access_compose import CORE_COMPOSE, _services
 
 MODULES_MOUNT = '../../setup/modules:/agent-docs/modules:ro'
 SETUP_MOUNT = '../../setup:/agent-docs:ro'
-CONFIG_MOUNT = '../scrummaster/config:/app/config:ro'
+# The install's runtime registry (BF-059), not the tracked sample beside it.
+CONFIG_MOUNT = '../scrummaster/registry:/app/config:ro'
+OLD_CONFIG_MOUNT = '../scrummaster/config:/app/config:ro'
 
 
 def _volume_lines(block: str) -> list[str]:
@@ -52,3 +54,14 @@ def test_the_modules_mount_names_the_checkouts_setup_modules_directory():
     assert (compose_dir / '../../setup/modules/core/package.json').resolve().is_file()
     assert Path(compose_dir / MODULES_MOUNT.split(':')[0]).resolve() == (compose_dir / '../../setup/modules').resolve()
 
+
+def test_the_six_services_that_read_the_project_list_mount_the_runtime_registry():
+    """BF-059: the registry init-project.sh writes is the ignored
+    services/scrummaster/registry, and no service mounts the tracked sample
+    services/scrummaster/config any longer."""
+    services = _services()
+    reading = sorted(name for name, block in services.items() if CONFIG_MOUNT in _volume_lines(block))
+    assert reading == ['api', 'consumers', 'librarian', 'migrate', 'pm-agents', 'relay'], reading
+    for name, block in services.items():
+        assert OLD_CONFIG_MOUNT not in _volume_lines(block), name
+        assert '../scrummaster/config:' not in block, name
