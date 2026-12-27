@@ -335,8 +335,24 @@ see The Full Lifecycle and Production Promotion below for the full flow.
    - Queues the PR for auto-merge; GitHub squash-merges it into dev as soon
      as this build's status lands (i.e. after the build has ended)
 
+   - Before the merge is queued, records the tree it tested (the id of its
+     merge commit's `HEAD^{tree}`) with `jenkins/scripts/tested-tree.sh
+     record` under `$JENKINS_HOME/vertair-tested-trees/<project>/`. Records
+     older than 30 days are removed. A failed record is a warning only
+
    ON SUCCESS (dev build, triggered by that merge):
-   - Re-runs install/test/build on dev's merged tip
+   - Re-runs install/test/build on dev's merged tip, unless a PR build
+     already passed on that same tree (BF-058). A squash merge on an
+     unchanged base gives exactly that tree. Resolve asks
+     `tested-tree.sh check` once, on a build of `dev`, `beta` or `prod`
+     only; on a match, Install, Test and Build are skipped and one log line
+     names the tree. Any failure of the check runs them as before. The
+     promotion and deploy below run either way, and no GitHub status is
+     published for the skip. A PR build never skips them. An existing
+     project copies this from the template into its own Jenkinsfile by
+     hand; the operator turns it off by removing the `record` step and the
+     directory `$JENKINS_HOME/vertair-tested-trees` (`setup/JenkinsConfig.md`,
+     "A tree that was already tested")
    - Promotes that exact commit to beta (fast-forward)
    - Deploys beta's new build to the Beta VM automatically — no human step
    - Records the deployed commit in `refs/vertair/beta-deployed`, a ref that

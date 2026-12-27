@@ -10,12 +10,15 @@
 // the stage "Queue merge to dev"):
 //
 //   1. PR build  (BRANCH_NAME = PR-N, CHANGE_ID set)
-//      Install -> Test -> Build, then `gh pr merge --auto`. With no required
-//      check, GitHub squash-merges the PR into `dev` at once.
+//      Install -> Test -> Build, record the tree it tested, then
+//      `gh pr merge --auto`. With no required check, GitHub squash-merges the
+//      PR into `dev` at once.
 //
 //   2. dev build (BRANCH_NAME = dev), triggered by the push that merge makes
 //      Delete the merged pull requests' branches, then
-//      Install -> Test -> Build again on the merged tip, then publish ONE
+//      Install -> Test -> Build again on the merged tip, unless a PR build
+//      already passed on that same tree (see Resolve), then
+//      publish ONE
 //      `beta_deployed` event naming the pull requests that landed since the
 //      last one reported, with the commit's GitHub page as its link. The
 //      pipeline remembers the last reported commit in its own ref,
@@ -177,6 +180,26 @@ pipeline {
             env.PIPELINE_KIND = 'other'
           }
         }
+        // A build of `dev`, `beta` or `prod` asks once whether a pull request's
+        // build has already passed on this exact tree. A squash merge on an
+        // unchanged base gives the tree that build tested, so Install, Test and
+        // Build are skipped, and one line below names the tree (BF-058). The
+        // deployment does not depend on those stages: it uses the project's
+        // name and the commit. Any failure of the script, one that is missing
+        // (a platform older than this file) or out of time, prints no tree, and
+        // the stages run as before. A pull request's build never asks.
+        script {
+          if (env.CHANGE_ID == null && env.BRANCH_NAME ==~ /dev|beta|prod/) {
+            def tree = sh(returnStdout: true, script: '''
+              timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh check "$PROJECT_NAME" \\
+                || echo "tested-tree.sh check exited $?: Install, Test and Build run" >&2
+            ''').trim()
+            if (tree ==~ /[0-9a-f]{40}([0-9a-f]{24})?/) {
+              env.TESTED_TREE = tree
+              echo "Skipping Install, Test and Build: tree ${tree} passed a pull request build"
+            }
+          }
+        }
         // Resolve is over: a failure in an added stage that does not set
         // CURRENT_STAGE is not a failure of Resolve (see `post`).
         script { env.PLATFORM_STAGE_DONE = 'Resolve' }
@@ -234,6 +257,7 @@ pipeline {
     }
 
     stage('Install') {
+      when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }
       steps {
         script { env.CURRENT_STAGE = 'Install' }
         // The workflow engine's tests need js-yaml. The other tests need nothing.
@@ -242,6 +266,7 @@ pipeline {
     }
 
     stage('Test') {
+      when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }
       steps {
         script { env.CURRENT_STAGE = 'Test' }
         // Only tests that need no other service run here. ScrumMaster's suite
@@ -263,9 +288,24 @@ pipeline {
     }
 
     stage('Build') {
+      when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }
       steps {
         script { env.CURRENT_STAGE = 'Build' }
         echo 'Nothing to build: Source is released from its own branches.'
+      }
+    }
+
+    // A pull request's build records the tree it tested, its checked-out merge
+    // commit, once Build has passed, and before the merge is queued, so the
+    // build of `dev` that the merge starts finds it. A record that fails, or a
+    // script that is missing, is a warning and never fails this build.
+    stage('Record the tested tree') {
+      when { expression { env.CHANGE_ID != null } }
+      steps {
+        sh '''
+          timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh record "$PROJECT_NAME" \\
+            || echo "WARN: the tested tree was not recorded (tested-tree.sh exited $?)" >&2
+        '''
       }
     }
 
