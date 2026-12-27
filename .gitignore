@@ -24,3 +24,10 @@ vertair.config.json
 # checkout was initialized with, and how far the current run has got.
 # Generated, per-checkout, never committed.
 .vertair/
+
+# The install's runtime project registry. scripts/init-project.sh registers
+# each project here, and scripts/startup/derive-env.sh seeds it once from the
+# tracked sample services/scrummaster/config/projects.json. Mounted at
+# /app/config in ScrumMaster, Core and pm-agents. Per-install, never committed,
+# so a pull never conflicts with the install's own project list.
+services/scrummaster/registry/

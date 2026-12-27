@@ -14,8 +14,11 @@ Its two catalogs are read once, at startup:
   `package.json` names the agents it offers, the stream suffix each one
   listens on, and its definition or, for a non-standard agent, its
   instruction file.
-- `config/projects.json` — the projects, which agents each may use, and an
-  optional `tools` policy. A project added here needs a restart before
+- `registry/projects.json` — the projects, which agents each may use, and an
+  optional `tools` policy. It is the install's runtime registry, which
+  `scripts/init-project.sh` writes and `.gitignore` names, mounted at
+  `/app/config`. `scripts/startup/derive-env.sh` creates it once from the
+  tracked sample `config/projects.json`, which is never written. A project added here needs a restart before
   anything routes to it. A project naming an agent no module offers still
   loads; the agent is logged as absent and a task assigned to it is refused.
 

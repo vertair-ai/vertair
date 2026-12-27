@@ -8,7 +8,7 @@
 // dispatch path, not just through the function that decides validity.
 //
 // Isolation: every run gets its own temp "projects" directory and its own
-// temp services/scrummaster/config/projects.json fixture via the
+// temp services/scrummaster/registry/projects.json fixture via the
 // VERTAIR_PROJECTS_DIR / VERTAIR_PROJECTS_CONFIG overrides added to
 // scripts/init-project.sh for exactly this purpose, plus a HQ_ENV pointed
 // at a nonexistent path so the real ~/vertair/.env (if any exists on this
@@ -840,4 +840,99 @@ test("the generated compose mounts setup at /agent-docs and no longer mounts the
   const compose = fs.readFileSync(path.join(projectsDir, 'acceptance-project', 'docker-compose.yml'), 'utf8');
   assert.match(compose, /- \.\.\/\.\.\/setup:\/agent-docs:ro\n/);
   assert.doesNotMatch(compose, /agent-config|agents\.json/);
+});
+
+// ---- the runtime registry (BF-059) ----
+
+// A temporary checkout: a git repository that tracks .gitignore and the
+// sample services/scrummaster/config/projects.json, as the real one does,
+// with the rest of this checkout linked in.
+// init-project.sh finds its checkout from its own logical path, so it treats
+// the temporary repository as REPO_ROOT and never touches this one.
+function makeTempCheckout() {
+  const root = makeTempDir('vertair-registry-checkout-');
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  git('init', '-q');
+  // Everything else the script reads is linked in from this checkout. The
+  // registry's own directories are real, so nothing the script writes there
+  // can reach this checkout.
+  const linkAllBut = (from, to, own) => {
+    fs.mkdirSync(to, { recursive: true });
+    for (const entry of fs.readdirSync(from)) {
+      if (!own.includes(entry)) fs.symlinkSync(path.join(from, entry), path.join(to, entry));
+    }
+  };
+  linkAllBut(REPO_ROOT, root, ['.git', '.gitignore', '.claude', 'projects', 'services']);
+  linkAllBut(path.join(REPO_ROOT, 'services'), path.join(root, 'services'), ['scrummaster', 'pm-agents']);
+  linkAllBut(path.join(REPO_ROOT, 'services', 'scrummaster'), path.join(root, 'services', 'scrummaster'), ['config', 'registry', '.env']);
+  fs.copyFileSync(path.join(REPO_ROOT, '.gitignore'), path.join(root, '.gitignore'));
+  const sampleDir = path.join(root, 'services', 'scrummaster', 'config');
+  fs.mkdirSync(sampleDir, { recursive: true });
+  const sample = path.join(sampleDir, 'projects.json');
+  fs.copyFileSync(path.join(REPO_ROOT, 'services', 'scrummaster', 'config', 'projects.json'), sample);
+  // Linked entries are left out of the index, so status reports them as
+  // untracked; they are excluded here, as an install's ignored files are.
+  fs.appendFileSync(path.join(root, '.git', 'info', 'exclude'), fs.readdirSync(root)
+    .filter((e) => !['.git', '.gitignore', 'services'].includes(e)).map((e) => `/${e}`).concat(
+      fs.readdirSync(path.join(root, 'services')).filter((e) => e !== 'scrummaster').map((e) => `/services/${e}`),
+      fs.readdirSync(path.join(root, 'services', 'scrummaster')).filter((e) => e !== 'config').map((e) => `/services/scrummaster/${e}`),
+    ).join('\n') + '\n');
+  git('add', '.gitignore', 'services/scrummaster/config/projects.json');
+  git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'sample');
+  return { root, git, sample };
+}
+
+test('registering a project leaves the tracked sample untouched and the checkout clean, and writes the runtime registry', () => {
+  const { root: scratch, env } = makeIsolatedEnv();
+  delete env.VERTAIR_PROJECTS_CONFIG;
+  const { root, git, sample } = makeTempCheckout();
+  const sampleBefore = fs.readFileSync(sample, 'utf8');
+  const configPath = writeConfigFile(scratch, 'config.json', VALID_CONFIG);
+
+  const result = spawnSync('bash', [path.join(root, 'scripts', 'init-project.sh'), '--config', configPath], {
+    cwd: root, env, input: CONFIRM_STDIN, encoding: 'utf8', timeout: 15000,
+  });
+
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(git('status', '--porcelain', 'services/scrummaster/config/'), '');
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(fs.readFileSync(sample, 'utf8'), sampleBefore);
+  const runtime = path.join(root, 'services', 'scrummaster', 'registry', 'projects.json');
+  const registry = readProjectsConfig(runtime);
+  assert.ok(registry.projects.some((p) => p.name === 'acceptance-project'));
+  // Started from the sample: every project the sample lists is still there.
+  for (const project of JSON.parse(sampleBefore).projects) {
+    assert.ok(registry.projects.some((p) => p.name === project.name), project.name);
+  }
+  // Readable by the containers' users through the read-only mount, and no
+  // temporary file left beside it.
+  assert.equal(fs.statSync(runtime).mode & 0o777, 0o644);
+  assert.deepEqual(fs.readdirSync(path.dirname(runtime)), ['projects.json']);
+});
+
+test('a registration into an existing runtime registry keeps its other projects and its mode', () => {
+  const { root: scratch, env } = makeIsolatedEnv();
+  delete env.VERTAIR_PROJECTS_CONFIG;
+  const { root, git } = makeTempCheckout();
+  const runtimeDir = path.join(root, 'services', 'scrummaster', 'registry');
+  fs.mkdirSync(runtimeDir);
+  const runtime = path.join(runtimeDir, 'projects.json');
+  fs.writeFileSync(runtime, JSON.stringify({ projects: [{ name: 'earlier-project', jiraProjectKey: null, agents: [] }] }));
+  fs.chmodSync(runtime, 0o640);
+  const configPath = writeConfigFile(scratch, 'config.json', VALID_CONFIG);
+
+  const result = spawnSync('bash', [path.join(root, 'scripts', 'init-project.sh'), '--config', configPath], {
+    cwd: root, env, input: CONFIRM_STDIN, encoding: 'utf8', timeout: 15000,
+  });
+
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(git('status', '--porcelain'), '');
+  const names = readProjectsConfig(runtime).projects.map((p) => p.name);
+  assert.deepEqual(names, ['earlier-project', 'acceptance-project']);
+  assert.equal(fs.statSync(runtime).mode & 0o777, 0o640);
+  assert.deepEqual(fs.readdirSync(runtimeDir), ['projects.json']);
 });

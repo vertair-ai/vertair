@@ -4,7 +4,7 @@
 // check that proves it happened.
 //
 // Both the core service and ScrumMaster read
-// services/scrummaster/config/projects.json once, when they start, and
+// services/scrummaster/registry/projects.json once, when they start, and
 // both are started before the step that registers the configured project
 // in it. ScrumMaster has always been restarted at the end of the step
 // that starts the project container; the core service was not, and

@@ -31,12 +31,19 @@ services:
       # the commons skills, the binding's tables and the snapshot module.
       - ${VERTAIR_HOME:-$HOME/vertair}/setup:/agent-docs:ro
       # Live-mounted, not baked in via COPY like the rest of the image —
-      # registering a project (init-project.sh writing config/projects.json)
-      # previously required a full image rebuild to take effect, since
-      # `COPY . .` only copies config/ at build time. Found live during the
-      # V2 E2E run (2026-09-08): ScrumMaster reported "Loaded 3 project(s)"
-      # after a new project was registered, until manually rebuilt.
-      - ./config:/app/config:ro
+      # registering a project previously required a full image rebuild to
+      # take effect, since `COPY . .` only copies config/ at build time. Found
+      # live during the V2 E2E run (2026-09-08): ScrumMaster reported "Loaded
+      # 3 project(s)" after a new project was registered, until manually
+      # rebuilt.
+      #
+      # The source is the install's runtime registry, registry/, which
+      # init-project.sh writes and .gitignore names, so registering a project
+      # leaves the checkout clean. scripts/startup/derive-env.sh creates it
+      # from the tracked sample config/projects.json before any container
+      # starts. The path inside the container is still /app/config, so
+      # PROJECTS_CONFIG_PATH and every reader's default are unchanged.
+      - ./registry:/app/config:ro
     networks:
       - vertair
     restart: unless-stopped
