@@ -30,6 +30,9 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       (Workflow View REQ-02, REQ-03;
                                       ``library.statuses``); the lifecycle
                                       relay is ``/api/semantics/lifecycle``
+  GET  /api/projects/<project>/activity  a project's latest activity, newest
+                                      first (Quota-Aware Dispatch REQ-07;
+                                      ``library.activity``)
   GET  /api/prototypes                a project's recorded beta and preview URLs
                                       (Prototype View REQ-01; ``library.prototypes``)
   GET  /api/work-items                work items, filtered by ``project``, ``type``,
@@ -47,6 +50,12 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       Modal REQ-03; ``library.work_items``)
   POST /api/work-items/<id>/comments  a comment by the session's person (Work Item
                                       Modal REQ-05; ``library.work_items``)
+  POST /api/work-items/<id>/resume    a parked item, resumed by the session's
+                                      person (Verdict Check and Rework REQ-10;
+                                      ``library.work_items``)
+  POST /api/work-items/<id>/review    a PRD review task, finished or its draft
+                                      sent back (New PRD REQ-06;
+                                      ``library.prd_reviews``)
   POST /api/work-items/<id>/change    the status and the two assignees, as the
                                       session's person (Act on a Work Item REQ-03,
                                       REQ-04; ``library.work_item_changes``)
@@ -71,9 +80,10 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       an answer and the close (Decision Card REQ-01,
                                       REQ-06, REQ-09; Decision Affects REQ-06;
                                       ``library.decisions`` lists them)
-  POST /api/prd-requests              request a new PRD: its step item, drafting task
-                                      and link (New PRD REQ-01, REQ-02;
-                                      ``library.prd_requests``)
+  /api/prd-requests...                request a new PRD: its step item, drafting task
+                                      and link, and the projects the form offers
+                                      (New PRD REQ-01 to REQ-03;
+                                      ``library.prd_requests`` lists them)
   /api/chat/sessions...               the six chat routes (Chat Panel REQ-02;
                                       ``library.chat`` lists them)
   GET  /api/search                    decisions, work items and documents by the

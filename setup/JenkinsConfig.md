@@ -27,6 +27,8 @@ which reads `JIRA_URL`, `JIRA_EMAIL` and `JIRA_TOKEN` from
 ./scripts/init-jenkins.sh
 ```
 
+**A project's job on a running Jenkins.** A job is configuration as code. To add a project's job later, add its `multibranchPipelineJob` entry to `jenkins/jenkins.yaml`, then run `./scripts/init-jenkins.sh` again. The script builds the image, removes the running `vertair-jenkins` container and starts a new one, which applies the whole configuration again. A fresh start of the platform (`scripts/startup/`) starts no Jenkins, on purpose: Jenkins is a later phase that an operator adds, and `scripts/startup/confirm-health.sh` does not check it.
+
 - [ ] Script completes without errors
 - [ ] `docker ps | grep jenkins` shows container running
 - [ ] UI reachable at `http://localhost:8080`
@@ -46,7 +48,7 @@ docker compose -f jenkins/docker-compose.yml exec -u jenkins jenkins docker comp
 
 The second command loads `~/vertair/.env` first, because the compose file takes Jenkins' credentials from the calling shell.
 
-Until then, Source's `Jenkinsfile` skips the five engine tests that need Compose and prints a `SKIPPED:` line.
+Source's `Jenkinsfile` runs the five engine tests that need Compose in every build and skips none of them, so a Jenkins without the plugin fails Source's `Test` stage.
 
 - [ ] `docker compose version` prints the version in `jenkins/Dockerfile`
 
@@ -492,6 +494,8 @@ gh api -X PATCH repos/OWNER/REPO -F allow_auto_merge=true
 
 - [ ] `dev` branch protection configured
 - [ ] "Automatically delete head branches" is off
+
+**Push restrictions need an organization.** The `beta` and `prod` rules below restrict who may push or merge (`restrictions`). GitHub accepts that setting only on a repository owned by an organization. On a repository owned by a personal account, `scripts/init-project.sh` gets a refusal for each of the two branches, prints `Warning: could not protect 'beta'` (and the same for `prod`) and goes on; `dev` is still protected, because its rule sets no restrictions. `init-project.sh` also skips `beta` and `prod`, with a warning, when `JENKINS_GITHUB_USER` is not set in `~/vertair/.env`.
 
 ### `beta`
 
