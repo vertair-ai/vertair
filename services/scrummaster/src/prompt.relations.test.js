@@ -28,7 +28,7 @@ const PATH = { seed: 'wi-seed', steps: [step('aig:cites', 'spec#REQ-1', 'derived
 const builders = {
   task: (r) => buildTaskPrompt(ISSUE, AGENT, { task: TASK, message: MESSAGE, retrieved: r }),
   unblock: (r) => buildUnblockPrompt(ISSUE, AGENT, TASK, MESSAGE, null, r),
-  retry: (r) => buildRetryPrompt(ISSUE, AGENT, { kind: 'human_rework' }, TASK, MESSAGE, r),
+  retry: (r) => buildRetryPrompt(ISSUE, AGENT, { kind: 'human_rework', pull_request_state: 'merged' }, TASK, MESSAGE, r),
 };
 
 for (const [name, build] of Object.entries(builders)) {

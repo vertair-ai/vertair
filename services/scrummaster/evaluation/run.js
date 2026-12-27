@@ -55,7 +55,7 @@ function prompts(issue, retrieved) {
   return [
     ['task', buildTaskPrompt(issue, STUB_AGENT, { task: STUB_TASK, message: STUB_MESSAGE, retrieved })],
     ['unblock', buildUnblockPrompt(issue, STUB_AGENT, STUB_TASK, STUB_MESSAGE, null, retrieved)],
-    ['retry', buildRetryPrompt(issue, STUB_AGENT, { kind: 'human_rework' }, STUB_TASK, STUB_MESSAGE, retrieved)],
+    ['retry', buildRetryPrompt(issue, STUB_AGENT, { kind: 'human_rework', pull_request_state: 'merged' }, STUB_TASK, STUB_MESSAGE, retrieved)],
   ];
 }
 
