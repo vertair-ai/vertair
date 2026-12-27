@@ -46,7 +46,7 @@ docker compose -f jenkins/docker-compose.yml exec -u jenkins jenkins docker comp
 
 The second command loads `~/vertair/.env` first, because the compose file takes Jenkins' credentials from the calling shell.
 
-Until then, Source's `Jenkinsfile` skips the five engine tests that need Compose and prints a `SKIPPED:` line.
+Source's `Jenkinsfile` runs the five engine tests that need Compose in every build and skips none of them, so a Jenkins without the plugin fails Source's `Test` stage.
 
 - [ ] `docker compose version` prints the version in `jenkins/Dockerfile`
 

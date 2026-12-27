@@ -4,13 +4,14 @@
 // setup/Jenkinsfile.template with two differences: it never moves `beta` or
 // `prod`, and it deploys nothing. Source is released by its own release steps.
 //
-// One change takes TWO builds of this file, because the PR build is the
-// required status check that unlocks the merge, and GitHub merges only after
-// that build has ended:
+// One change takes TWO builds of this file. `dev` has no required status
+// check in this repository, so the PR build's gate is the order of its own
+// stages: the merge is queued only after Install, Test and Build passed (see
+// the stage "Queue merge to dev"):
 //
 //   1. PR build  (BRANCH_NAME = PR-N, CHANGE_ID set)
-//      Install -> Test -> Build, then `gh pr merge --auto`. GitHub squash-
-//      merges the PR into `dev` once this build reports success.
+//      Install -> Test -> Build, then `gh pr merge --auto`. With no required
+//      check, GitHub squash-merges the PR into `dev` at once.
 //
 //   2. dev build (BRANCH_NAME = dev), triggered by the push that merge makes
 //      Delete the merged pull requests' branches, then
@@ -254,21 +255,9 @@ pipeline {
             echo "syntax checked: $(tr -cd '\\0' < .js-files | wc -c) files"
           '''
           sh 'cd jenkins && npm test'
-          // Five of the engine's tests run `docker compose config`. Jenkins'
-          // image has no Compose yet, so they are skipped until it does.
-          sh '''
-            cd setup/graphs/engine
-            if docker compose version >/dev/null 2>&1; then
-              npm test
-            else
-              echo "SKIPPED: five tests that need Docker Compose, which this Jenkins does not have"
-              npm test -- \\
-                --test-skip-pattern="resolved memory-postgres credentials are Memory's .env values" \\
-                --test-skip-pattern="REQ-05: with CORE_PUBLISH_ADDRESS=.*start-core.sh also publishes host port" \\
-                --test-skip-pattern="REQ-05: start-core.sh publishes on the bare address" \\
-                --test-skip-pattern="REQ-07: the internal port is never mapped to the host"
-            fi
-          '''
+          // Five of the engine's tests run `docker compose config`, which the
+          // Jenkins image provides.
+          sh 'cd setup/graphs/engine && npm test'
         }
       }
     }
