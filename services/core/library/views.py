@@ -42,6 +42,12 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
   POST /api/work-items/<id>/change    the status and the two assignees, as the
                                       session's person (Act on a Work Item REQ-03,
                                       REQ-04; ``library.work_item_changes``)
+  POST /api/work-items/<id>/links     a link between this item and another, as
+                                      the session's person (Act on a Work Item
+                                      REQ-06; ``library.work_item_changes``)
+  DELETE /api/work-items/<id>/links/<link id>  a link of this item removed, as
+                                      the session's person (Act on a Work Item
+                                      REQ-07; ``library.work_item_changes``)
   GET  /api/work-items/<id>/acceptance  what a person needs to accept a story
                                       (Story Acceptance REQ-07; ``library.acceptance``)
   POST /api/work-items/<id>/acceptance  accept a story or send it back, as a session's
