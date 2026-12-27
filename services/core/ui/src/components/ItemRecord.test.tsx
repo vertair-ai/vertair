@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { readWorkItem, type WorkItem, type WorkItemDetail, type WorkItemLink } from '../platform/workItems';
 import { mockApi, type Recorded } from '../testing/mockApi';
-import { ADD_LOST_TEXT, ItemRecord, NOT_FILLED_IN, REMOVE_LOST_TEXT } from './ItemRecord';
+import { ADD_LOST_TEXT, ADD_LOST_UNREAD_TEXT, ItemRecord, NOT_FILLED_IN, REMOVE_LOST_TEXT, REMOVE_LOST_UNREAD_TEXT } from './ItemRecord';
 
 /** Act on a Work Item REQ-08 (the record and the link controls) and REQ-09 for the links, with canned answers in the shapes of Core's. */
 
@@ -75,9 +75,10 @@ type Answer = { status: number; body?: unknown };
  */
 function setup(first: WorkItemDetail, links: (req: Recorded) => Answer | Promise<Answer> = () => ({ status: 200, body: first })) {
   const api = mockApi();
-  const core = { read: first };
+  // `readFails` makes the read again fail, as a read whose answer is lost or refused.
+  const core = { read: first, readFails: false };
   api.on((req) => {
-    if (req.path === `/api/work-items/${ID}` && req.method === 'GET') return { status: 200, body: core.read };
+    if (req.path === `/api/work-items/${ID}` && req.method === 'GET') return core.readFails ? { status: 500, body: { error: 'database unavailable' } } : { status: 200, body: core.read };
     if (req.path.startsWith(`/api/work-items/${ID}/links`)) return links(req);
     if (req.path.split('?')[0] === '/api/work-items') return { status: 200, body: PROJECT };
     return undefined;
@@ -220,6 +221,24 @@ describe('adding a link', () => {
     expect(screen.queryByRole('form', { name: 'Add a link' })).toBeNull();
   });
 
+  // Build audit F6: "Add link" never sends an item that the search hides.
+  it('disables "Add link" while the search hides the picked item, and enables it again when the text shows the item', async () => {
+    const { user, sent } = setup(item(), () => ({ status: 200, body: item() }));
+    await chooseLink(user, 'Blocks', 'runbook', 'Write the runbook');
+    const search = within(addForm()).getByRole('searchbox', { name: 'Find an item by name' });
+    const addButton = within(addForm()).getByRole('button', { name: 'Add link' });
+    expect(addButton).toBeEnabled();
+    await user.clear(search);
+    await user.type(search, 'database');
+    expect(within(addForm()).queryByRole('radio', { name: /Write the runbook/ })).toBeNull();
+    expect(addButton).toBeDisabled();
+    await user.click(addButton);
+    expect(sent()).toHaveLength(0);
+    await user.clear(search);
+    expect(within(addForm()).getByRole('radio', { name: /Write the runbook/ })).toBeChecked();
+    expect(addButton).toBeEnabled();
+  });
+
   it('disables the control while its request runs', async () => {
     let release: (a: Answer) => void = () => undefined;
     const { user, sent } = setup(item(), () => new Promise<Answer>((resolve) => (release = resolve)));
@@ -256,6 +275,20 @@ describe('adding a link', () => {
     expect(await within(addForm()).findByRole('alert')).toHaveTextContent(ADD_LOST_TEXT);
     expect(reads()).toHaveLength(1);
     expect(rowOf('l5')).toBeInTheDocument();
+    expect(within(addForm()).getByRole('radio', { name: /Write the runbook/ })).toBeChecked();
+  });
+
+  // Build audit F8: the notice says whether the item was read again.
+  it('on a lost answer whose read again fails, says the item could not be read again, and keeps the choices', async () => {
+    const { core, user, reads } = setup(item(), () => {
+      core.readFails = true;
+      throw new TypeError('Failed to fetch');
+    });
+    await chooseLink(user, 'Blocks', 'runbook', 'Write the runbook');
+    await user.click(within(addForm()).getByRole('button', { name: 'Add link' }));
+    expect(await within(addForm()).findByRole('alert')).toHaveTextContent(ADD_LOST_UNREAD_TEXT);
+    expect(within(addForm()).getByRole('alert')).not.toHaveTextContent('The item was read again');
+    expect(reads()).toHaveLength(1);
     expect(within(addForm()).getByRole('radio', { name: /Write the runbook/ })).toBeChecked();
   });
 });
@@ -308,5 +341,17 @@ describe('removing a link', () => {
     expect(await within(linksRegion()).findByRole('alert')).toHaveTextContent(REMOVE_LOST_TEXT);
     expect(reads()).toHaveLength(1);
     expect(rowOf('l1')).toBeNull();
+  });
+
+  it('on a lost answer whose read again fails, says the link may or may not have been removed and the item could not be read again', async () => {
+    const { core, user, reads } = setup(item(), () => {
+      core.readFails = true;
+      throw new TypeError('Failed to fetch');
+    });
+    await user.click(within(rowOf('l1')).getByRole('button', { name: /^Remove/ }));
+    expect(await within(linksRegion()).findByRole('alert')).toHaveTextContent(REMOVE_LOST_UNREAD_TEXT);
+    expect(within(linksRegion()).getByRole('alert')).not.toHaveTextContent('The item was read again');
+    expect(reads()).toHaveLength(1);
+    expect(rowOf('l1')).toBeInTheDocument();
   });
 });

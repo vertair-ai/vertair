@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { readWorkItem, type WorkItemDetail } from '../platform/workItems';
 import { mockApi, type Recorded } from '../testing/mockApi';
-import { agentSentence, ItemChange, ITEM_CHANGED_TEXT, LOST_TEXT } from './ItemChange';
+import { agentSentence, ItemChange, ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT, LOST_TEXT, LOST_UNREAD_TEXT } from './ItemChange';
 
 /** Act on a Work Item REQ-08 (the status and assignee control), REQ-04, REQ-09 and REQ-10, with canned answers in the shapes of Core's. */
 
@@ -42,9 +42,10 @@ type Answer = { status: number; body?: unknown };
  */
 function setup(first: WorkItemDetail, change: (req: Recorded) => Answer | Promise<Answer> = () => ({ status: 200, body: first })) {
   const api = mockApi();
-  const core = { read: first };
+  // `readFails` makes the read again fail, as a read whose answer is lost or refused.
+  const core = { read: first, readFails: false };
   api.on((req) => {
-    if (req.path === `/api/work-items/${ID}` && req.method === 'GET') return { status: 200, body: core.read };
+    if (req.path === `/api/work-items/${ID}` && req.method === 'GET') return core.readFails ? { status: 500, body: { error: 'database unavailable' } } : { status: 200, body: core.read };
     if (req.path === `/api/work-items/${ID}/change`) return change(req);
     return undefined;
   });
@@ -188,6 +189,65 @@ describe('the status and assignee control', () => {
     // The change was saved after all: the present value equals the choice, so nothing is left to send.
     expect(box('Status')).toHaveValue('cancelled');
     expect(save()).toBeDisabled();
+  });
+
+  // Build audit F5: a choice changed back to the present value must not outlive a read that brings another value.
+  it.each([
+    ['Agent', { assignee_agent_id: 'coder' }, ['tester', 'coder'], { assignee_agent_id: 'reviewer' }, 'reviewer', 'Status', 'ready', { status: 'ready' }],
+    ['Person', { assignee_user: 'alice' }, ['bob', 'alice'], { assignee_user: 'carol' }, 'carol', 'Status', 'ready', { status: 'ready' }],
+    ['Status', { status: 'proposed' }, ['ready', 'proposed'], { status: 'in-progress' }, 'in-progress', 'Agent', 'tester', { assigneeAgentId: 'tester' }],
+  ] as const)(
+    'drops a %s choice that equals the present value, so that after ITEM_CHANGED the new value shows and the next save keeps it',
+    async (name, present, picks, behind, shown, otherName, otherPick, otherSent) => {
+      const lists = { statuses: ['proposed', 'ready', 'in-progress', 'cancelled'], agents: ['coder', 'tester', 'reviewer'], people: ['alice', 'bob', 'carol'], linkTypes: [] };
+      const { core, user, sent } = setup(item({ ...present, choices: lists }), () => ({ status: 409, body: { error: 'ITEM_CHANGED', message: 'This work item changed since it was read.' } }));
+      for (const pick of picks) await user.selectOptions(box(name), pick);
+      await user.selectOptions(box(otherName), otherPick);
+      // Another person sets a third value behind the page.
+      core.read = item({ ...present, ...behind, choices: lists, updated_at: '2026-12-21T09:45:00.333333+00:00' });
+      await user.click(save());
+      expect(await screen.findByRole('alert')).toHaveTextContent(ITEM_CHANGED_TEXT);
+      expect(box(name)).toHaveValue(shown);
+      expect(box(otherName)).toHaveValue(otherPick);
+      await user.click(save());
+      await waitFor(() => expect(sent()).toHaveLength(2));
+      expect(sent()[1]).toEqual({ updatedAt: '2026-12-21T09:45:00.333333+00:00', ...otherSent });
+    },
+  );
+
+  // Build audit F8: the notice says whether the item was read again.
+  it('on ITEM_CHANGED whose read again fails, says the item could not be read again and keeps the choice', async () => {
+    const { core, user, reads } = setup(item(), () => ({ status: 409, body: { error: 'ITEM_CHANGED', message: 'This work item changed since it was read.' } }));
+    core.readFails = true;
+    await user.selectOptions(box('Status'), 'ready');
+    await user.click(save());
+    expect(await screen.findByRole('alert')).toHaveTextContent(ITEM_CHANGED_UNREAD_TEXT);
+    expect(screen.getByRole('alert')).not.toHaveTextContent('present values are shown');
+    expect(reads()).toHaveLength(1);
+    expect(box('Status')).toHaveValue('ready');
+  });
+
+  it('on a lost answer whose read again fails, says the change may or may not have been saved and the item could not be read again', async () => {
+    const { core, user, reads } = setup(item(), () => {
+      throw new TypeError('Failed to fetch');
+    });
+    core.readFails = true;
+    await user.selectOptions(box('Status'), 'cancelled');
+    await user.click(save());
+    expect(await screen.findByRole('alert')).toHaveTextContent(LOST_UNREAD_TEXT);
+    expect(screen.getByRole('alert')).not.toHaveTextContent('The item was read again');
+    expect(reads()).toHaveLength(1);
+    expect(box('Status')).toHaveValue('cancelled');
+  });
+
+  it('takes a read again that answers false as a failed read', async () => {
+    const api = mockApi();
+    api.on((req) => (req.path === `/api/work-items/${ID}/change` ? { status: 409, body: { error: 'ITEM_CHANGED', message: 'Changed.' } } : undefined));
+    const user = userEvent.setup();
+    render(<ItemChange item={item()} onChanged={() => {}} onReread={async () => false} />);
+    await user.selectOptions(box('Status'), 'ready');
+    await user.click(save());
+    expect(await screen.findByRole('alert')).toHaveTextContent(ITEM_CHANGED_UNREAD_TEXT);
   });
 
   it('says above Save that the save starts the agent, and asks for no confirmation', async () => {

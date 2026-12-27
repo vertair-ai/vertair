@@ -65,7 +65,21 @@ function Select({ label, value, options, nobody = false, onChange }: { label: st
 }
 
 export const ITEM_CHANGED_TEXT = 'This item changed since it was read. Its present values are shown, and your choices are kept. Save again, or change them.';
+export const ITEM_CHANGED_UNREAD_TEXT = 'This item changed since it was read, and it could not be read again, so the values shown are old. Your choices are kept; read the item again before you save.';
 export const LOST_TEXT = 'The change may or may not have been saved. The item was read again; check its values before you save again.';
+export const LOST_UNREAD_TEXT = 'The change may or may not have been saved, and the item could not be read again. Read it again and check its values before you save again.';
+
+/** Reads the item again: true when the read succeeded, false when it failed. A callback that returns nothing counts as a success. */
+export type Reread = () => Promise<boolean | void> | boolean | void;
+
+/** Runs a reread and says whether it succeeded; a reread that throws failed. */
+export async function rereadSucceeded(onReread: Reread): Promise<boolean> {
+  try {
+    return (await onReread()) !== false;
+  } catch {
+    return false;
+  }
+}
 
 /** The words for a refusal: Core's `message` for a coded refusal, else this control's own text, as Core's bare `error` is no sentence for a person. */
 function refusalOf(e: ApiError): string {
@@ -77,9 +91,9 @@ function refusalOf(e: ApiError): string {
 /**
  * `item` is the item as its read gives it. `onChanged` receives Core's answer to an accepted change. `onReread` reads the item
  * again, after an `ITEM_CHANGED` refusal and after a request whose answer was lost; the control keeps the person's choices
- * across it. The control shows nothing for an item whose `choices` is null, an open decision, and no status for a release.
+ * across it, and tells the control whether the read succeeded. The control shows nothing for an item whose `choices` is null, an open decision, and no status for a release.
  */
-export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail; onChanged: (item: WorkItemDetail) => void; onReread: () => Promise<void> | void }) {
+export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail; onChanged: (item: WorkItemDetail) => void; onReread: Reread }) {
   const [edits, setEdits] = useState<Edits>({});
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -106,14 +120,18 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
   const changed = Object.keys(change).length > 1;
   const sentence = changed ? agentSentence({ status: item.status, agent: item.assignee_agent_id }, { status: chosen.status, agent: chosen.agent }) : null;
 
-  const reread = async (text: string) => {
-    try {
-      await onReread();
-    } catch {
-      // The read shows its own failure; the notice still says what happened to the change.
-    }
-    if (live.current) setNotice(text);
+  // The modal shows a failed read itself; the notice still says what happened to the change, and whether the values shown are Core's.
+  const reread = async (read: string, unread: string) => {
+    const ok = await rereadSucceeded(onReread);
+    if (live.current) setNotice(ok ? read : unread);
   };
+
+  // A choice equal to the present value is no choice: it is dropped, so that a later read's value shows instead of an old one.
+  const choose = <K extends keyof Edits>(key: K, value: Edits[K], present: Edits[K]) =>
+    setEdits((d) => {
+      const { [key]: _dropped, ...rest } = d;
+      return value === present ? rest : { ...rest, [key]: value };
+    });
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -127,10 +145,10 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
       onChanged(answer);
     } catch (err) {
       if (!live.current || err instanceof GateError) return;
-      if (err instanceof ApiError && err.body.error === 'ITEM_CHANGED') await reread(ITEM_CHANGED_TEXT);
+      if (err instanceof ApiError && err.body.error === 'ITEM_CHANGED') await reread(ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT);
       else if (err instanceof ApiError) setNotice(refusalOf(err));
       // No answer arrived: Core may or may not hold the change, so the person sees the item as Core has it.
-      else await reread(LOST_TEXT);
+      else await reread(LOST_TEXT, LOST_UNREAD_TEXT);
     } finally {
       if (live.current) setSending(false);
     }
@@ -140,10 +158,10 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
     <form aria-label="Change the status and assignees" onSubmit={save} className="flex flex-col gap-2">
       <fieldset disabled={sending} className="m-0 flex flex-wrap gap-3 border-0 p-0">
         {statusShown && (
-          <Select label="Status" value={chosen.status} options={withPresent(choices.statuses, item.status)} onChange={(v) => setEdits((d) => ({ ...d, status: v ?? item.status }))} />
+          <Select label="Status" value={chosen.status} options={withPresent(choices.statuses, item.status)} onChange={(v) => choose('status', v ?? item.status, item.status)} />
         )}
-        <Select label="Agent" value={chosen.agent} nobody options={withPresent(choices.agents, item.assignee_agent_id)} onChange={(v) => setEdits((d) => ({ ...d, agent: v }))} />
-        <Select label="Person" value={chosen.user} nobody options={withPresent(choices.people, item.assignee_user)} onChange={(v) => setEdits((d) => ({ ...d, user: v }))} />
+        <Select label="Agent" value={chosen.agent} nobody options={withPresent(choices.agents, item.assignee_agent_id)} onChange={(v) => choose('agent', v, item.assignee_agent_id)} />
+        <Select label="Person" value={chosen.user} nobody options={withPresent(choices.people, item.assignee_user)} onChange={(v) => choose('user', v, item.assignee_user)} />
       </fieldset>
       {sentence !== null && (
         <p data-sentence className="m-0 text-[13px] text-muted-foreground">

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { itemHref } from '../route';
+import { rereadSucceeded, type Reread } from './ItemChange';
 import {
   addWorkItemLink,
   readWorkItems,
@@ -69,17 +70,10 @@ function refusalOf(e: ApiError): string {
 
 export const ADD_LOST_TEXT = 'The link may or may not have been added. The item was read again; check its links before you add it again.';
 export const REMOVE_LOST_TEXT = 'The link may or may not have been removed. The item was read again; check its links before you remove it again.';
+export const ADD_LOST_UNREAD_TEXT = 'The link may or may not have been added, and the item could not be read again. Read it again and check its links before you add it again.';
+export const REMOVE_LOST_UNREAD_TEXT = 'The link may or may not have been removed, and the item could not be read again. Read it again and check its links before you remove it again.';
 
 const isBlank = (v: string | null | undefined) => (v ?? '').trim() === '';
-
-/** Reads the item again for a control; the modal shows a failed read itself, so the control still says what happened. */
-async function reread(onReread: () => Promise<void> | void) {
-  try {
-    await onReread();
-  } catch {
-    // Shown by the modal.
-  }
-}
 
 function StoryFields({ detail }: { detail: StoryDetail | null }) {
   const shown = STORY_FIELDS.filter((f) => f.required || !isBlank(detail?.[f.key]));
@@ -101,7 +95,7 @@ function StoryFields({ detail }: { detail: StoryDetail | null }) {
   );
 }
 
-type Callbacks = { onChanged: (item: WorkItemDetail) => void; onReread: () => Promise<void> | void };
+type Callbacks = { onChanged: (item: WorkItemDetail) => void; onReread: Reread };
 
 /** The control that adds a link. It reads the project's items when the person opens it, never when the modal opens (point 11). */
 function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetail; linkTypes: string[] } & Callbacks) {
@@ -153,7 +147,8 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
   const needle = query.trim().toLowerCase();
   const others = (items ?? []).filter((i) => i.id.toLowerCase() !== item.id.toLowerCase());
   const matches = needle === '' ? others : others.filter((i) => i.display_name.toLowerCase().includes(needle));
-  const picked = others.find((i) => i.id === chosen) ?? null;
+  // The pick counts only while the search shows it, so that "Add link" never sends an item the person cannot see.
+  const picked = matches.find((i) => i.id === chosen) ?? null;
 
   const add = async (e: FormEvent) => {
     e.preventDefault();
@@ -173,11 +168,11 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
       if (!live.current || err instanceof GateError) return;
       if (err instanceof ApiError) {
         setNotice(refusalOf(err));
-        if (err.status === 404) await reread(onReread);
+        if (err.status === 404) await rereadSucceeded(onReread);
       } else {
         // No answer arrived: Core may or may not hold the link, so the person sees the item as Core has it, choices kept.
-        await reread(onReread);
-        if (live.current) setNotice(ADD_LOST_TEXT);
+        const ok = await rereadSucceeded(onReread);
+        if (live.current) setNotice(ok ? ADD_LOST_TEXT : ADD_LOST_UNREAD_TEXT);
       }
     } finally {
       if (live.current) setSending(false);
@@ -267,10 +262,10 @@ function Links({ item, onChanged, onReread }: { item: WorkItemDetail } & Callbac
       if (err instanceof ApiError) {
         setNotice(refusalOf(err));
         // A 404 is a link that another request removed, or an item that is gone: the person sees what Core has now.
-        if (err.status === 404) await reread(onReread);
+        if (err.status === 404) await rereadSucceeded(onReread);
       } else {
-        await reread(onReread);
-        if (live.current) setNotice(REMOVE_LOST_TEXT);
+        const ok = await rereadSucceeded(onReread);
+        if (live.current) setNotice(ok ? REMOVE_LOST_TEXT : REMOVE_LOST_UNREAD_TEXT);
       }
     } finally {
       if (live.current) setRemoving(null);
@@ -345,7 +340,7 @@ function History({ item }: { item: WorkItemDetail }) {
 
 /**
  * `item` is the item as its read gives it. `onChanged` receives Core's answer to an accepted link write. `onReread` reads the
- * item again, after a request whose answer was lost and after a 404; the controls keep the person's choices across it.
+ * item again, after a request whose answer was lost and after a 404, and tells the controls whether it succeeded; they keep the person's choices across it.
  */
 export function ItemRecord({ item, onChanged, onReread }: { item: WorkItemDetail } & Callbacks) {
   return (

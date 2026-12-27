@@ -6,6 +6,7 @@ import { DEFAULT_UPDATED_AT, mockApi, openDocument, renderApp, type MockApi } fr
 import { mockSemantics } from '../views/ontology/mockSemantics';
 import { FILES, semanticsOptions, SPEC } from '../views/ontology/ontologyFixture';
 import type { WorkItem, WorkItemDetail } from '../platform/workItems';
+import { ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT } from './ItemChange';
 import { WorkItemModal, type DecisionCardProps } from './WorkItemModal';
 
 /** Work Item Modal REQ-01, REQ-02, REQ-04 and the UI half of REQ-05, through the whole page against the mocked library API. */
@@ -515,6 +516,31 @@ describe('REQ-10 (UI half): a comment, then Resume', () => {
     const posts = api.requests.filter((r) => r.method === 'POST').map((r) => r.path);
     expect(posts).toEqual(['/api/work-items/p1/comments', '/api/work-items/p1/resume']);
   });
+
+  // Build audit F4: after a Resume the modal reads the item again, so that the history holds the Resume's row.
+  it("reads the item again after a Resume, so that the history shows the Resume's row, and still tells the view behind", async () => {
+    const announced: WorkItem[] = [];
+    const listen = (e: Event) => announced.push((e as CustomEvent<WorkItem>).detail);
+    window.addEventListener('vertair:work-item-changed', listen);
+    const api = mockApi({ workItems: [...ITEMS, item('p1', { display_name: 'Parked one', type: 'subtask', parked })], details: { p1: { description: 'Do the thing' } } });
+    const row = { id: 'h9', work_item_id: 'p1', field: 'parked', old_value: 'rework-exhausted', new_value: null, actor: 'alice', occurred_at: '2026-12-24T09:00:00.000001+00:00' };
+    api.on((req) => {
+      if (req.path !== '/api/work-items/p1' || req.method !== 'GET' || api.resumes.length === 0) return undefined;
+      return { status: 200, body: { ...item('p1', { display_name: 'Parked one', type: 'subtask' }), parked: null, ...READ_KEYS, history: [row], description: 'Do the thing', comments: [], decision: null, commentable: true, prdReview: null } };
+    });
+    const user = renderApp('#/tasks?project=alpha&item=p1');
+    const d = await screen.findByRole('dialog');
+    await within(d).findByRole('region', { name: 'Parked' });
+    expect(within(d).getByRole('group', { name: 'History' })).toHaveTextContent('History (0)');
+    const reads = api.requests.filter((r) => r.path === '/api/work-items/p1').length;
+    await user.click(within(d).getByRole('button', { name: 'Resume' }));
+    await waitFor(() => expect(within(d).getByRole('group', { name: 'History' })).toHaveTextContent('History (1)'));
+    window.removeEventListener('vertair:work-item-changed', listen);
+    expect(within(d).queryByRole('region', { name: 'Parked' })).toBeNull();
+    expect(api.requests.filter((r) => r.path === '/api/work-items/p1').length).toBe(reads + 1);
+    expect(announced.length).toBeGreaterThan(0);
+    expect(announced.every((i) => i.id === 'p1' && i.parked === null)).toBe(true);
+  });
 });
 
 // New PRD REQ-05 and REQ-06: the modal shows the review panel for a review task, and tells the board the item after an action.
@@ -652,6 +678,85 @@ describe('Act on a Work Item REQ-08: the record and its controls in the modal', 
     expect(sent).toEqual([{ updatedAt: DEFAULT_UPDATED_AT, status: 'cancelled' }]);
     expect(announced.map((i) => [i.id, i.status])).toEqual([['a1', 'cancelled']]);
     for (const key of ['updated_at', 'storyDetail', 'links', 'history', 'choices', 'description', 'comments', 'decision', 'commentable', 'prdReview']) expect(announced[0]).not.toHaveProperty(key);
+  });
+
+  // Build audit F7: the modal gives the control a read again that reads the item, so the second read's values show.
+  it("answers a Save refused with ITEM_CHANGED by reading the item again: the second read's values show, with the person's choice kept", async () => {
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const SECOND = '2026-12-22T11:00:00.000003+00:00';
+    let behind = false;
+    api.on((req) => {
+      if (req.path === '/api/work-items/a1/change') {
+        // Another person assigns bob between the read and the save.
+        behind = true;
+        return { status: 409, body: { error: 'ITEM_CHANGED', message: 'This work item changed since it was read.' } };
+      }
+      if (behind && req.path === '/api/work-items/a1' && req.method === 'GET') {
+        return { status: 200, body: { ...item('a1', { display_name: 'Alpha story', assignee_user: 'bob' }), ...RECORD.a1, decision: null, commentable: true, prdReview: null, updated_at: SECOND } };
+      }
+      return undefined;
+    });
+    const user = renderApp('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await user.selectOptions(await within(d).findByRole('combobox', { name: 'Status' }), 'cancelled');
+    await user.click(within(d).getByRole('button', { name: 'Save' }));
+    const form = within(d).getByRole('form', { name: 'Change the status and assignees' });
+    expect(await within(form).findByRole('alert')).toHaveTextContent(ITEM_CHANGED_TEXT);
+    expect(within(d).getByRole('combobox', { name: 'Person' })).toHaveValue('bob');
+    expect(d.querySelector('[data-field="person"]')).toHaveTextContent('bob');
+    expect(within(d).getByRole('combobox', { name: 'Status' })).toHaveValue('cancelled');
+    await user.click(within(d).getByRole('button', { name: 'Save' }));
+    const sent = () => api.requests.filter((r) => r.path === '/api/work-items/a1/change').map((r) => JSON.parse(String(r.body)) as unknown);
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1]).toEqual({ updatedAt: SECOND, status: 'cancelled' });
+  });
+
+  // Build audit F8: the modal's read tells the control whether it succeeded.
+  it('says after ITEM_CHANGED that the item could not be read again when the read again fails', async () => {
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    let behind = false;
+    api.on((req) => {
+      if (req.path === '/api/work-items/a1/change') {
+        behind = true;
+        return { status: 409, body: { error: 'ITEM_CHANGED', message: 'This work item changed since it was read.' } };
+      }
+      if (behind && req.path === '/api/work-items/a1' && req.method === 'GET') return { status: 500, body: { error: 'database unavailable' } };
+      return undefined;
+    });
+    const user = renderApp('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await user.selectOptions(await within(d).findByRole('combobox', { name: 'Status' }), 'cancelled');
+    await user.click(within(d).getByRole('button', { name: 'Save' }));
+    const form = within(d).getByRole('form', { name: 'Change the status and assignees' });
+    expect(await within(form).findByRole('alert')).toHaveTextContent(ITEM_CHANGED_UNREAD_TEXT);
+    expect(within(d).getByRole('combobox', { name: 'Status' })).toHaveValue('cancelled');
+  });
+
+  // Build audit F4: an accepted change raises `version`, so that the card of a closed decision reads the decision again.
+  it('raises the card\'s version once after an accepted change of a closed decision, with no loop and no lost comment text', async () => {
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const answer = { ...item('d2', { display_name: 'Closed question', type: 'decision', status: 'proposed' }), ...READ_KEYS, ...RECORD.d2, comments: [], prdReview: null, updated_at: '2026-12-22T12:00:00.000004+00:00' };
+    api.on((req) => (req.path === '/api/work-items/d2/change' ? { status: 200, body: answer } : undefined));
+    const versions: number[] = [];
+    function TestCard({ version }: DecisionCardProps) {
+      if (versions[versions.length - 1] !== version) versions.push(version);
+      return createElement('span', { 'data-version': version });
+    }
+    const onClose = () => undefined;
+    const user = userEvent.setup();
+    render(createElement(WorkItemModal, { itemId: 'd2', username: 'alice', onClose, onAnswered: onClose, card: TestCard }));
+    const d = await screen.findByRole('dialog');
+    await user.type(await within(d).findByRole('textbox', { name: 'Comment' }), 'Half a thought');
+    const reads = api.requests.filter((r) => r.path === '/api/work-items/d2').length;
+    await user.selectOptions(within(d).getByRole('combobox', { name: 'Status' }), 'proposed');
+    await user.click(within(d).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(d.querySelector('[data-version]')).toHaveAttribute('data-version', '1'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(versions).toEqual([0, 1]);
+    expect(api.requests.filter((r) => r.path === '/api/work-items/d2').length).toBe(reads);
+    expect(api.requests.filter((r) => r.path === '/api/work-items/d2/change')).toHaveLength(1);
+    expect(within(d).getByRole('textbox', { name: 'Comment' })).toHaveValue('Half a thought');
+    expect(d.querySelector('[data-field="status"]')).toHaveTextContent('proposed');
   });
 
   it("shows Core's answer to an added link and tells the view behind", async () => {
