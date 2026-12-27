@@ -694,6 +694,17 @@ on its verdict. A green build merges whatever the verdict says.
 
 A project with an external tracker keeps the earlier behaviour.
 
+### What the checks need first
+
+The Quality Engineer asks Memory during a check, so it needs a Memory
+credential. Setup does not issue one. Its token goes in the file
+`services/memory/credentials/quality-engineer-agent`, named for the agent id
+in `setup/modules/quality-engineer`. Without that file, each of its questions
+to Memory is refused with "has no memory credential", and the check goes on
+without the answers. The command that issues the credential and writes the
+file is under "Where a memory credential's token goes." in
+`docs/ClaudeInstructions.md`.
+
 ### Continuing a parked story
 
 The next failed check after the second fix subtask parks the story. So does
