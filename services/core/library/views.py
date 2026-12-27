@@ -39,6 +39,9 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       Modal REQ-03; ``library.work_items``)
   POST /api/work-items/<id>/comments  a comment by the session's person (Work Item
                                       Modal REQ-05; ``library.work_items``)
+  POST /api/work-items/<id>/change    the status and the two assignees, as the
+                                      session's person (Act on a Work Item REQ-03,
+                                      REQ-04; ``library.work_item_changes``)
   GET  /api/work-items/<id>/acceptance  what a person needs to accept a story
                                       (Story Acceptance REQ-07; ``library.acceptance``)
   POST /api/work-items/<id>/acceptance  accept a story or send it back, as a session's
