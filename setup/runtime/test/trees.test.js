@@ -34,7 +34,7 @@ const commitAsTree = (dir, name) => {
   plainGit(dir, 'commit', '--quiet', '-m', `add ${name}`);
   return plainGit(dir, 'log', '-1', '--format=%an <%ae>|%cn <%ce>');
 };
-const asAgent = agent => `${agent} <${agent}@users.noreply.github.com>|${agent} <${agent}@users.noreply.github.com>`;
+const asAgent = agent => `${agent} <${agent}@agents.invalid>|${agent} <${agent}@agents.invalid>`;
 const write = (dir, name, text = `${name}\n`) => {
   fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
   fs.writeFileSync(path.join(dir, name), text);
@@ -118,7 +118,7 @@ test('REQ-01, Returned Work and Commit Names REQ-04: a tree is /trees/<encoded t
   assert.equal(gitIn(tree.dir, 'rev-parse', '--absolute-git-dir'), path.join(tree.dir, '.git'), 'its repository is its own, not a linked worktree');
   assert.equal(gitIn(tree.dir, 'config', 'remote.origin.url'), ctx.origin);
   assert.equal(gitIn(tree.dir, 'config', '--local', 'user.name'), AGENT, 'the agent\'s id, not the checkout\'s name');
-  assert.equal(gitIn(tree.dir, 'config', '--local', 'user.email'), `${AGENT}@users.noreply.github.com`);
+  assert.equal(gitIn(tree.dir, 'config', '--local', 'user.email'), `${AGENT}@agents.invalid`);
   assert.equal(commitAsTree(tree.dir, 'mine.txt'), asAgent(AGENT), 'a commit made in the tree carries the agent as author and committer');
   assert.equal(fs.readFileSync(path.join(tree.dir, '.git/objects/info/alternates'), 'utf8'), `${path.join(ctx.checkout, '.git/objects')}\n`);
   assert.deepEqual(stateOf(ctx.checkout), before, 'the shared checkout is unchanged');
@@ -161,8 +161,8 @@ test('Returned Work and Commit Names REQ-05: an existing tree takes the agent\'s
   const thread = newThread();
   const first = await ctx.open(thread);
   // A tree made by an earlier release, with the checkout's copied name, twice.
-  gitIn(first.dir, 'config', '--local', '--replace-all', 'user.name', 'Project Agent');
-  gitIn(first.dir, 'config', '--local', '--add', 'user.name', 'Other Name');
+  gitIn(first.dir, 'config', '--local', '--replace-all', 'user.name', 'Other Name');
+  gitIn(first.dir, 'config', '--local', '--add', 'user.name', 'Project Agent');
   gitIn(first.dir, 'config', '--local', '--replace-all', 'user.email', 'agent@example.invalid');
   plainGit(first.dir, 'checkout', '--quiet', '-b', 'agent/work');
   commitAsTree(first.dir, 'old.txt');
@@ -173,7 +173,7 @@ test('Returned Work and Commit Names REQ-05: an existing tree takes the agent\'s
   const second = await ctx.open(thread, 'frontend-agent');
   assert.equal(second.dir, first.dir);
   assert.equal(plainGit(second.dir, 'config', '--local', '--get-all', 'user.name'), 'frontend-agent', 'one name, not several');
-  assert.equal(plainGit(second.dir, 'config', '--local', '--get-all', 'user.email'), 'frontend-agent@users.noreply.github.com');
+  assert.equal(plainGit(second.dir, 'config', '--local', '--get-all', 'user.email'), 'frontend-agent@agents.invalid');
   assert.equal(plainGit(second.dir, 'status', '--porcelain'), '?? pending.txt', 'the uncommitted file stays');
   assert.equal(commitAsTree(second.dir, 'new.txt'), asAgent('frontend-agent'), 'the second turn\'s commit has the second id');
   assert.equal(plainGit(second.dir, 'rev-parse', 'HEAD~1'), old, 'the earlier commit keeps its hash');

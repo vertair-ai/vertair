@@ -242,10 +242,10 @@ export interface Tree {
   hold(survivors: number[], reason: string): void;
 }
 
-// The address of an agent's commits: its id under GitHub's no-reply domain,
-// the form the platform already gives a dispatched agent's own commits.
+// The address of an agent's commits. The ending `.invalid` is reserved, so the
+// address can never belong to anyone.
 export function agentAddress(agentId: string): string {
-  return `${agentId}@users.noreply.github.com`;
+  return `${agentId}@agents.invalid`;
 }
 
 // Names a writer's commits after its agent (Returned Work and Commit Names
