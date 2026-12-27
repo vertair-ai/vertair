@@ -5,10 +5,13 @@ import type { Route } from '../route';
 import { mockApi, type Recorded } from '../testing/mockApi';
 import { FILES_TEXT, LAST_PROJECT_KEY, LOST, NewWorkItemView, NONE_TEXT, SERVICES_TEXT } from './NewWorkItemView';
 
-/** Write a Story REQ-04 (the form), REQ-05, REQ-06 and REQ-07, with canned answers in the shapes of Core's. */
+/**
+ * Write a Story REQ-04 (the form), REQ-05, REQ-06 and REQ-07, and Complete and File a Work Item REQ-08 (a bug), with canned
+ * answers in the shapes of Core's.
+ */
 
 const OFFER: NewWorkItemOffer = {
-  types: ['story', 'task'],
+  types: ['story', 'task', 'bug'],
   projects: [
     { project: 'alpha', statuses: ['proposed', 'ready', 'in-progress', 'in-review'], agents: ['coder', 'refinement-agent'], people: ['alice', 'bob'], reason: null },
     // A custom status, no `ready`, and one agent and one person of alpha's.
@@ -92,7 +95,7 @@ describe('REQ-04: the form', () => {
     await open();
     for (const label of ['Project', 'Type', 'Status', 'Agent', 'Person', 'Priority']) expect(byLabel(label).tagName).toBe('SELECT');
     expect(optionsOf('Project')).toEqual(['alpha', 'beta', 'gamma']);
-    expect(optionsOf('Type')).toEqual(['story', 'task']);
+    expect(optionsOf('Type')).toEqual(['story', 'task', 'bug']);
     expect(optionsOf('Status')).toEqual(['proposed', 'ready', 'in-progress', 'in-review']);
     expect(optionsOf('Agent')).toEqual(['Nobody', 'coder', 'refinement-agent']);
     expect(optionsOf('Person')).toEqual(['Nobody', 'alice', 'bob']);
@@ -207,6 +210,34 @@ describe('REQ-04: the form', () => {
     await user.click(save());
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toEqual({ id: sent[0].id, project: 'alpha', type: 'task', status: 'proposed', name: 'Rename the module' });
+  });
+
+  test('a bug shows no story fields and sends no story; at proposed with nobody no agent is started', async () => {
+    const { user, sent } = await open();
+    await user.selectOptions(byLabel('Type'), 'bug');
+    for (const label of STORY_LABELS) expect(screen.queryByLabelText(label)).toBeNull();
+    expect(document.querySelector('[data-sentence]')).toBeNull();
+    await user.type(byLabel('Name'), 'The overview drops the last row');
+    await user.type(byLabel('Description (the agent reads its instructions here)'), 'Open the overview with 21 items: 20 show.');
+    await user.click(save());
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      id: sent[0].id,
+      project: 'alpha',
+      type: 'bug',
+      status: 'proposed',
+      name: 'The overview drops the last row',
+      description: 'Open the overview with 21 items: 20 show.',
+    });
+    expect(sent[0].id).toMatch(UUID);
+  });
+
+  test('a bug at ready with an agent says that saving starts the agent', async () => {
+    const { user } = await open();
+    await user.selectOptions(byLabel('Type'), 'bug');
+    await user.selectOptions(byLabel('Status'), 'ready');
+    await user.selectOptions(byLabel('Agent'), 'coder');
+    expect(document.querySelector('[data-sentence]')).toHaveTextContent('Saving this starts the agent coder, or queues it when other work holds the item.');
   });
 
   test('at 360 pixels nothing is wider than the form: every field fills its column and may shrink', async () => {
