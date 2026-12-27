@@ -188,19 +188,29 @@ export function WorkItemModal({
   const latest = useRef(0);
   const live = useRef(true);
 
-  /** Reads the item. With `announce`, as after a write of the acceptance panel, the view behind is told the item as the list gives it. */
-  const load = useCallback(async (announce = false) => {
+  /**
+   * Reads the item. With `announce`, as after a write of the acceptance panel, the view behind is told the item as the list gives it.
+   * The answer says whether the read succeeded, so that a control that asked for it can say whether the values shown are Core's. A read
+   * that a later read or an accepted write overtook counts as a success, as what is shown is then at least as new.
+   */
+  const load = useCallback(async (announce = false): Promise<boolean> => {
     const mine = ++latest.current;
     try {
       const item = await readWorkItem(itemId);
-      if (!live.current || mine !== latest.current) return;
+      if (!live.current || mine !== latest.current) return true;
       setRead({ state: 'ok', item });
       if (announce) announceWorkItem(listedOf(item));
+      return true;
     } catch (e) {
-      if (!live.current || mine !== latest.current || e instanceof GateError) return;
-      if (e instanceof ApiError && e.status === 404) return setRead({ state: 'missing' });
+      if (!live.current || mine !== latest.current) return true;
+      if (e instanceof GateError) return false;
+      if (e instanceof ApiError && e.status === 404) {
+        setRead({ state: 'missing' });
+        return false;
+      }
       const message = refusalText(e);
       setRead((r) => (r.state === 'ok' ? { ...r, stale: message } : { state: 'failed', message }));
+      return false;
     }
   }, [itemId]);
 
@@ -257,10 +267,14 @@ export function WorkItemModal({
     }
   };
 
-  /** Shows Core's answer to an accepted write of the record's controls, and tells the view behind (Act REQ-08). */
+  /**
+   * Shows Core's answer to an accepted write of the record's controls, and tells the view behind (Act REQ-08). `version` rises too, so
+   * that the card of a closed decision reads the decision again after a change of its status, a reopen for example.
+   */
   const changed = useCallback((next: WorkItemDetail) => {
     ++latest.current;
     setRead({ state: 'ok', item: next });
+    setVersion((v) => v + 1);
     announceWorkItem(listedOf(next));
   }, []);
 
@@ -310,6 +324,8 @@ export function WorkItemModal({
                   // The answer is the item as the list gives it, its marker cleared; the modal keeps its own fields, and the view behind is told.
                   setRead((r) => (r.state === 'ok' ? { ...r, item: { ...r.item, ...resumed, parked: null } } : r));
                   announceWorkItem({ ...resumed, parked: null });
+                  // The item is read again, over what is shown, so that its history holds the Resume's row.
+                  void load(true);
                 }}
                 onRefused={(reason) => {
                   setResumeRefusal(reason);
@@ -344,7 +360,7 @@ export function WorkItemModal({
                 onRefused={() => void load(true)}
               />
             )}
-            {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={() => load()} onAnswered={onAnswered} />}
+            {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={async () => void (await load())} onAnswered={onAnswered} />}
             {item.decision === null && <Comments comments={item.comments} />}
             {item.commentable && (
               <CommentForm
