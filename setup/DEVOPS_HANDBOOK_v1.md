@@ -396,8 +396,9 @@ dev        ← integration branch; a merge here promotes to beta and deploys
   └── chore/GANG-7-deps-update         ← maintenance work
 
 release/<sha>  ← cut from the commit Beta runs when a Release is requested;
-                 frozen — never receives further commits; deleted once
-                 its PR merges to prod
+                 frozen — never receives further commits; kept after
+                 its PR merges to prod, and deleted only when the
+                 Release is abandoned (jenkins/scripts/close-release-pr.sh)
 ```
 
 Feature branches are short-lived and trace to a work item. They are deleted after merge to `dev`: the integration build that the merge starts deletes the branch, and only while its head is still the merged commit, so a commit pushed later is never lost (`setup/JenkinsConfig.md` §6, "Merged branches"). The `dev`, `beta`, and `prod` branches are permanent and never deleted.

@@ -720,11 +720,19 @@ different state depending on which refusal it was. Either way the outcome is
 visible: a Task with a rejected submission is recorded and logged as failed,
 even when the agent's own container reports that it exited cleanly.
 
-`materializeDecomposition`
-and `pipeline_retry` (Jenkins-originated) are
-separate, non-A2A payload shapes carried on this same gateway stream — the
-former owns its own structured-data contract and the latter is not
-agent-authored, so neither follows the A2A envelope contract described above.
+Jenkins also writes to this same gateway stream. Its messages are not
+agent-authored and do not follow the A2A envelope contract described above;
+each carries a `type` field, and the gateway (`dispatchGatewayOperation` in
+`services/scrummaster/src/gateway.js`) routes it before any A2A handling:
+
+| `type` | Sent by | Fields | ScrumMaster's behavior |
+| --- | --- | --- | --- |
+| `pipeline_retry` | Jenkins, on a failed build; `core` publishes a second shape on the same stream | Jenkins' shape: the build, its failed stage and log; `core`'s shape also carries the canonical `workItemId` | Jenkins' shape is relayed to `core` as `recordPipelineFailure` (with the mark `infrastructure`, the build is started again first); `core`'s shape is the one ScrumMaster acts on, and it redispatches the item |
+| `beta_deployed` | Jenkins, after a Beta deploy | the deployment report | Relayed to `core` as `recordBetaDeployment`; ScrumMaster decides nothing |
+| `late_branch_push` | Jenkins (`jenkins/scripts/merged-branches.sh`), when a commit lands on an agent branch after its pull request merged | `type`, `pull_request`, `branch`, `head_commit` | Relayed to `core` as `recordLateBranchPush`; ScrumMaster decides nothing and dispatches nobody |
+
+`materializeDecomposition` is not a payload on this stream: ScrumMaster sends
+it to `core` as a command when it handles a `create_subtask` operation.
 
 ---
 
