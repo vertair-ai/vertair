@@ -355,10 +355,10 @@ async function handleTaskStatus(envelope, projectName) {
     if (diagnostic) comment += `\n\nDiagnostic: ${diagnostic}`;
     comment += `\nTicket: ${key}`;
 
+    await postComment(key, { projectName, messageId: envelope.messageId }, label, comment, null);
     await canonicalWorkItems.publishCommand(projectName, {
       command: 'transitionStatus', actor: label, workItemId: key, status: 'failed',
     });
-    await postComment(key, { projectName, messageId: envelope.messageId }, label, comment, null);
     console.error(`[gateway] Task ${taskId} failed — ${key} blocked, reason: ${reason}`);
     return { taskId, status };
   }
@@ -914,6 +914,12 @@ function referenceFields(reference) {
 // `ctx.messageId` is threaded through as the comment's
 // sourceMessageId so a redelivered gateway entry can't double-post it
 // (append_comment's own redelivery guard).
+//
+// Where a comment goes with a status change, the comment is published first
+// (Build Cost Telemetry REQ-06): whatever the status change sets off, such as
+// a story's run report, then finds the comment that explains it. An error
+// here is not caught, so the status is not published in that attempt and the
+// redelivered entry tries both again.
 async function postComment(ticketKey, ctx, agentName, formattedBody, reference) {
   const { referenceFile, referenceFunction } = referenceFields(reference);
   await canonicalWorkItems.publishCommand(ctx.projectName, {
@@ -951,10 +957,10 @@ async function handleInterrupted(ticketKey, agentName, state, body, reference, c
   if (ref) comment += `\n\nReference: ${ref}`;
   comment += `\nTicket: ${ticketKey}`;
 
+  await postComment(ticketKey, ctx, agentName, comment, reference);
   await canonicalWorkItems.publishCommand(ctx.projectName, {
     command: 'transitionStatus', actor: agentName, workItemId: ticketKey, status: 'needs-clarification',
   });
-  await postComment(ticketKey, ctx, agentName, comment, reference);
   console.log(`[gateway] Set ${state} on ${ticketKey}`);
 }
 
@@ -969,10 +975,10 @@ function mapTerminalStateToStatus(state) {
 async function handleTerminalFailure(ticketKey, agentName, state, body, ctx) {
   const comment = `[${agentName}] Task ${state.toUpperCase()} — ${body || '(no detail provided)'}\nTicket: ${ticketKey}`;
 
+  await postComment(ticketKey, ctx, agentName, comment, null);
   await canonicalWorkItems.publishCommand(ctx.projectName, {
     command: 'transitionStatus', actor: agentName, workItemId: ticketKey, status: mapTerminalStateToStatus(state),
   });
-  await postComment(ticketKey, ctx, agentName, comment, null);
   console.log(`[gateway] Task ${state} on ${ticketKey}`);
 }
 
@@ -1112,8 +1118,8 @@ async function reportMissingFields(ticketKey, operation, missingFields, detailLi
     `must correct the request or the project's configuration and trigger a fresh dispatch of this ticket.\n` +
     `Ticket: ${ticketKey}`;
 
-  await flagForAttention(ticketKey, 'system', ctx);
   await postComment(ticketKey, ctx, 'system', comment, null);
+  await flagForAttention(ticketKey, 'system', ctx);
   console.error(`[gateway] ${operation} rejected on ${ticketKey} — missing ${missingFields.join(', ')}`);
 }
 
@@ -1131,8 +1137,8 @@ async function reportUnsupportedOperation(ticketKey, operation, ctx) {
     `must correct the request and trigger a fresh dispatch of this ticket.\n` +
     `Ticket: ${ticketKey}`;
 
-  await flagForAttention(ticketKey, 'system', ctx);
   await postComment(ticketKey, ctx, 'system', comment, null);
+  await flagForAttention(ticketKey, 'system', ctx);
   console.error(`[gateway] unsupported operation "${operation}" rejected on ${ticketKey}`);
 }
 
