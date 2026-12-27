@@ -789,7 +789,8 @@ This holds for **Blocks** and for **Relates to**. The answer to a decision that 
 - The decision is open.
 - The decision has an answer, or a record of its answer.
 
-An answer that chose **Need more info**, or that names no option, gives no **Mark done**. Neither does a decision with no answer yet.
+Your own answer, sent with **None of these: send my own answer**, shows **Mark done** too.
+An answer that chose **Need more info**, or a comment that is neither an option nor your own answer, gives no **Mark done**. Neither does a decision with no answer yet.
 If Core refuses the close, its reason shows beside the button.
 
 ---
