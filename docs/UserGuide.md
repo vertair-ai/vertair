@@ -8,16 +8,7 @@
 
 Vertair HQ is a cloud VM that hosts isolated Docker containers — one for each project's repository. Each container has Claude Code installed and mounts the shared agent definitions from `~/vertair/setup/`. Agents run inside these containers and interact with GitHub on your behalf. They are never given a tracker: a work item reaches an agent through its prompt, and everything an agent reports goes back through ScrumMaster to the core service.
 
-Four shared services run alongside the project containers, and platform
-startup brings up all four: **Redis** (message broker), the **core
-service** (the datastore and the Django admin panel you write stories in,
-at `http://127.0.0.1:9100/django-admin/`, behind a login with a
-password and an authenticator-app code), **ScrumMaster** (work
-router), and **Memory** (keeps every agent session's record after its
-container is gone). **Jenkins** (CI/CD — auto-merges to `dev` on test pass, promotes
-`dev` to `beta` on every merge, and ships a release once a person approves it in
-Vertair's work item modal) is a later addition an operator
-sets up separately; so are Jira, Cloudflare and the Beta VM.
+Four shared services run alongside the project containers, and platform startup brings up all four: **Redis** (message broker), the **core service** (the datastore, Vertair's interface at `http://127.0.0.1:9100/` where you write stories and change work items, and the Django admin panel at `http://127.0.0.1:9100/django-admin/`, both behind a login with a password and an authenticator-app code), **ScrumMaster** (work router), and **Memory** (keeps every agent session's record after its container is gone). **Jenkins** (CI/CD — auto-merges to `dev` on test pass, promotes `dev` to `beta` on every merge, and ships a release once a person approves it in Vertair's work item modal) is a later addition an operator sets up separately; so are Jira, Cloudflare and the Beta VM.
 
 Each project gets:
 
@@ -223,45 +214,32 @@ failed run to look at.
 
 ### Writing your first story
 
-Open <http://127.0.0.1:9100/django-admin/>. It sends you to Core's login
-page at `/accounts/login/`. Log in with the `VERTAIR_ADMIN_USER` and
-`VERTAIR_ADMIN_PASSWORD` you put in `.env`.
+Open <http://127.0.0.1:9100/>, Vertair's interface. Without a session it shows one link, to Core's login page at `/accounts/login/`. Log in with the `VERTAIR_ADMIN_USER` and `VERTAIR_ADMIN_PASSWORD` you put in `.env`.
 
-Every person needs a second factor, so the first login leads to
-enrolment: Core asks you to confirm your password once more, then shows a
-secret and a QR code. Add the secret to an authenticator app on your phone,
-type the six-digit code the app shows, and save the recovery codes Core
-then displays. Each recovery code works once. From then on a login takes
-the password and a current code, and until you have enrolled the admin
-stays closed to you. "Accounts" below covers further people and what to do
-when you are locked out.
+Every person needs a second factor, so the first login leads to enrolment: Core asks you to confirm your password once more, then shows a secret and a QR code. Add the secret to an authenticator app on your phone, type the six-digit code the app shows, and save the recovery codes Core then displays. Each recovery code works once. From then on a login takes the password and a current code, and until you have enrolled the interface stays closed to you. "Accounts" below covers further people and what to do when you are locked out.
 
-Under **Workitems → Work items**, add a work item with your project's
-name, **Type** `story`, an **Assignee agent id** of `refinement-agent`,
-and **Status** `proposed`, leaving **External key** empty — it ties a work
-item to an existing Jira issue, and this setup has no Jira integration
-configured. Dispatch does not check it: a non-blank value on a local-mode
-project's work item is accepted and simply not read — the dispatch prompt's
-display line always falls back to the canonical work-item id for a project
-that is not in Jira mode. Leave it blank unless you have connected this
-project to Jira (`connect_jira`, canonical-delivery-state.md REQ-10). It
-takes three saves: save the work item, re-open it and fill in the story fields
-(Behavior, Acceptance Criteria, Constraints, Edge Cases, Out of Scope) and
-save, then re-open it once more and set **Status** to `ready`. The story
-fields have to be saved before the status moves, not with it.
+Open the **Tasks** view and click **New work item**, beside **New PRD**. The form **New work item** opens. Fill in these fields:
 
-That is the whole loop. The story is routed to the Refinement Agent, which
-breaks it into subtasks for the agents your project has; each of those
-runs in your project's container and opens a pull request on the
-repository you named.
+| Field | What you choose or write |
+|---|---|
+| **Project** | Your project. It is chosen already when the **Tasks** view named it, or when Vertair has only one project. |
+| **Type** | `story`. |
+| **Name** | The story's name, on one line. |
+| **Behavior**, **Acceptance Criteria**, **Constraints**, **Edge Cases**, **Out of Scope** | The five story fields. Each must hold text. Write `None` in a field that does not apply. |
+| **Agent** | `refinement-agent`. |
+| **Status** | `ready`. |
 
-Nothing else is yours to do, and the work item list is where you watch it
-happen. Reload it and the story's **Status** has moved from `ready` to
-`in-progress` by itself — that is an agent having picked it up. Every work
-item does this, the subtasks the Refinement Agent creates included, so the
-list tells you at a glance which pieces are being worked on right now. A
-work item still sitting at `ready` has not been picked up; open it and
-read its comments, which is where anything that refused to run says why.
+Leave the other fields as they are: **Description**, **Person**, **Priority**, **Files it will change** and **Services it will change**.
+
+**Save** stays disabled while the name or a story field is blank, and the form lists those fields after "Still blank:". With `refinement-agent` and `ready` chosen, the form says "Saving this starts the agent refinement-agent, or queues it when other work holds the item." Click **Save** once. The story is saved with its fields, its agent and its status together.
+
+If Core refuses the save, the form shows Core's reason and keeps every field. If no answer arrives, the form says so; click **Save** again, because the same request is sent and it does not create a second item.
+
+After the save, the interface opens your project's **Tasks** view with the new story in its modal.
+
+That is the whole loop. The story is routed to the Refinement Agent, which breaks it into subtasks for the agents your project has; each of those runs in your project's container and opens a pull request on the repository you named.
+
+Nothing else is yours to do, and the **Tasks** view is where you watch it happen. The story appears there, and its status changes by itself. Reload the view and the story's status has moved from `ready` to `in-progress`: that is an agent having picked it up. Every work item does this, the subtasks the Refinement Agent creates included, so the view tells you at a glance which pieces are being worked on right now. A work item still sitting at `ready` has not been picked up; open it and read its comments, which is where anything that refused to run says why.
 
 A comment that starts with "Held, not dispatched yet" means that the work item waits for other work: a work item that blocks it, a repair of the project's failed integration build, or work in progress on the same files. You need not do anything, because Vertair starts a held work item by itself once nothing holds it. The page `/django-admin/workitems/workitem/admission/` lists the work in flight and the work held for the project you choose, with the reasons.
 
@@ -740,6 +718,75 @@ the story keeps its status. To run the check again, move the check
 (`Verify story: <id>`) to `ready`. Or move the story by hand to
 `in-review`, then accept it in the acceptance view on its card. That
 overrides the check.
+
+---
+
+## Changing a work item
+
+Click a work item in the **Tasks** view to open it in its modal. For every item that is not an open decision, the modal shows the item's record and the controls that change its status, its agent, its person and its links. An open decision shows its card instead; see [Answering decisions](#answering-decisions). A closed decision is treated as any other item.
+
+The modal does not change an item's name, description, story fields or priority.
+
+### What the modal shows
+
+- **Agent** and **Person**: the two assignees, as two values. Each reads `nobody` when it is empty. An item with an agent is the agent's work.
+- **Story**, for a story: the five story fields under their names. An empty field reads "Not filled in". **Value hypothesis** and **Test measurement** show only when they hold text.
+- **Links**: each link in words, with the other item's name and status. **Waits for** names an item that must reach `done` first. **Blocks** names an item that waits for this one. **Related to** names an item that is only related. A link of another kind, which Vertair writes itself, shows under its own name. Click a name to open that item.
+- **History**: every change of the item, newest first, with its time, who made it, the field, and the old and new values. The section starts closed; click it to open it.
+
+### Changing the status, the agent and the person
+
+The modal has three choices, **Status**, **Agent** and **Person**, and one **Save**. **Agent** and **Person** also offer **Nobody**, which clears that assignee.
+
+Core gives each list, so the modal offers only what Core accepts for the item:
+
+- **Status** offers the project's statuses. A story is not offered `done`, nor a custom status that stands for it: a story reaches `done` through its acceptance (see [Story checks on Beta](#story-checks-on-beta)).
+- A release has no **Status** choice. Its own panel moves it.
+- **Agent** offers the agents installed for the project, and **Person** offers the people in the group `assignable-users`.
+- A present value that is no longer offered still shows, and a save that does not touch it keeps it.
+
+**Save** sends only the values you changed. It stays disabled until you change one, and while a save runs. The assignees are written first and the status after them, in one step. If Core refuses any part, nothing is saved. So you can choose an agent and `ready` and save once, and the move to `ready` sees the new agent.
+
+Core still applies its own rules to the status. It refuses `ready` for a story with a blank story field, and for an item that waits for an item that is not `done`, cancelled and failed ones included.
+
+While the chosen values would start or keep back an agent, one sentence shows above **Save**. It is information only, and the modal asks for no confirmation.
+
+| When | The sentence |
+|---|---|
+| The new status is `ready` and the item will have an agent, or the status goes from `in-review` back to `in-progress` with an agent | "Saving this starts the agent `<agent>`, or queues it when other work holds the item." |
+| The item is at `ready` already and gets an agent | "This item is already ready, so assigning an agent does not start it. Save another status first, and then ready." |
+| The agent is cleared while the item is `assigned` or `in-progress` | "Work that has started goes on. No later step is given to this agent." |
+
+When Core refuses a save, its reason shows beside **Save**, and every choice you made stays. When someone else changed the item since the modal read it, the modal reads it again and says "This item changed since it was read. Its present values are shown, and your choices are kept. Save again, or change them." When no answer arrives, the modal reads the item again and says that the change may or may not have been saved; check the values before you save again.
+
+The controls show even to a person who may not change work items. Core then refuses the save, and its reason shows.
+
+### What a clear of the agent does not do
+
+Choosing **Nobody** under **Agent** and saving changes the assignee only. It does not change the status, it does not stop a run that has started, and it does not remove a link.
+
+- A run that has started goes on. It may still comment and move the item. No later step is given to the agent.
+- An item at `proposed` or `waiting-on-dependency` starts no agent when it reaches `ready`.
+- An item at `ready` waits for a person or a new agent. A held item at `ready` is not started.
+- At `done`, `cancelled` or `failed` nothing changes.
+
+### Adding and removing a link
+
+Click **Add a link**. Under **Link**, choose **Waits for**, **Blocks** or **Related to**. Under **Find an item by name**, type part of the other item's name, then choose the item in the list, which shows each item's status. The list holds the project's work items, without the item itself. Click **Add link**, or **Cancel** to close the control.
+
+A link to an item of another project is refused. A link that exists already is accepted and changes nothing.
+
+Each **Waits for**, **Blocks** and **Related to** link has a **Remove** button, which removes the link at once, with no confirmation. The links that Vertair writes itself have no **Remove** button.
+
+A link that you add or remove changes no status:
+
+- An item at `ready` that gets a new item to wait for keeps its status. If no agent has started on it, it is held until the new item is `done`. A run that has started goes on.
+- An item at `waiting-on-dependency` whose last open blocker you remove stays there. Set it to `ready` yourself.
+- A held item at `ready` whose blocker you remove starts at the next offer of held work, when nothing else holds it.
+
+Two items that wait for each other can never become `ready`. The modal shows both directions, so remove one of the two links.
+
+When Core refuses a link, its reason shows beside the control. When no answer arrives, the modal reads the item again and says that the link may or may not have been added or removed; check the links before you try again.
 
 ---
 
