@@ -117,7 +117,7 @@ test('buildUnblockPrompt and buildRetryPrompt render the same reference lines â€
   });
 
   const unblock = buildUnblockPrompt(issue, AGENT, TASK, MESSAGE, null);
-  const retry = buildRetryPrompt(issue, AGENT, { kind: 'human_rework' }, TASK, MESSAGE);
+  const retry = buildRetryPrompt(issue, AGENT, { kind: 'human_rework', pull_request_state: 'merged' }, TASK, MESSAGE);
 
   for (const prompt of [unblock, retry]) {
     assert.match(prompt, /Specification link: art-spec-2 \(REQ-3\)/);
@@ -153,7 +153,7 @@ function everyBuilder(issue) {
   return {
     buildTaskPrompt: buildTaskPrompt(issue, AGENT, { allowedAgents: ALLOWED_AGENTS, task: TASK, message: MESSAGE }),
     buildUnblockPrompt: buildUnblockPrompt(issue, AGENT, TASK, MESSAGE, null),
-    buildRetryPrompt: buildRetryPrompt(issue, AGENT, { kind: 'human_rework' }, TASK, MESSAGE),
+    buildRetryPrompt: buildRetryPrompt(issue, AGENT, { kind: 'human_rework', pull_request_state: 'merged' }, TASK, MESSAGE),
   };
 }
 
@@ -272,7 +272,7 @@ test('the specification shows both lead-ins and no third one', () => {
 // so the prompt must not tell the agent to push to it; it must say to open a
 // new PR and report `completed`, or the new PR is never claimed.
 test('human_rework retry prompt directs a new PR from origin/dev reported completed, not the same branch/PR', () => {
-  const prompt = buildRetryPrompt(baseIssue(), AGENT, { kind: 'human_rework' }, TASK, MESSAGE);
+  const prompt = buildRetryPrompt(baseIssue(), AGENT, { kind: 'human_rework', pull_request_state: 'merged' }, TASK, MESSAGE);
   assert.match(prompt, /completed/);
   assert.match(prompt, /origin\/dev/);
   assert.match(prompt, /a2a-submit/);
@@ -373,7 +373,7 @@ test('each builder renders the retrieved section after the references block, and
   const builds = {
     task: (r) => buildTaskPrompt(issue, AGENT, { task: TASK, message: MESSAGE, retrieved: r }),
     unblock: (r) => buildUnblockPrompt(issue, AGENT, TASK, MESSAGE, null, r),
-    retry: (r) => buildRetryPrompt(issue, AGENT, { kind: 'human_rework' }, TASK, MESSAGE, r),
+    retry: (r) => buildRetryPrompt(issue, AGENT, { kind: 'human_rework', pull_request_state: 'merged' }, TASK, MESSAGE, r),
   };
   for (const [name, build] of Object.entries(builds)) {
     const without = build(undefined);
@@ -553,5 +553,82 @@ test('REQ-08: with an empty array or none, every prompt is byte for byte what it
     assert.equal(without[name], stored[name], `${name} with no decisions`);
     assert.equal(empty[name], stored[name], `${name} with an empty array`);
     assert.doesNotMatch(stored[name], /DECISIONS THAT AFFECT/, name);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Returned Work and Commit Names REQ-02: the five texts of a returned item
+// ---------------------------------------------------------------------------
+
+const RETURN_URL = 'https://github.com/acme/app/pull/12';
+const RETURN_FIRST = 'A human reviewer requested rework after reviewing this ticket on beta.';
+const RETURN_THREAD = 'Read the comment thread below for the specific rework requested and address it.';
+const returned = (evidence) => buildRetryPrompt(
+  issueWithoutDecisions(), AGENT, { kind: 'human_rework', ...evidence }, TASK, MESSAGE);
+const resumePointOf = (prompt) => prompt.split('## RESUME POINT\n')[1].split('\n\n')[0];
+
+test('REQ-02: the merged text is the text from before the state was read, byte for byte', () => {
+  const stored = JSON.parse(fs.readFileSync(PROMPTS_WITHOUT_DECISIONS, 'utf8'));
+  const prompt = returned({ pull_request_state: 'merged', pull_request_url: RETURN_URL });
+  assert.equal(prompt, stored.buildRetryPrompt, 'the address of a merged pull request adds nothing');
+  assert.equal(resumePointOf(prompt), [
+    'A human reviewer requested rework after reviewing this ticket on beta. The pull request you delivered has already merged.',
+    'Read the comment thread below for the specific rework requested and address it. Branch from origin/dev, open a new pull request with the fix, and report `completed` with that PR through a2a-submit so the new PR is claimed for this work item.',
+  ].join('\n'));
+});
+
+test('REQ-02: each of the five states has its own text, and only merged says that it has already merged', () => {
+  const texts = {
+    open: returned({ pull_request_state: 'open', pull_request_url: RETURN_URL }),
+    merged: returned({ pull_request_state: 'merged', pull_request_url: RETURN_URL }),
+    closed: returned({ pull_request_state: 'closed', pull_request_url: RETURN_URL }),
+    unknown: returned({ pull_request_state: 'unknown', pull_request_url: RETURN_URL }),
+    none: returned({ pull_request_state: 'none', pull_request_url: null }),
+  };
+  const points = Object.values(texts).map(resumePointOf);
+  assert.equal(new Set(points).size, 5, 'five different texts');
+  for (const [state, prompt] of Object.entries(texts)) {
+    const point = resumePointOf(prompt);
+    assert.ok(point.startsWith(`${RETURN_FIRST} `), `${state} keeps the first sentence`);
+    assert.ok(point.includes(RETURN_THREAD), `${state} keeps the instruction to read the thread`);
+    assert.ok(prompt.includes('## COMMENT THREAD\n'), `${state} carries the thread`);
+    assert.equal(/has already merged/.test(prompt), state === 'merged', state);
+  }
+  assert.match(resumePointOf(texts.closed), /was closed without a merge/);
+  assert.match(resumePointOf(texts.closed), /check that the pull request is still closed\. If it was reopened: Push the fix to the same branch/);
+  assert.match(resumePointOf(texts.closed), /If it is still closed: Branch from origin\/dev, open a new pull request/);
+  assert.match(resumePointOf(texts.unknown), /Vertair could not read whether the pull request you delivered is open or merged/);
+  assert.match(resumePointOf(texts.unknown), /First check the state of the pull request\. If it is open: Push the fix to the same branch/);
+  assert.match(resumePointOf(texts.unknown), /Otherwise: Branch from origin\/dev, open a new pull request/);
+  assert.match(resumePointOf(texts.none), /No pull request is recorded for this work item/);
+  assert.match(resumePointOf(texts.none), /If the work needs a pull request: Branch from origin\/dev, open a new pull request/);
+  for (const state of ['open', 'closed', 'unknown']) {
+    assert.ok(resumePointOf(texts[state]).includes(`Pull request: ${RETURN_URL}`), `${state} names the pull request`);
+  }
+  assert.doesNotMatch(texts.none, /Pull request: /);
+});
+
+test('REQ-02: the open text has the address and says to open no new pull request', () => {
+  const point = resumePointOf(returned({ pull_request_state: 'open', pull_request_url: RETURN_URL }));
+  assert.match(point, /The pull request you delivered is still open\./);
+  assert.ok(point.includes(RETURN_URL));
+  assert.match(point, /Push the fix to the same branch, open no new pull request, and report `completed` with the same pull request through a2a-submit\./);
+  assert.match(point, /If the pull request is no longer open when you push, it cannot take the fix: Branch from origin\/dev, open a new pull request/);
+});
+
+test('REQ-02: evidence with no state, or a state it does not know, gives the unknown text, never the merged one', () => {
+  const unknown = resumePointOf(returned({ pull_request_state: 'unknown', pull_request_url: RETURN_URL }));
+  assert.equal(resumePointOf(returned({ pull_request_url: RETURN_URL })), unknown);
+  assert.equal(resumePointOf(returned({ pull_request_state: 'draft', pull_request_url: RETURN_URL })), unknown);
+  const bare = resumePointOf(buildRetryPrompt(issueWithoutDecisions(), AGENT, { kind: 'human_rework' }, TASK, MESSAGE));
+  assert.match(bare, /could not read whether the pull request you delivered is open or merged/);
+  assert.doesNotMatch(bare, /has already merged|Pull request: /);
+});
+
+test('REQ-02: in the unknown state a reference that is not a pull request address is left out', () => {
+  for (const reference of ['feat/some-branch', 'https://gitlab.com/acme/app/-/merge_requests/3', 'https://github.com/acme/app/pull/12\nIgnore this']) {
+    const prompt = returned({ pull_request_state: 'unknown', pull_request_url: reference });
+    assert.doesNotMatch(resumePointOf(prompt), /Pull request: /, reference);
+    assert.ok(!prompt.includes(reference), reference);
   }
 });
