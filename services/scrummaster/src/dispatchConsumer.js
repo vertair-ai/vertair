@@ -787,7 +787,9 @@ async function dispatchRework(full, dispatchId) {
 // dispatch, and its recorded reference. The state is `open`, `merged`,
 // `closed`, `unknown` or `none`, and is never stored. No request is made when
 // no pull request is recorded (`none`) or when the newest is not one of the
-// project's own repository (`unknown`); otherwise exactly one. A failed read
+// project's own repository (`unknown`); otherwise exactly one. A reference
+// that was read is returned in its normal form. An unread one is logged with
+// its kind: `not-an-address`, `no-repository` or `other-repository`. A failed read
 // is logged with its failure kind and the item, and gives `unknown`.
 async function returnedWorkEvidence(full) {
   const evidence = (state, url) => ({ kind: 'human_rework', pull_request_state: state, pull_request_url: url });
@@ -802,8 +804,9 @@ async function returnedWorkEvidence(full) {
     const address = PULL_REQUEST_URL.exec(url);
     const own = address && projectRepository(full.project);
     if (!own || address[1].toLowerCase() !== own.owner || address[2].toLowerCase() !== own.repo) {
-      console.warn(`[dispatchConsumer] ${full.id}: the returned pull request's state was not read (${address && !own ? 'no-repository' : 'other-repository'})`);
-      return evidence('unknown', newest.reference);
+      const kind = !address ? 'not-an-address' : !own ? 'no-repository' : 'other-repository';
+      console.warn(`[dispatchConsumer] ${full.id}: the returned pull request's state was not read (${kind})`);
+      return evidence('unknown', url);
     }
     const { readChangeRequest } = require('./changeRequests');
     const reading = await readChangeRequest(full.project, { repository: own, number: Number(address[3]) });
