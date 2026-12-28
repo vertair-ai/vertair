@@ -349,9 +349,11 @@ type Read = { state: 'loading' } | { state: 'ok'; acceptance: Acceptance } | { s
  * A story's acceptance in the work item modal (Story Acceptance REQ-08): at `in-review` the criteria with the verifier's
  * verdicts, the overall verdict and the Beta deployment, with a choice in each row and one button to accept the story or send
  * it back, and in every status the story's records. `status` is the modal's; a change of it reads the acceptance again.
- * `onChanged` makes the modal read the item again and tell the view behind, after a write that may have changed it.
+ * `onChanged` makes the modal read the item again and tell the view behind, after a write that may have changed it. `edits`
+ * counts the modal's accepted editor saves (Complete and File a Work Item REQ-06): a change of it reads the acceptance again,
+ * so that new criteria show without a reload. A comment does not change it.
  */
-export function AcceptancePanel({ itemId, status, onChanged }: { itemId: string; status: string; onChanged: () => void }) {
+export function AcceptancePanel({ itemId, status, edits = 0, onChanged }: { itemId: string; status: string; edits?: number; onChanged: () => void }) {
   const [read, setRead] = useState<Read>({ state: 'loading' });
   const [choices, setChoices] = useState<Choices>(() => new Map());
   const [sending, setSending] = useState(false);
@@ -389,7 +391,7 @@ export function AcceptancePanel({ itemId, status, onChanged }: { itemId: string;
     return () => {
       live.current = false;
     };
-  }, [load, status]);
+  }, [load, status, edits]);
 
   // Unmounting, as when the modal closes while a write is out, drops the answer: nothing is set on a panel that is gone.
   useEffect(() => () => void (live.current = false), []);

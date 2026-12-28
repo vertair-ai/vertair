@@ -3,6 +3,8 @@ import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { itemHref } from '../route';
 import { rereadSucceeded, type Reread } from './ItemChange';
+import { ItemEditor } from './ItemEditor';
+import { FILES_LABEL, SERVICES_LABEL } from '../platform/newWorkItem';
 import {
   addWorkItemLink,
   readWorkItems,
@@ -122,6 +124,39 @@ function StoryFields({ detail }: { detail: StoryDetail | null }) {
       </dl>
     </section>
   );
+}
+
+export const NONE_DECLARED = 'None declared';
+
+/** The paths and the services the item declares it will change (Complete and File a Work Item REQ-06); a null list is empty. */
+function DeclaredLists({ item }: { item: WorkItemDetail }) {
+  const lists = [
+    { key: 'writes_files', label: FILES_LABEL, values: item.writes_files ?? [] },
+    { key: 'writes_services', label: SERVICES_LABEL, values: item.writes_services ?? [] },
+  ];
+  return (
+    <section aria-label="Files and services" className="flex flex-col gap-2">
+      <h3 className={heading}>Files and services</h3>
+      <dl className="m-0 flex flex-col gap-2">
+        {lists.map((l) => (
+          <div key={l.key} data-declared={l.key}>
+            <dt className="text-[13px] font-semibold">{l.label}</dt>
+            {l.values.length === 0 && <dd className="m-0 text-muted-foreground">{NONE_DECLARED}</dd>}
+            {l.values.map((v, i) => (
+              <dd key={i} className="m-0 break-words font-mono text-[13px]">
+                {v}
+              </dd>
+            ))}
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+/** **Edit** shows for every item but a `done` or `cancelled` one, by the literal names; Core refuses a custom status that stands for them. */
+export function mayEdit(item: WorkItemDetail): boolean {
+  return item.status !== 'done' && item.status !== 'cancelled' && item.decision !== 'open';
 }
 
 type Callbacks = { onChanged: (item: WorkItemDetail) => void; onReread: Reread };
@@ -357,13 +392,22 @@ function History({ item }: { item: WorkItemDetail }) {
 }
 
 /**
- * `item` is the item as its read gives it. `onChanged` receives Core's answer to an accepted link write. `onReread` reads the
- * item again, after a request whose answer was lost and after a 404, and tells the controls whether it succeeded; they keep the person's choices across it.
+ * `item` is the item as its read gives it. `onChanged` receives Core's answer to an accepted link write. `onSaved` receives
+ * Core's answer to an accepted save of an editor, and defaults to `onChanged`. `onReread` reads the item again, after a
+ * request whose answer was lost and after a 404, and tells the controls whether it succeeded; they keep the person's choices across it.
  */
-export function ItemRecord({ item, onChanged, onReread }: { item: WorkItemDetail } & Callbacks) {
+export function ItemRecord({ item, onChanged, onReread, onSaved = onChanged }: { item: WorkItemDetail; onSaved?: (item: WorkItemDetail) => void } & Callbacks) {
+  const editable = mayEdit(item);
   return (
     <>
-      {item.type === 'story' && <StoryFields detail={item.storyDetail} />}
+      {item.type === 'story' && (
+        <ItemEditor kind="story" item={item} editable={editable} onSaved={onSaved} onReread={onReread}>
+          <StoryFields detail={item.storyDetail} />
+        </ItemEditor>
+      )}
+      <ItemEditor kind="lists" item={item} editable={editable} onSaved={onSaved} onReread={onReread}>
+        <DeclaredLists item={item} />
+      </ItemEditor>
       <Links item={item} onChanged={onChanged} onReread={onReread} />
       <History item={item} />
     </>

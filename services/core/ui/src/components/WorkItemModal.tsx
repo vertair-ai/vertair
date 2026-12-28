@@ -182,6 +182,8 @@ export function WorkItemModal({
 }) {
   const [read, setRead] = useState<Read>({ state: 'loading' });
   const [version, setVersion] = useState(0);
+  // Accepted saves of the editors only (Complete and File a Work Item REQ-06): `version` also rises for comments.
+  const [edits, setEdits] = useState(0);
   // Why the last Resume was refused, kept here so that it still shows when the read that follows finds the marker gone (REQ-10).
   const [resumeRefusal, setResumeRefusal] = useState<string | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
@@ -278,6 +280,15 @@ export function WorkItemModal({
     announceWorkItem(listedOf(next));
   }, []);
 
+  /** An accepted save of an editor: shown and announced as any change, and the acceptance panel reads again. */
+  const saved = useCallback(
+    (next: WorkItemDetail) => {
+      changed(next);
+      setEdits((n) => n + 1);
+    },
+    [changed],
+  );
+
   const item = read.state === 'ok' ? read.item : null;
   const title = read.state === 'missing' ? 'No such work item' : (item?.display_name ?? 'Work item');
 
@@ -342,10 +353,10 @@ export function WorkItemModal({
             {item.decision !== 'open' && (
               <>
                 <ItemChange item={item} onChanged={changed} onReread={() => load(true)} />
-                <ItemRecord item={item} onChanged={changed} onReread={() => load(true)} />
+                <ItemRecord item={item} onChanged={changed} onSaved={saved} onReread={() => load(true)} />
               </>
             )}
-            {item.type === 'story' && <AcceptancePanel key={item.id} itemId={item.id} status={item.status} onChanged={() => void load(true)} />}
+            {item.type === 'story' && <AcceptancePanel key={item.id} itemId={item.id} status={item.status} edits={edits} onChanged={() => void load(true)} />}
             {item.type === 'release' && <ReleasePanel key={item.id} itemId={item.id} status={item.status} onChanged={() => void load(true)} />}
             {item.prdReview != null && (
               <PrdReviewPanel

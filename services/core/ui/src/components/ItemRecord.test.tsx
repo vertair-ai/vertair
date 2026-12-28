@@ -1,9 +1,11 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { readWorkItem, type WorkItem, type WorkItemDetail, type WorkItemLink } from '../platform/workItems';
 import { mockApi, type Recorded } from '../testing/mockApi';
-import { ADD_LOST_TEXT, ADD_LOST_UNREAD_TEXT, GONE_TEXT, GONE_UNREAD_TEXT, ItemRecord, NOT_FILLED_IN, REMOVE_LOST_TEXT, REMOVE_LOST_UNREAD_TEXT } from './ItemRecord';
+import { FILES_LABEL, SERVICES_LABEL } from '../platform/newWorkItem';
+import { EDITOR_NAMES } from './ItemEditor';
+import { ADD_LOST_TEXT, ADD_LOST_UNREAD_TEXT, GONE_TEXT, GONE_UNREAD_TEXT, ItemRecord, NONE_DECLARED, NOT_FILLED_IN, REMOVE_LOST_TEXT, REMOVE_LOST_UNREAD_TEXT } from './ItemRecord';
 
 /** Act on a Work Item REQ-08 (the record and the link controls) and REQ-09 for the links, with canned answers in the shapes of Core's. */
 
@@ -184,6 +186,62 @@ describe('the record', () => {
     expect(rowOf('l1')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Remove/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Add a link' })).toBeNull();
+  });
+});
+
+describe('Complete and File a Work Item REQ-06: the declared lists and Edit', () => {
+  const declared = () => screen.getByRole('region', { name: 'Files and services' });
+
+  it('shows both declared lists, one entry on each line, for a story and for a task', () => {
+    setup(item({ type: 'task', storyDetail: null, writes_files: ['services/orders/', 'docs/orders.md'], writes_services: ['orders'] }));
+    const files = declared().querySelector('[data-declared="writes_files"]')!;
+    expect(files.querySelector('dt')).toHaveTextContent(FILES_LABEL);
+    expect([...files.querySelectorAll('dd')].map((d) => d.textContent)).toEqual(['services/orders/', 'docs/orders.md']);
+    const services = declared().querySelector('[data-declared="writes_services"]')!;
+    expect(services.querySelector('dt')).toHaveTextContent(SERVICES_LABEL);
+    expect([...services.querySelectorAll('dd')].map((d) => d.textContent)).toEqual(['orders']);
+  });
+
+  it('shows a null list, an empty list and a missing list as empty', () => {
+    setup(item({ writes_files: null, writes_services: [] }));
+    expect(within(declared()).getAllByText(NONE_DECLARED)).toHaveLength(2);
+    cleanup();
+    const { writes_files: _f, writes_services: _s, ...older } = item();
+    setup(older as WorkItemDetail);
+    expect(within(declared()).getAllByText(NONE_DECLARED)).toHaveLength(2);
+  });
+
+  it('shows Edit on the story fields of a story and on the declared lists of every item', () => {
+    setup(item());
+    expect(screen.getByRole('button', { name: EDITOR_NAMES.story })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: EDITOR_NAMES.lists })).toBeInTheDocument();
+    cleanup();
+    setup(item({ type: 'task', storyDetail: null, status: 'in-progress' }));
+    expect(screen.queryByRole('button', { name: EDITOR_NAMES.story })).toBeNull();
+    expect(screen.getByRole('button', { name: EDITOR_NAMES.lists })).toBeInTheDocument();
+  });
+
+  it.each(['done', 'cancelled'])('shows no Edit for a %s item, and still shows its record', (status) => {
+    setup(item({ status, writes_files: ['services/orders/'] }));
+    expect(screen.queryByRole('button', { name: /^Edit/ })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Story' })).toBeInTheDocument();
+    expect(declared()).toHaveTextContent('services/orders/');
+  });
+
+  it('reports an accepted save through onSaved, not through onChanged', async () => {
+    const api = mockApi();
+    const answer = item({ updated_at: '2026-12-27T10:00:00.000001+00:00', writes_services: ['orders'] });
+    api.on((req) => (req.path === `/api/work-items/${ID}/change` ? { status: 200, body: answer } : undefined));
+    const changed: WorkItemDetail[] = [];
+    const saved: WorkItemDetail[] = [];
+    const user = userEvent.setup();
+    render(<ItemRecord item={item()} onChanged={(i) => changed.push(i)} onSaved={(i) => saved.push(i)} onReread={() => true} />);
+    await user.click(screen.getByRole('button', { name: EDITOR_NAMES.lists }));
+    const form = screen.getByRole('form', { name: EDITOR_NAMES.lists });
+    await user.type(within(form).getByRole('textbox', { name: SERVICES_LABEL }), 'orders');
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saved).toEqual([answer]));
+    expect(changed).toEqual([]);
   });
 });
 
