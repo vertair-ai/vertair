@@ -142,8 +142,8 @@ function DeclaredLists({ item }: { item: WorkItemDetail }) {
           <div key={l.key} data-declared={l.key}>
             <dt className="text-[13px] font-semibold">{l.label}</dt>
             {l.values.length === 0 && <dd className="m-0 text-muted-foreground">{NONE_DECLARED}</dd>}
-            {l.values.map((v) => (
-              <dd key={v} className="m-0 break-words font-mono text-[13px]">
+            {l.values.map((v, i) => (
+              <dd key={i} className="m-0 break-words font-mono text-[13px]">
                 {v}
               </dd>
             ))}

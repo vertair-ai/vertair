@@ -116,7 +116,8 @@ export function ItemEditor({
   useEffect(() => setNotice((n) => (n !== null && n.unread ? null : n)), [item]);
 
   const name = EDITOR_NAMES[kind];
-  if (!open || !editable)
+  // An open editor stays open when the item becomes `done` or `cancelled`: the typed texts stay, and Core refuses the save.
+  if (!open)
     return (
       <div className="flex flex-col gap-2">
         {children}
@@ -137,7 +138,13 @@ export function ItemEditor({
   if (kind === 'story' && sent.length > 0) change.story = Object.fromEntries(sent.map((f) => [f.key, edits[f.key].text])) as Partial<NewStory>;
   if (kind === 'lists') for (const f of sent) change[f.key as ListKey] = linesOf(edits[f.key].text);
 
-  const type = (f: EditorField, text: string) => setEdits((d) => ({ ...d, [f.key]: { started: d[f.key]?.started ?? f.stored, text } }));
+  // A text typed back to the value it started from is no edit: it is dropped, so that the field follows the item again.
+  const type = (f: EditorField, text: string) =>
+    setEdits((d) => {
+      const { [f.key]: old, ...rest } = d;
+      const started = old?.started ?? f.stored;
+      return text === started ? rest : { ...rest, [f.key]: { started, text } };
+    });
 
   const close = () => {
     setOpen(false);

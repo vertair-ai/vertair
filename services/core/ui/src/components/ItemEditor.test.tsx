@@ -68,7 +68,7 @@ function setup(first: WorkItemDetail, kind: EditorKind = 'story', change: (req: 
         <ItemEditor
           kind={kind}
           item={shown}
-          editable={editable}
+          editable={editable && shown.status !== 'done'}
           onSaved={(i) => {
             saved.push(i);
             setShown(i);
@@ -255,5 +255,35 @@ describe('REQ-07: a refusal keeps what the person typed', () => {
     await waitFor(() => expect(area(FILES_LABEL, 'lists').value).toBe('services/billing/'));
     expect(area(SERVICES_LABEL, 'lists').value).toBe('orders');
     expect(form('lists').querySelector('[data-present="writesServices"]')).toHaveTextContent('core');
+  });
+
+  it('stays open with the typed text when the newer item is done, and shows the refusal of the next save', async () => {
+    const answers: Answer[] = [
+      { status: 409, body: { error: 'ITEM_CHANGED', message: 'Changed.' } },
+      { status: 409, body: { error: 'VALIDATION_ERROR', message: 'This item is done, so its fields can not change.' } },
+    ];
+    const { core, user } = setup(item(), 'story', () => answers.shift()!);
+    await open(user);
+    await user.type(area('Edge Cases'), 'A restart during a write.');
+    core.read = item({ updated_at: NEWER, status: 'done' });
+    await user.click(saveButton());
+    expect(await within(form()).findByRole('alert')).toHaveTextContent(EDIT_CHANGED_TEXT);
+    expect(area('Edge Cases').value).toBe('A restart during a write.');
+    await user.click(saveButton());
+    await waitFor(() => expect(within(form()).getByRole('alert')).toHaveTextContent('This item is done, so its fields can not change.'));
+    expect(area('Edge Cases').value).toBe('A restart during a write.');
+    await user.click(within(form()).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('button', { name: EDITOR_NAMES.story })).toBeNull();
+  });
+
+  it('a field typed back to the value it started from follows the newer item again', async () => {
+    const { core, user } = setup(item());
+    await open(user);
+    await user.type(area('Constraints'), '!{Backspace}');
+    core.read = item({ updated_at: NEWER, storyDetail: { ...item().storyDetail!, constraints: 'Three hosts.' } });
+    await user.click(screen.getByRole('button', { name: 'Read the item' }));
+    await waitFor(() => expect(area('Constraints').value).toBe('Three hosts.'));
+    expect(form().querySelector('[data-present="constraints"]')).toBeNull();
+    expect(saveButton()).toBeDisabled();
   });
 });
