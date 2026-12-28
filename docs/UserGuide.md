@@ -844,13 +844,23 @@ The **Decisions** view, in the header beside **Tasks**, lists the open decisions
 Each decision has a number, shown on its card as **Decision 7**, for example.
 One series of numbers covers every project. A decision keeps its number for good: an answer, a close or a new assignee does not change it.
 
-To answer with an option:
+The card has one text box, and its send button is always right below it.
+When the card opens, the box comes after the last option.
 
-1. Optionally write a reason in the box **Your words: a reason for the option you choose, or your own answer**.
-2. Click the option. One click sends your answer, with the text in the box as its reason.
+To answer with an option and no reason, click the option. One click on an option sends it.
+If the box holds text, that text goes with the option as your reason.
 
-When no option fits, write your answer in the same box and click **None of these: send my own answer**.
-The button stays disabled while the box is empty.
+To answer with an option and a reason:
+
+1. Under the option, click **Add a reason**. The box moves under that option, with any text you typed, and the cursor is in it.
+2. Write your reason in the box **Your reason for option N**.
+3. Click **Send option N with this reason** right below the box. It works with an empty box too.
+
+For **Need more info**, the button under the option is **Say what is unclear**. The box is then **What is unclear**, and its button **Send Need more info with this text**.
+
+When no option fits, write your answer in the box **Or write your own answer** after the last option, and click **Send my own answer** right below it.
+That button stays disabled while the box is empty.
+If the box is under an option, click **Write my own answer instead** first. The box moves back with its text.
 
 The **Outcome** part of the card then shows what became of your answer, and **Refresh** reads it again.
 
@@ -882,7 +892,7 @@ This holds for **Blocks** and for **Relates to**. The answer to a decision that 
 - The decision is open.
 - The decision has an answer, or a record of its answer.
 
-Your own answer, sent with **None of these: send my own answer**, shows **Mark done** too.
+Your own answer, sent with **Send my own answer**, shows **Mark done** too.
 An answer that chose **Need more info**, or a comment that is neither an option nor your own answer, gives no **Mark done**. Neither does a decision with no answer yet.
 If Core refuses the close, its reason shows beside the button.
 

@@ -6,7 +6,7 @@ import { answered, comment, decision, MENU, mockDecisions } from './mockDecision
 /** Decision Card REQ-04 … REQ-07, and the clauses of Work Item Modal REQ-04 that need the card, through the whole page against the mocked API. */
 
 const UNREADABLE = "This decision's options table cannot be read, so it cannot be answered here.";
-const HINT = 'Write what is unclear in the box first, if you can.';
+const HINT = 'Say what is unclear first, if you can.';
 
 function setup(seed: Decision | Decision[], options: Parameters<typeof mockDecisions>[2] = {}) {
   const list = Array.isArray(seed) ? seed : [seed];
@@ -25,8 +25,12 @@ const card = () =>
 const outcome = () => screen.getByRole('region', { name: 'Outcome' });
 const controls = () => [...document.querySelectorAll<HTMLButtonElement>('[data-option]')];
 const option = (n: number) => document.querySelector<HTMLButtonElement>(`[data-option="${n}"]`)!;
-const box = () => screen.queryByRole('textbox', { name: /^Your words/ });
-const own = () => screen.queryByRole('button', { name: 'None of these: send my own answer' });
+const BOX = /^(Or write your own answer|Your reason for option \d+|What is unclear)$/;
+const box = () => screen.queryByRole('textbox', { name: BOX });
+const own = () => screen.queryByRole('button', { name: 'Send my own answer' });
+const group = () => screen.getByRole('group', { name: 'Answer' });
+/** The element right after the box's label: the send button of the box's place. */
+const afterBox = () => box()!.closest('label')!.nextElementSibling;
 const OWN_HINT = 'Write your answer in the box first.';
 const waitingCount = () => document.querySelector('[data-field="waiting"]')?.textContent;
 
@@ -43,11 +47,11 @@ describe('REQ-04: the card shows the decision', () => {
     expect(el.textContent).not.toContain('Question key:');
   });
 
-  it('puts the box above the controls, then the outcome, then the earlier comments with author and time', async () => {
+  it('puts the controls, then the box, then the outcome, then the earlier comments with author and time', async () => {
     setup(decision('d1', { comments: [comment('c1', 'bob', 'See the load test'), comment('c2', 'carol', 'Agreed')] }));
     const el = await card();
     const comments = within(el).getByRole('region', { name: 'Earlier comments' });
-    const order = [within(el).getByRole('region', { name: 'Description' }), box()!, option(1), outcome(), comments];
+    const order = [within(el).getByRole('region', { name: 'Description' }), option(1), option(4), box()!, outcome(), comments];
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const shown = [...comments.querySelectorAll('[data-comment]')];
     expect(shown.map((c) => c.getAttribute('data-comment'))).toEqual(['c1', 'c2']);
@@ -136,11 +140,13 @@ describe('REQ-05: the controls', () => {
   it('can be answered by keyboard alone, and focus then is on the outcome', async () => {
     const { core, user } = setup(decision('d1'));
     await card();
-    for (let i = 0; i < 20 && document.activeElement !== box(); i++) await user.tab();
+    const add = screen.getByRole('button', { name: 'Add a reason for option 2' });
+    for (let i = 0; i < 20 && document.activeElement !== add; i++) await user.tab();
+    await user.keyboard('{Enter}');
+    expect(box()).toHaveFocus();
     await user.keyboard('fits the budget');
     await user.tab();
-    await user.tab();
-    expect(option(2)).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Send option 2 with this reason' })).toHaveFocus();
     await user.keyboard('{Enter}');
     await waitFor(() => expect(outcome()).toHaveTextContent('Answer taken: option 2.'));
     expect(core.answers).toEqual([{ id: 'd1', body: { option: 2, reason: 'fits the budget' } }]);
@@ -162,7 +168,7 @@ describe('REQ-06: one click answers', () => {
   it.each([1, 4])('needs no text for option %i, and sends no reason for a blank box', async (n) => {
     const { core, user } = setup(decision('d1'));
     await card();
-    expect(box()).toHaveAccessibleName('Your words: a reason for the option you choose, or your own answer');
+    expect(box()).toHaveAccessibleName('Or write your own answer');
     await user.type(box()!, '  ');
     await user.click(option(n));
     await waitFor(() => expect(outcome()).toHaveTextContent(`Answer taken: option ${n}.`));
@@ -538,5 +544,150 @@ describe("REQ-14: an answer in the person's own words", () => {
     const option = outcome().querySelector('[data-field="record"] > p')!;
     expect(option.textContent).toBe(`Option 5: ${twoLines}`);
     expect(option).toHaveClass('whitespace-pre-wrap', 'break-words');
+  });
+});
+
+describe('REQ-06: the box beside its send button', () => {
+  const add = (n: number) => screen.getByRole('button', { name: `Add a reason for option ${n}` });
+  const send2 = () => screen.queryByRole('button', { name: 'Send option 2 with this reason' });
+  const instead = () => screen.queryByRole('button', { name: 'Write my own answer instead' });
+  const LINE = 'One click on an option sends it.';
+  const WITH_TEXT = `${LINE} The text you typed goes with it as your reason.`;
+
+  it('(a) opens with the box after the last option, and Send my own answer right after it', async () => {
+    setup(decision('d1'));
+    await card();
+    expect(box()).toHaveAccessibleName('Or write your own answer');
+    expect(box()).toHaveAttribute('rows', '3');
+    expect(afterBox()).toBe(own());
+    expect(instead()).toBeNull();
+    expect(own()).toHaveAttribute('data-own-answer');
+  });
+
+  it('(b) Add a reason moves the box under option 2 with its text and the focus, and its button sends option 2 once', async () => {
+    const { core, user } = setup(decision('d1'));
+    await card();
+    await user.type(box()!, 'fits the budget');
+    await user.click(add(2));
+    expect(core.answers).toEqual([]);
+    expect(box()).toHaveAccessibleName('Your reason for option 2');
+    expect(box()).toHaveValue('fits the budget');
+    expect(box()).toHaveFocus();
+    expect(option(2).closest('li')).toContainElement(box());
+    expect(afterBox()).toBe(send2());
+    expect(send2()).not.toHaveAttribute('data-option');
+    expect(screen.queryByRole('button', { name: 'Add a reason for option 2' })).toBeNull();
+    expect(add(1)).toBeInTheDocument();
+    expect(own()).toBeNull();
+    expect(instead()).toBeInTheDocument();
+    await user.dblClick(send2()!);
+    await waitFor(() => expect(outcome()).toHaveTextContent('Answer taken: option 2. Waiting to be recorded'));
+    expect(core.answers).toEqual([{ id: 'd1', body: { option: 2, reason: 'fits the budget' } }]);
+  });
+
+  it('(c) sends option 2 with no reason when the box under it is empty', async () => {
+    const { core, user } = setup(decision('d1'));
+    await card();
+    await user.click(add(2));
+    expect(send2()).toBeEnabled();
+    await user.click(send2()!);
+    await waitFor(() => expect(outcome()).toHaveTextContent('Answer taken: option 2.'));
+    expect(core.answers).toEqual([{ id: 'd1', body: { option: 2 } }]);
+  });
+
+  it('(d) Say what is unclear gives the box and the button of Need more info', async () => {
+    const { core, user } = setup(decision('d1'));
+    await card();
+    await user.click(screen.getByRole('button', { name: 'Say what is unclear' }));
+    expect(box()).toHaveAccessibleName('What is unclear');
+    expect(box()).toHaveFocus();
+    expect(option(4).closest('li')).toContainElement(box());
+    const send = screen.getByRole('button', { name: 'Send Need more info with this text' });
+    expect(afterBox()).toBe(send);
+    expect(screen.queryByRole('button', { name: 'Say what is unclear' })).toBeNull();
+    expect(option(4)).toHaveAccessibleDescription(HINT);
+    await user.keyboard('which store?');
+    await user.click(send);
+    await waitFor(() => expect(outcome()).toHaveTextContent('Answer taken: option 4.'));
+    expect(core.answers).toEqual([{ id: 'd1', body: { option: 4, reason: 'which store?' } }]);
+  });
+
+  it('(e) Write my own answer instead moves the box back with its text and the focus', async () => {
+    const { user } = setup(decision('d1'));
+    await card();
+    await user.click(add(2));
+    await user.keyboard('my words');
+    await user.click(instead()!);
+    expect(box()).toHaveAccessibleName('Or write your own answer');
+    expect(box()).toHaveValue('my words');
+    expect(box()).toHaveFocus();
+    expect(afterBox()).toBe(own());
+    expect(own()).toBeEnabled();
+    expect(instead()).toBeNull();
+    expect(add(2)).toBeInTheDocument();
+  });
+
+  it('(f) holds exactly one text box in every place', async () => {
+    const { user } = setup(decision('d1'));
+    await card();
+    const count = () => within(group()).getAllByRole('textbox').length;
+    expect(count()).toBe(1);
+    for (const n of [1, 2, 3]) {
+      await user.click(add(n));
+      expect(count()).toBe(1);
+    }
+    await user.click(screen.getByRole('button', { name: 'Say what is unclear' }));
+    expect(count()).toBe(1);
+    await user.click(instead()!);
+    expect(count()).toBe(1);
+  });
+
+  it('(g) after a refusal keeps the box under option 2 with its text, and returns focus to the button pressed', async () => {
+    const { core, user } = setup(decision('d1'));
+    await card();
+    core.first((req) => (req.path.endsWith('/answer') ? { status: 500, body: { error: 'x', message: 'The store is busy.' } } : undefined));
+    await user.click(add(2));
+    await user.keyboard('my words');
+    await user.click(send2()!);
+    expect(await screen.findByText(/The store is busy/)).toBeInTheDocument();
+    await waitFor(() => expect(send2()).toBeEnabled());
+    expect(box()).toHaveAccessibleName('Your reason for option 2');
+    expect(box()).toHaveValue('my words');
+    expect(send2()).toHaveFocus();
+  });
+
+  it('(h) the line above the options changes with the text', async () => {
+    const { user } = setup(decision('d1'));
+    await card();
+    const line = () => within(group()).getByText(/^One click on an option sends it\./);
+    expect(line().textContent).toBe(LINE);
+    await user.type(box()!, '  ');
+    expect(line().textContent).toBe(LINE);
+    await user.type(box()!, 'x');
+    expect(line().textContent).toBe(WITH_TEXT);
+    await user.clear(box()!);
+    expect(line().textContent).toBe(LINE);
+  });
+
+  it('disables the new buttons while a request runs, and the box is read-only', async () => {
+    const { core, user } = setup(decision('d1'));
+    await card();
+    let release = () => undefined as void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    core.first(async (req) => {
+      if (req.path.endsWith('/answer')) await held;
+      return undefined;
+    });
+    await user.click(add(2));
+    await user.click(send2()!);
+    expect(send2()).toBeDisabled();
+    expect(instead()).toBeDisabled();
+    expect(add(1)).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Say what is unclear' })).toBeDisabled();
+    expect(controls().map((c) => c.disabled)).toEqual([true, true, true, true]);
+    expect(box()).toHaveAttribute('readonly');
+    release();
+    await waitFor(() => expect(outcome()).toHaveTextContent('Answer taken: option 2.'));
+    expect(core.answers).toHaveLength(1);
   });
 });
