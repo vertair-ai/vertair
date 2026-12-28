@@ -24,10 +24,10 @@ const stateOf = prompt => Object.keys(TEXTS).filter(state => TEXTS[state].test(p
 const returns = (id = 'A') => w.sentTo(id).filter(({ prompt }) => /A human reviewer requested rework/.test(prompt));
 
 // Item `id`, delivered and in review, whose recorded pull requests are `artifacts`.
-async function delivered(t, artifacts, id = 'A') {
+async function delivered(t, artifacts, id = 'A', { agent = 'backend-agent' } = {}) {
   world(t);
-  enable(['backend-agent']);
-  w.add(id, { status: 'in-review', artifacts });
+  enable([agent]);
+  w.add(id, { status: 'in-review', artifacts, assignee_agent_id: agent });
   await w.settle();
   w.pullRequests.length = 0;
 }
@@ -75,6 +75,50 @@ test('REQ-01: a pull request of another repository says unknown, makes no reques
   assert.deepEqual(stateOf(sent.prompt), ['unknown']);
   assert.deepEqual(w.pullRequests, []);
   assert.ok(w.logs.some(line => line.includes('[dispatchConsumer] A:') && line.includes('other-repository')));
+});
+
+const notRead = kind => w.logs.filter(line => line.includes('[dispatchConsumer] A:') && line.includes(`was not read (${kind})`));
+
+test('REQ-01: a reference that is not an address says unknown, makes no request, and is logged as not-an-address', async t => {
+  await delivered(t, [recorded(7, undefined, 'see the branch')]);
+  await returned();
+  assert.equal(returns().length, 1);
+  assert.deepEqual(stateOf(returns()[0].prompt), ['unknown']);
+  assert.deepEqual(w.pullRequests, []);
+  assert.equal(notRead('not-an-address').length, 1);
+  assert.equal(notRead('other-repository').length, 0);
+});
+
+test('REQ-01: a project whose repository cannot be determined says unknown, makes no request, and is logged as no-repository', async t => {
+  const config = path.join(ROOT, PROJECT, 'src', '.git', 'config');
+  const kept = fs.readFileSync(config, 'utf8');
+  t.after(() => fs.writeFileSync(config, kept));
+  await delivered(t, [recorded(7)]);
+  w.pull(7);
+  fs.rmSync(config);
+  await returned();
+  assert.equal(returns().length, 1);
+  assert.deepEqual(stateOf(returns()[0].prompt), ['unknown']);
+  assert.deepEqual(w.pullRequests, []);
+  assert.equal(notRead('no-repository').length, 1);
+});
+
+test('REQ-01: a return of an item of the Refinement Agent with a recorded pull request is one dispatch and makes no request', async t => {
+  await delivered(t, [recorded(7)], 'A', { agent: 'refinement-agent' });
+  w.pull(7);
+  const sentBefore = w.sentTo('A').length;
+  await returned();
+  assert.equal(w.sentTo('A').length - sentBefore, 1, 'one dispatch');
+  assert.deepEqual(w.pullRequests, []);
+});
+
+test('REQ-01: an address recorded in another form is named in its normal form', async t => {
+  await delivered(t, [recorded(7, undefined, 'https://GitHub.com/Other/App/pull/7/')]);
+  await returned();
+  const [sent] = returns();
+  assert.deepEqual(stateOf(sent.prompt), ['unknown']);
+  assert.ok(sent.prompt.includes('Pull request: https://github.com/other/app/pull/7'));
+  assert.deepEqual(w.pullRequests, []);
 });
 
 test('REQ-01: a code host that fails says unknown, after one request, and the failure is logged with the item', async t => {
