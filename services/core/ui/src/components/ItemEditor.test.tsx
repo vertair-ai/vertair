@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { FILES_LABEL, FILES_TEXT, SERVICES_LABEL, SERVICES_TEXT } from '../platform/newWorkItem';
 import { readWorkItem, type WorkItemDetail } from '../platform/workItems';
 import { mockApi, type Recorded } from '../testing/mockApi';
-import { AGENT_TEXT, EDIT_CHANGED_TEXT, EDIT_LOST_TEXT, EDITOR_NAMES, ItemEditor, PRESENT_TEXT, type EditorKind } from './ItemEditor';
+import { AGENT_TEXT, EDIT_CHANGED_TEXT, EDIT_CHANGED_UNREAD_TEXT, EDIT_LOST_TEXT, EDIT_LOST_UNREAD_TEXT, EDITOR_NAMES, ItemEditor, PRESENT_TEXT, type EditorKind } from './ItemEditor';
 
 /** Complete and File a Work Item REQ-06 and REQ-07 for the editor, with canned answers in the shapes of Core's. */
 
@@ -54,9 +54,11 @@ type Answer = { status: number; body?: unknown };
  */
 function setup(first: WorkItemDetail, kind: EditorKind = 'story', change: (req: Recorded) => Answer | Promise<Answer> = () => ({ status: 200, body: first }), editable = true) {
   const api = mockApi();
-  const core = { read: first };
+  // `readFails` makes the item's read fail, as when Core can not be reached for it.
+  const core: { read: WorkItemDetail; readFails?: boolean } = { read: first };
   api.on((req) => {
-    if (req.path === `/api/work-items/${ID}` && req.method === 'GET') return { status: 200, body: core.read };
+    if (req.path === `/api/work-items/${ID}` && req.method === 'GET')
+      return core.readFails ? { status: 500, body: { error: 'INTERNAL_ERROR' } } : { status: 200, body: core.read };
     if (req.path === `/api/work-items/${ID}/change`) return change(req);
     return undefined;
   });
@@ -220,6 +222,27 @@ describe('REQ-07: a refusal keeps what the person typed', () => {
     expect(area('Edge Cases').value).toBe('A restart during a write.');
   });
 
+  it.each([
+    ['ITEM_CHANGED', { status: 409, body: { error: 'ITEM_CHANGED', message: 'Changed.' } }, EDIT_CHANGED_UNREAD_TEXT],
+    ['a lost answer', null, EDIT_LOST_UNREAD_TEXT],
+  ])('after %s with a failed read shows that the values are old and keeps the text, until a newer item arrives', async (_name, answer, message) => {
+    const { core, user } = setup(item(), 'story', () => {
+      if (answer === null) throw new TypeError('Failed to fetch');
+      return answer;
+    });
+    await open(user);
+    await user.type(area('Edge Cases'), 'A restart during a write.');
+    core.readFails = true;
+    await user.click(saveButton());
+    expect(await within(form()).findByRole('alert')).toHaveTextContent(message);
+    expect(area('Edge Cases').value).toBe('A restart during a write.');
+    core.readFails = false;
+    core.read = item({ updated_at: NEWER });
+    await user.click(screen.getByRole('button', { name: 'Read the item' }));
+    await waitFor(() => expect(within(form()).queryByRole('alert')).toBeNull());
+    expect(area('Edge Cases').value).toBe('A restart during a write.');
+  });
+
   it('after ITEM_CHANGED shows both texts; an unedited field follows the newer item and is not sent', async () => {
     let first = true;
     const { core, user, sent } = setup(item(), 'story', () => {
@@ -284,6 +307,33 @@ describe('REQ-07: a refusal keeps what the person typed', () => {
     await user.click(screen.getByRole('button', { name: 'Read the item' }));
     await waitFor(() => expect(area('Constraints').value).toBe('Three hosts.'));
     expect(form().querySelector('[data-present="constraints"]')).toBeNull();
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it('a list that differs only in blank lines follows a newer list, and the next letter edits the newer list', async () => {
+    const { core, user, sent } = setup(item(), 'lists');
+    await open(user, 'lists');
+    await user.type(area(FILES_LABEL, 'lists'), '{enter}');
+    expect(area(FILES_LABEL, 'lists').value).toBe('services/orders/\n');
+    core.read = item({ updated_at: NEWER, writes_files: ['services/billing/'] });
+    await user.click(screen.getByRole('button', { name: 'Read the item' }));
+    await waitFor(() => expect(area(FILES_LABEL, 'lists').value).toBe('services/billing/'));
+    expect(form('lists').querySelector('[data-present="writesFiles"]')).toBeNull();
+    expect(saveButton('lists')).toBeDisabled();
+    await user.type(area(FILES_LABEL, 'lists'), 'x');
+    expect(area(FILES_LABEL, 'lists').value).toBe('services/billing/x');
+    expect(form('lists').querySelector('[data-present="writesFiles"]')).toBeNull();
+    await user.click(saveButton('lists'));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0]).toEqual({ updatedAt: NEWER, writesFiles: ['services/billing/x'] });
+  });
+
+  it('keeps Save disabled after a letter typed and removed in a story text stored with Windows line ends', async () => {
+    const { user } = setup(item({ storyDetail: { ...item().storyDetail!, constraints: 'one\r\ntwo' } }));
+    await open(user);
+    await user.type(area('Constraints'), '!');
+    expect(saveButton()).toBeEnabled();
+    await user.type(area('Constraints'), '{Backspace}');
     expect(saveButton()).toBeDisabled();
   });
 });

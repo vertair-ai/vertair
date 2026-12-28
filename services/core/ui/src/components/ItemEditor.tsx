@@ -47,8 +47,19 @@ export function fieldsOf(kind: EditorKind, item: WorkItemDetail): EditorField[] 
   ];
 }
 
-/** A list is read as the form reads it: spaces at the ends and blank lines are dropped. A story text is compared as it is. */
-const normal = (f: EditorField, text: string) => (f.list ? linesOf(text).join('\n') : text);
+/**
+ * A list is read as the form reads it: spaces at the ends and blank lines are dropped. A story text is compared with its
+ * Windows line ends read as `\n`, as a text area gives its value back with `\n` only.
+ */
+const normal = (f: EditorField, text: string) => (f.list ? linesOf(text).join('\n') : text.replace(/\r\n/g, '\n'));
+
+/**
+ * The edit of a field that still counts. An edit whose text reads as the value it started from, such as a blank line added to
+ * a list, counts while the stored value has not moved, so that a person can type a new line; once the stored value has moved,
+ * it is no edit, and the field follows the item (REQ-06).
+ */
+const editOf = (f: EditorField, edit: Edit | undefined): Edit | undefined =>
+  edit !== undefined && normal(f, edit.text) === normal(f, edit.started) && normal(f, edit.started) !== normal(f, f.stored) ? undefined : edit;
 
 export const AGENT_TEXT =
   'An agent may be working on this item. It keeps the text it was given, and your change reaches it at its next start. Other agents are checked against the new files at once.';
@@ -138,12 +149,16 @@ export function ItemEditor({
   if (kind === 'story' && sent.length > 0) change.story = Object.fromEntries(sent.map((f) => [f.key, edits[f.key].text])) as Partial<NewStory>;
   if (kind === 'lists') for (const f of sent) change[f.key as ListKey] = linesOf(edits[f.key].text);
 
-  // A text typed back to the value it started from is no edit: it is dropped, so that the field follows the item again.
+  // A text typed back to the value it started from is no edit: it is dropped, so that the field follows the item again. A
+  // story text is compared read as `\n` line ends; a list as it is, so that a blank line can be typed. Typing in a field
+  // that follows the item starts from the present value.
   const type = (f: EditorField, text: string) =>
     setEdits((d) => {
-      const { [f.key]: old, ...rest } = d;
+      const { [f.key]: kept, ...rest } = d;
+      const old = editOf(f, kept);
       const started = old?.started ?? f.stored;
-      return text === started ? rest : { ...rest, [f.key]: { started, text } };
+      const same = f.list ? text === started : normal(f, text) === normal(f, started);
+      return same ? rest : { ...rest, [f.key]: { started, text } };
     });
 
   const close = () => {
@@ -182,7 +197,7 @@ export function ItemEditor({
     <form aria-label={name} onSubmit={save} className="flex flex-col gap-2 rounded-control border border-border p-2">
       <fieldset disabled={sending} className="m-0 flex flex-col gap-2 border-0 p-0">
         {fields.map((f) => {
-          const edit = edits[f.key];
+          const edit = editOf(f, edits[f.key]);
           const moved = edit !== undefined && normal(f, edit.started) !== normal(f, f.stored);
           return (
             <div key={f.key} data-edit-field={f.key} className="flex flex-col gap-1">
