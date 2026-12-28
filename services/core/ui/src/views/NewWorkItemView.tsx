@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ApiError, GateError } from '../platform/api';
-import { createWorkItem, linesOf, readNewWorkItemOffer, type NewStory, type NewWorkItemOffer, type NewWorkItemProject, type NewWorkItemRequest } from '../platform/newWorkItem';
+import { createWorkItem, FILES_LABEL, FILES_TEXT, linesOf, readNewWorkItemOffer, SERVICES_LABEL, SERVICES_TEXT, STORY_FIELDS, type NewStory, type NewWorkItemOffer, type NewWorkItemProject, type NewWorkItemRequest } from '../platform/newWorkItem';
 import { newRequestId } from '../platform/prdRequests';
 import { formatRoute, type Route } from '../route';
 import { agentSentence } from '../components/ItemChange';
@@ -13,19 +13,9 @@ export const LOST =
 /** Where this browser keeps the project of its last accepted save in this form (Write a Story REQ-05). */
 export const LAST_PROJECT_KEY = 'vertair.newWorkItem.project';
 
-export const FILES_TEXT =
-  'Paths from the root of the repository. An agent that writes code can work beside others only when their paths do not overlap. If you leave this empty, no other agent that writes code works in the project at the same time.';
-export const SERVICES_TEXT = 'Names of services that this work changes. Two items that name the same service do not run at the same time.';
+// The shared texts live in platform/newWorkItem.ts, so the item's editor can use them without importing this view.
+export { FILES_LABEL, FILES_TEXT, SERVICES_LABEL, SERVICES_TEXT, STORY_FIELDS } from '../platform/newWorkItem';
 export const NONE_TEXT = 'Write None in a story field that does not apply.';
-
-/** The five story fields: the request's key and the label (Write a Story REQ-04). */
-export const STORY_FIELDS: { key: keyof NewStory; label: string }[] = [
-  { key: 'behavior', label: 'Behavior' },
-  { key: 'acceptanceCriteria', label: 'Acceptance Criteria' },
-  { key: 'constraints', label: 'Constraints' },
-  { key: 'edgeCases', label: 'Edge Cases' },
-  { key: 'outOfScope', label: 'Out of Scope' },
-];
 
 /** Priority's choices, in the order of Core's list: 0 sorts last, 1 is the most urgent. */
 const PRIORITIES: { value: number; label: string }[] = [
@@ -299,10 +289,10 @@ export function NewWorkItemView({ project: addressed, go }: { project?: string; 
               ))}
             </select>
           </Field>
-          <Field id={`${ids}-files`} label="Files it will change" hint={FILES_TEXT}>
+          <Field id={`${ids}-files`} label={FILES_LABEL} hint={FILES_TEXT}>
             <textarea id={`${ids}-files`} value={files} onChange={(e) => setFiles(e.target.value)} rows={3} aria-describedby={`${ids}-files-hint`} className={field} />
           </Field>
-          <Field id={`${ids}-services`} label="Services it will change" hint={SERVICES_TEXT}>
+          <Field id={`${ids}-services`} label={SERVICES_LABEL} hint={SERVICES_TEXT}>
             <textarea id={`${ids}-services`} value={services} onChange={(e) => setServices(e.target.value)} rows={2} aria-describedby={`${ids}-services-hint`} className={field} />
           </Field>
           {sentence !== null && (
