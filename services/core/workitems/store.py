@@ -51,6 +51,7 @@ comments for the full tradeoff.
 
 from __future__ import annotations
 
+import json
 import re
 import logging
 import uuid
@@ -537,6 +538,134 @@ def _assign_work_item_core(work_item_id, agent_id: Optional[str] = None, *, user
         project=item.project, event_type='work_item.assigned', work_item_id=work_item_id,
         payload={'id': str(work_item_id), 'assigneeAgentId': item.assignee_agent_id, 'previous': old_agent,
                  'assigneeUser': new_user, 'previousUser': old_user},
+    )
+
+    return get_work_item(work_item_id)
+
+
+# ---------------------------------------------------------------------------
+# A person's edit of the story fields and the declared lists
+# (complete-and-file.md REQ-01 to REQ-04)
+# ---------------------------------------------------------------------------
+
+# The story fields an edit may write: the request's keys, and the story
+# detail's columns. The value hypothesis and the test measurement are not
+# among them.
+EDITABLE_STORY_FIELDS = {
+    'behavior': 'behavior',
+    'acceptanceCriteria': 'acceptance_criteria',
+    'constraints': 'constraints',
+    'edgeCases': 'edge_cases',
+    'outOfScope': 'out_of_scope',
+}
+# The declared lists an edit may write: the request's keys, and the columns.
+EDITABLE_LISTS = {'writesFiles': 'writes_files', 'writesServices': 'writes_services'}
+# The baselines at which an item's fields may no longer be edited.
+CLOSED_BASELINES = ('done', 'cancelled')
+
+
+def _history_text(value) -> Optional[str]:
+    """A list as its JSON text, a text as itself, and null as null."""
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value)
+
+
+def edit_work_item_fields(work_item_id, *, story: Optional[dict] = None, writes_files: Any = UNCHANGED,
+                          writes_services: Any = UNCHANGED, actor: Optional[str] = None,
+                          origin: str = write_gate.Origins.DIRECT) -> WorkItem:
+    """Writes a story's fields and an item's declared lists. `story` holds
+    some of `EDITABLE_STORY_FIELDS`' request keys, each a text, which may be
+    empty. `writes_files` and `writes_services` are a list of texts, an empty
+    list to clear the field, or `UNCHANGED` to leave it.
+
+    The order is `assign_work_item`'s: route, gate, lock, checks, write,
+    history, event. The write is made only where `route` answers RECORD: on
+    PUSH it is refused with the gate's refusal and nothing is pushed, as a
+    clear of an agent is.
+
+    An item whose status stands for `done` or `cancelled` is refused, even
+    when the values are equal. For a story that has left `proposed`, a field
+    that holds text cannot be emptied; a field that is already blank may stay
+    blank, so such a story can be completed one field at a time. Both checks
+    judge the status the item has before the request. A value equal to the
+    stored one is not written: a null list equals an empty list, and a
+    missing story detail equals five empty texts. With nothing to write, nothing is
+    written, and `updated_at` stays. Otherwise each changed field gets a
+    history row, `updated_at` moves, and one `work_item.updated` event names
+    the changed stored fields."""
+    item = get_work_item(work_item_id)
+    if not item:
+        raise ValidationError(f'editWorkItemFields: no work item {work_item_id}')
+    if write_gate.route(item.project, origin) != write_gate.RECORD:
+        write_gate.refuse(origin, 'editing a work item\'s story fields or declared lists')
+    return _edit_work_item_fields_core(work_item_id, story=story or {}, writes_files=writes_files,
+                                       writes_services=writes_services, actor=actor)
+
+
+@transaction.atomic
+def _edit_work_item_fields_core(work_item_id, *, story: dict, writes_files: Any, writes_services: Any,
+                                actor: Optional[str]) -> WorkItem:
+    item = WorkItem.objects.select_for_update().filter(id=work_item_id).first()
+    if not item:
+        raise ValidationError(f'editWorkItemFields: no work item {work_item_id}')
+    unknown = sorted(set(story) - set(EDITABLE_STORY_FIELDS))
+    if unknown:
+        raise ValidationError(f'editWorkItemFields: unknown story fields {unknown}')
+    if story and item.type != 'story':
+        raise ValidationError('editWorkItemFields: story fields are for a story only')
+
+    baseline = status_vocabulary.baseline_of(item.status, project_config.get_custom_statuses(item.project))
+    if baseline in CLOSED_BASELINES:
+        raise ValidationError(
+            f'The status {item.status!r} stands for {baseline}, so this work item\'s fields cannot be edited.'
+        )
+
+    detail = WorkItemStoryDetail.objects.select_for_update().filter(work_item_id=item.id).first()
+    stored = {key: (getattr(detail, column) if detail is not None else '') or ''
+              for key, column in EDITABLE_STORY_FIELDS.items()}
+    after = {**stored, **story}
+    if item.type == 'story' and baseline != 'proposed':
+        blanked = [key for key in EDITABLE_STORY_FIELDS if stored[key].strip() and not after[key].strip()]
+        if blanked:
+            raise ValidationError(
+                f'Story has left \'proposed\' status, so these fields cannot be emptied: {", ".join(blanked)}'
+            )
+
+    changed = []  # (stored field name, old value, new value)
+    for key, column in EDITABLE_STORY_FIELDS.items():
+        if after[key] != stored[key]:
+            changed.append((column, getattr(detail, column) if detail is not None else None, after[key]))
+    lists = {}
+    for value, column in ((writes_files, 'writes_files'), (writes_services, 'writes_services')):
+        if value is UNCHANGED:
+            continue
+        new = list(value) or None
+        old = getattr(item, column)
+        if (old or None) != new:
+            lists[column] = new
+            changed.append((column, old, new))
+
+    if not changed:
+        return get_work_item(work_item_id)
+
+    story_columns = {column for column, _, _ in changed if column not in lists}
+    if story_columns:
+        if detail is None:
+            detail = WorkItemStoryDetail(work_item=item, **{column: '' for column in EDITABLE_STORY_FIELDS.values()})
+        for key, column in EDITABLE_STORY_FIELDS.items():
+            setattr(detail, column, after[key])
+        detail.save()
+    for column, value in lists.items():
+        setattr(item, column, value)
+    item.updated_at = timezone.now()
+    item.save(update_fields=sorted(lists) + ['updated_at'])
+
+    for column, old, new in changed:
+        _append_history(work_item_id, column, _history_text(old), _history_text(new), actor or 'system')
+    _write_outbox_event(
+        project=item.project, event_type='work_item.updated', work_item_id=work_item_id,
+        payload={'id': str(work_item_id), 'changed': sorted(column for column, _, _ in changed)},
     )
 
     return get_work_item(work_item_id)
