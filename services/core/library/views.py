@@ -42,9 +42,10 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       the types, and each project's statuses,
                                       agents, people and reason (Write a Story
                                       REQ-01; ``library.new_work_item``)
-  POST /api/work-items/new            a new story or task, as the session's
+  POST /api/work-items/new            a new story, task or bug, as the session's
                                       person, or the same item for a repeated
                                       request (Write a Story REQ-02, REQ-03;
+                                      Complete and File a Work Item REQ-08;
                                       ``library.new_work_item``)
   GET  /api/work-items/<id>           one work item, with its comments (Work Item
                                       Modal REQ-03; ``library.work_items``)
@@ -56,9 +57,12 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
   POST /api/work-items/<id>/review    a PRD review task, finished or its draft
                                       sent back (New PRD REQ-06;
                                       ``library.prd_reviews``)
-  POST /api/work-items/<id>/change    the status and the two assignees, as the
-                                      session's person (Act on a Work Item REQ-03,
-                                      REQ-04; ``library.work_item_changes``)
+  POST /api/work-items/<id>/change    the status, the two assignees, a story's
+                                      fields and the declared files and services,
+                                      as the session's person (Act on a Work Item
+                                      REQ-03, REQ-04; Complete and File a Work
+                                      Item REQ-01 to REQ-04;
+                                      ``library.work_item_changes``)
   POST /api/work-items/<id>/links     a link between this item and another, as
                                       the session's person (Act on a Work Item
                                       REQ-06; ``library.work_item_changes``)
