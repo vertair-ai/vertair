@@ -315,7 +315,7 @@ export function runTurn(spec: TurnSpec): Turn {
         if (cancelled) return cancelledResult();
         if (role.kind === 'writer') {
           try {
-            workTree = await openTree(role.dir, spec.threadId);
+            workTree = await openTree(role.dir, spec.threadId, spec.launch.agentId);
           } catch (err: any) {
             return { outcome: 'failed', reason: err instanceof TreeHeld ? 'working_tree_held' : 'working_tree_failed', diagnostic: err.message, output: '' };
           }
