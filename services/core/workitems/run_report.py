@@ -23,11 +23,14 @@ A subtask is a direct child of the story, named by its display name and id.
 A status is read by its baseline, so a custom status counts as the minimum
 status it stands for. A deleted item counts nowhere.
 
-**A subtask's verdict** is the newest ``qe-verdict`` value recorded, at or
-before ``ended_at``, on the thread of a Quality Engineer work item of the
-story's project whose summary names the subtask in one of two of ScrumMaster's
-forms (``services/scrummaster/src/verifications.js``). The time of a verdict is
-the ``updated_at`` of its ``qe-verdict`` value.
+**A subtask's verdict** is the newest ``qe-verdict`` value recorded when the
+text is made, on the thread of a Quality Engineer work item of the story's
+project whose summary names the subtask in one of two of ScrumMaster's forms
+(``services/scrummaster/src/verifications.js``). It is not bounded by
+``ended_at``: the report can be written after the ending, and a verdict
+recorded between the two counts. A verdict recorded after the text is made
+does not change the text already made. The time of a verdict is the
+``updated_at`` of its ``qe-verdict`` value.
 
 - ``Verify pull request: <url>`` counts when the URL is the subtask's newest
   recorded pull request. Both are normalized by ``store.normalize_reference``.
@@ -120,7 +123,7 @@ def text(story: WorkItem, ended_at: datetime) -> str:
     custom_statuses = project_config.get_custom_statuses(story.project)
     baseline = {item.id: status_vocabulary.baseline_of(item.status, custom_statuses) for item in subtasks}
     history = _status_history(subtasks, ended_at)
-    verdicts = _verdicts(story, subtasks, history, custom_statuses, ended_at, store.normalize_reference)
+    verdicts = _verdicts(story, subtasks, history, custom_statuses, store.normalize_reference)
     reasons = _reasons([item for item in subtasks if baseline[item.id] in ('failed', 'needs-clarification')],
                        baseline, history, ended_at)
 
@@ -221,8 +224,7 @@ def _as_id(text_id: str) -> Optional[uuid.UUID]:
         return None
 
 
-def _verdicts(story: WorkItem, subtasks: list[WorkItem], history: dict, custom_statuses, ended_at: datetime,
-              normalize) -> dict:
+def _verdicts(story: WorkItem, subtasks: list[WorkItem], history: dict, custom_statuses, normalize) -> dict:
     """The counted verdict of each subtask that has one, and of the story
     itself, keyed by the item's id."""
     checks = list(WorkItem.objects.filter(project=story.project, assignee_agent_id=QUALITY_ENGINEER))
@@ -248,7 +250,7 @@ def _verdicts(story: WorkItem, subtasks: list[WorkItem], history: dict, custom_s
     for check in checks:
         recorded = values.get(str(check.id), {})
         verdict_row = recorded.get(VERDICT_KEY)
-        if verdict_row is None or not isinstance(verdict_row.value, str) or verdict_row.updated_at > ended_at:
+        if verdict_row is None or not isinstance(verdict_row.value, str):
             continue
         report_row = recorded.get(REPORT_KEY)
         report = report_row.value if (report_row is not None and report_row.updated_at <= verdict_row.updated_at

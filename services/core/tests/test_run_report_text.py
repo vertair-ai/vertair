@@ -191,16 +191,31 @@ def test_6_1_and_6_2_each_kind_of_subtask_is_under_its_heading(lib):
     assert parts['Cancelled'] == [f'- {name(cancelled)}']
 
 
-def test_a_verdict_recorded_after_the_report_does_not_change_it(lib):
+def test_a_verdict_recorded_after_the_ending_and_before_the_report_counts(lib):
     world = World()
-    late = world.subtask('Verified too late', 'done')
+    late = world.subtask('Verified after the ending', 'done')
     world.pull_request(late, 7, 1)
     world.verification(f'Verify pull request: {REPO}/7', 'pass', 61, report=[])
 
     parts = sections(world.text())
 
-    assert parts['Built and verified'] == ['none']
-    assert parts['Built and not verified'] == [f'- {name(late)}']
+    assert parts['Built and verified'] == [f'- {name(late)}']
+    assert parts['Built and not verified'] == ['none']
+
+
+def test_a_verdict_recorded_after_the_report_does_not_change_the_report_already_made(lib):
+    world = World()
+    late = world.subtask('Verified after the report', 'done')
+    world.pull_request(late, 7, 1)
+
+    made = world.text()
+    world.verification(f'Verify pull request: {REPO}/7', 'pass', 61, report=[])
+
+    assert sections(made)['Built and verified'] == ['none']
+    assert sections(made)['Built and not verified'] == [f'- {name(late)}']
+    again = sections(world.text())
+    assert again['Built and verified'] == [f'- {name(late)}']
+    assert again['Built and not verified'] == ['none']
 
 
 def test_a_story_verdict_on_a_subtask_before_it_last_became_done_does_not_count(lib):

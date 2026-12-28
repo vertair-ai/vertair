@@ -191,6 +191,25 @@ def test_3_4_two_sessions_add_up_to_the_item_in_the_order_of_their_first_step(li
     assert tokens['story'] is None
 
 
+def test_3_4_sessions_are_in_the_order_of_their_first_step_and_not_of_its_end(lib):
+    alice = person()
+    task = new_item()
+    own = thread_of(task)
+    child = child_of(own)
+    at = lambda minutes: START + datetime.timedelta(minutes=minutes)
+    ThreadStep.objects.create(thread=own, seq=1, session='own-session', started_at=at(0), ended_at=at(10),
+                              outcome='completed', stop='end_turn', tokens=counts(1, 1, 0, 0))
+    ThreadStep.objects.create(thread=child, seq=1, session='child-session', started_at=at(2), ended_at=at(5),
+                              outcome='completed', stop='end_turn', tokens=counts(2, 2, 0, 0))
+
+    tokens = tokens_of(alice, task)
+    assert tokens['sessions'] == [
+        {'session': 'own-session', **total(1, 1, 0, 0)},
+        {'session': 'child-session', **total(2, 2, 0, 0)},
+    ]
+    assert tokens['item'] == total(3, 3, 0, 0)
+
+
 def test_a_step_with_no_session_counts_in_the_item_only(lib):
     alice = person()
     task = new_item()

@@ -664,10 +664,11 @@ def test_cfw_req02_a_project_kept_by_an_outside_tracker_is_refused_by_the_write_
 
 # ---------------------------------------------------- Complete and File REQ-03
 
-@pytest.mark.parametrize('status', ['done', 'cancelled', 'shipped'])
-def test_cfw_req03_an_item_at_done_cancelled_or_a_custom_done_status_is_refused(lib, status):
+@pytest.mark.parametrize('status', ['done', 'cancelled', 'shipped', 'dropped'])
+def test_cfw_req03_an_item_at_done_cancelled_or_a_custom_done_or_cancelled_status_is_refused(lib, status):
     alice = changer()
     project_config.declare_custom_status(PROJECT, 'shipped', 'done')
+    project_config.declare_custom_status(PROJECT, 'dropped', 'cancelled')
     task = new_item(status=status, writesFiles=['a/'])
     before = edit_snapshot(task)
 
@@ -681,6 +682,10 @@ def test_cfw_req03_blanking_constraints_is_refused_at_in_progress_and_accepted_a
     started = new_item(type='story', status='in-progress', storyDetail=FILLED)
     before = edit_snapshot(started)
     body = edit_refused(change(alice, started, story={'constraints': ''}), before, started, 409,
+                        store.ValidationError.code)
+    assert 'constraints' in body['message']
+    # Spaces alone are blank too, and refused in the same way.
+    body = edit_refused(change(alice, started, story={'constraints': '  '}), before, started, 409,
                         store.ValidationError.code)
     assert 'constraints' in body['message']
     # The status is judged before the request: setting proposed with it does not help.
