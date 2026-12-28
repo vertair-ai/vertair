@@ -25,6 +25,8 @@ from workitems.serializers import serialize_history
 __all__ = ['lib']
 
 PROJECT = 'test-project'
+# Build Cost Telemetry REQ-03: the total of no step (``workitems.token_totals``).
+NO_TOKENS = {'input': 0, 'output': 0, 'cacheWrite': 0, 'cacheRead': 0, 'unknownSteps': 0}
 
 
 def person(username: str = 'alice', **options) -> Client:
@@ -101,8 +103,9 @@ def test_req03_a_story_answers_its_list_entry_with_its_comments_oldest_first(lib
             'people': ['alice'],
             'linkTypes': ['blocks', 'relates-to'],
         },
+        'tokens': {'sessions': [], 'item': NO_TOKENS, 'story': NO_TOKENS},
     }
-    assert body['history'] and not {'storyDetail', 'links', 'history', 'choices'} & set(entry)
+    assert body['history'] and not {'storyDetail', 'links', 'history', 'choices', 'tokens'} & set(entry)
     assert [(c['id'], c['work_item_id'], c['author'], c['body']) for c in comments] == [
         (first['id'], story, 'bob', 'first'), (second['id'], story, 'alice', 'second')]
     assert set(comments[0]) == {'id', 'work_item_id', 'author', 'body', 'reference_file', 'reference_function',
