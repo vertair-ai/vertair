@@ -157,9 +157,10 @@ test('Returned Work and Commit Names REQ-05: an existing tree takes the agent\'s
   const ctx = setup();
   gitIn(ctx.checkout, 'config', 'user.name', 'Project Agent');
   gitIn(ctx.checkout, 'config', 'user.email', 'agent@example.invalid');
-  const shared = fs.readFileSync(path.join(ctx.checkout, '.git/config'));
   const thread = newThread();
   const first = await ctx.open(thread);
+  // Read after the first turn, which turns automatic clean-up off in the checkout.
+  const shared = fs.readFileSync(path.join(ctx.checkout, '.git/config'));
   // A tree made by an earlier release, with the checkout's copied name, twice.
   gitIn(first.dir, 'config', '--local', '--replace-all', 'user.name', 'Other Name');
   gitIn(first.dir, 'config', '--local', '--add', 'user.name', 'Project Agent');
@@ -223,7 +224,7 @@ test('REQ-02: a runtime killed between the fetch and the check-out leaves nothin
 
 test('REQ-02: trees made at once all succeed, over one fetch of the checkout at a time', async () => {
   const ctx = setup();
-  const trees = await Promise.all([newThread(), newThread(), newThread()].map(ctx.open));
+  const trees = await Promise.all([newThread(), newThread(), newThread()].map(thread => ctx.open(thread)));
   for (const tree of trees) {
     assert.equal(gitIn(tree.dir, 'rev-parse', 'HEAD'), ctx.head);
     await tree.release();
@@ -546,7 +547,7 @@ test('REQ-06: a new tree\'s own object store holds no object that the shared sto
 
 test('REQ-07: ten rounds of fetch, branch, commit and push at once in two trees, beside pinned snapshots, meet no lock, and both trees pass git fsck; automatic clean-up is off in the checkout', async () => {
   const ctx = setup();
-  const [a, b] = await Promise.all([newThread(), newThread()].map(ctx.open));
+  const [a, b] = await Promise.all([newThread(), newThread()].map(thread => ctx.open(thread)));
   assert.equal(gitIn(ctx.checkout, 'config', '--local', 'gc.auto'), '0');
   assert.equal(gitIn(ctx.checkout, 'config', '--local', 'maintenance.auto'), 'false');
   const run = (dir, ...args) => new Promise((resolve, reject) => {
