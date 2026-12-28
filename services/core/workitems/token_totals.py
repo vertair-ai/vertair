@@ -23,8 +23,11 @@ below it.
 Each level of items and each level of threads is read with one query, never
 one query for each item, so the number of queries depends on the depth of the
 tree and not on its width. The steps are read with one query, and only their
-``thread``, ``seq``, ``session``, ``ended_at`` and ``tokens``, never their
-messages or results.
+``thread``, ``seq``, ``session``, ``started_at``, ``ended_at`` and ``tokens``,
+never their messages or results.
+
+An item's sessions are in the order of their first step: by the earliest
+``started_at`` of their ended steps, then by that step's thread and ``seq``.
 """
 
 from __future__ import annotations
@@ -83,31 +86,38 @@ def _threads_of(item_ids: list) -> dict:
 
 
 def _ended_steps(thread_ids: Iterable) -> list[tuple]:
-    """The ended steps of the threads, as ``(thread, seq, session, ended_at,
-    tokens)``, in the order they ended. One query, or none for no thread."""
+    """The ended steps of the threads, as ``(thread, seq, session, started_at,
+    ended_at, tokens)``, in the order they ended. One query, or none for no
+    thread."""
     thread_ids = list(thread_ids)
     if not thread_ids:
         return []
     return list(ThreadStep.objects.filter(thread_id__in=thread_ids, ended_at__isnull=False)
                 .order_by('ended_at', 'thread_id', 'seq')
-                .values_list('thread', 'seq', 'session', 'ended_at', 'tokens'))
+                .values_list('thread', 'seq', 'session', 'started_at', 'ended_at', 'tokens'))
 
 
 def _total(steps: Iterable[tuple]) -> dict:
     total = zero()
     for step in steps:
-        add_step(total, step[4])
+        add_step(total, step[5])
     return total
 
 
 def _sessions(steps: Iterable[tuple]) -> list[dict]:
-    """Each session's total, in the order of its first step. A step with no
-    session counts in the item's total only."""
+    """Each session's total, in the order of its first step: the earliest
+    ``started_at`` of its ended steps, then that step's thread and ``seq``. A
+    step with no session counts in the item's total only."""
     sessions: dict[str, dict] = {}
-    for _thread, _seq, session, _ended_at, tokens in steps:
-        if session is not None:
-            add_step(sessions.setdefault(session, zero()), tokens)
-    return [{'session': session, **total} for session, total in sessions.items()]
+    first: dict[str, tuple] = {}
+    for thread, seq, session, started_at, _ended_at, tokens in steps:
+        if session is None:
+            continue
+        add_step(sessions.setdefault(session, zero()), tokens)
+        key = (started_at, str(thread), seq)
+        if session not in first or key < first[session]:
+            first[session] = key
+    return [{'session': session, **sessions[session]} for session in sorted(sessions, key=first.__getitem__)]
 
 
 def _steps_of(item: WorkItem, *, below: bool) -> tuple[list[tuple], list[tuple]]:
