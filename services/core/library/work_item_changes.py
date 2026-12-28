@@ -176,6 +176,7 @@ def _story_change(body: dict) -> dict | None:
         raise _malformed(f'The key {STORY_KEY} takes an object with one or more of the keys {sorted(STORY_FIELDS)}.')
     return {key: _text(story, key) for key in story}
 
+
 def _change_body(request) -> dict:
     """The body, checked: an object with known keys only, ``updatedAt``, at
     least one field, and each value of its type. A text other than a story

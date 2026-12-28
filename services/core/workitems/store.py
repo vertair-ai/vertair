@@ -51,7 +51,6 @@ comments for the full tradeoff.
 
 from __future__ import annotations
 
-import json
 import re
 import logging
 import uuid
@@ -565,10 +564,11 @@ CLOSED_BASELINES = ('done', 'cancelled')
 
 
 def _history_text(value) -> Optional[str]:
-    """A list as its JSON text, a text as itself, and null as null."""
+    """A list as a text with one entry on each line, a text as itself, and
+    null as null. An empty list is null, as a list never declared is."""
     if value is None or isinstance(value, str):
         return value
-    return json.dumps(value)
+    return '\n'.join(value) or None
 
 
 def edit_work_item_fields(work_item_id, *, story: Optional[dict] = None, writes_files: Any = UNCHANGED,

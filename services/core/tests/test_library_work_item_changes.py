@@ -595,13 +595,13 @@ def test_cfw_req02_three_changed_fields_write_three_rows_and_one_event(lib):
     OutboxEvent.objects.all().delete()
 
     response = change(alice, story, story={'behavior': 'It does one thing.', 'constraints': FILLED['constraints']},
-                      writesFiles=['b/'], writesServices=['core'])
+                      writesFiles=['b/', 'c/one.py'], writesServices=['core'])
 
     assert response.status_code == 200, response.content
     written = history_since(story, rows_before)
     assert [(r.field, r.old_value, r.new_value) for r in written] == [
-        ('behavior', '', 'It does one thing.'), ('writes_files', '["a/"]', '["b/"]'),
-        ('writes_services', None, '["core"]')]
+        ('behavior', '', 'It does one thing.'), ('writes_files', 'a/', 'b/\nc/one.py'),
+        ('writes_services', None, 'core')]
     assert {r.actor for r in written} == {'alice'}
     [event] = events(story, UPDATED)
     assert event.payload == {'id': story, 'changed': ['behavior', 'writes_files', 'writes_services']}
@@ -625,6 +625,29 @@ def test_cfw_req02_empty_texts_for_a_story_without_detail_create_no_detail(lib):
     before = edit_snapshot(story)
     assert change(alice, story, story={'behavior': '', 'outOfScope': ''}).status_code == 200
     assert edit_snapshot(story) == before
+
+
+def test_cfw_req02_a_story_without_detail_gets_one_with_the_other_fields_empty(lib):
+    alice = changer()
+    story = new_item(type='story')
+    rows_before = WorkItemHistory.objects.filter(work_item_id=story).count()
+
+    assert change(alice, story, story={'constraints': 'No new table.'}).status_code == 200
+
+    assert stored_fields(story)[2] == ('', '', 'No new table.', '', '')
+    assert [(r.field, r.old_value, r.new_value) for r in history_since(story, rows_before)] == [
+        ('constraints', None, 'No new table.')]
+
+
+def test_cfw_req02_a_cleared_list_is_null_in_the_history(lib):
+    alice = changer()
+    item = new_item(writesFiles=['a/', 'b/'])
+    rows_before = WorkItemHistory.objects.filter(work_item_id=item).count()
+
+    assert change(alice, item, writesFiles=[]).status_code == 200
+
+    assert [(r.field, r.old_value, r.new_value) for r in history_since(item, rows_before)] == [
+        ('writes_files', 'a/\nb/', None)]
 
 
 def test_cfw_req02_a_project_kept_by_an_outside_tracker_is_refused_by_the_write_gate(lib, permissive_jira):
