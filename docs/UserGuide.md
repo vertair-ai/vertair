@@ -754,7 +754,7 @@ The modal does not change an item's name, description, priority or parent. It do
 
 - **Agent** and **Person**: the two assignees, as two values. Each reads `nobody` when it is empty. An item with an agent is the agent's work.
 - **Story**, for a story: the five story fields under their names. An empty field reads "Not filled in". **Value hypothesis** and **Test measurement** show only when they hold text.
-- **Files it will change** and **Services it will change**: the paths and the services the item declares. An item that declares none shows an empty list.
+- **Files it will change** and **Services it will change**: the paths and the services the item declares. An item that declares none reads "None declared".
 - **Links**: each link in words, with the other item's name and status. **Waits for** names an item that must reach `done` first. **Blocks** names an item that waits for this one. **Related to** names an item that is only related. A link of another kind, which Vertair writes itself, shows under its own name. Click a name to open that item.
 - **History**: every change of the item, newest first, with its time, who made it, the field, and the old and new values. The section starts closed; click it to open it.
 
@@ -797,7 +797,7 @@ A story's five story fields, and the files and services of any item, can be fill
 Core applies its rules to every edit:
 
 - A story's filled field cannot be made blank once the story is past `proposed`. A blank field can be filled at any status that allows an edit.
-- An item that is `done` or `cancelled`, or at a custom status that stands for `done`, cannot be edited.
+- An item that is `done` or `cancelled`, or at a custom status that stands for one of them, cannot be edited.
 - An edit needs the same permission as a change of the status.
 - Every changed field gets one row in **History**.
 
