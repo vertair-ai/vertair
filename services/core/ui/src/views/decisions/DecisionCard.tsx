@@ -10,7 +10,7 @@ import { MarkDone } from './MarkDone';
 import { namedOption, ownAnswer, readOptions, withoutMarkers, type Option } from './optionsTable';
 
 const UNREADABLE = "This decision's options table cannot be read, so it cannot be answered here.";
-const HINT = 'Write what is unclear in the box first, if you can.';
+const HINT = 'Say what is unclear first, if you can.';
 const OWN_HINT = 'Write your answer in the box first.';
 
 /** The record task's baseline statuses in which its work is still to come or under way (REQ-07). */
@@ -31,6 +31,9 @@ const DESCRIPTION = [
 /** An answer control: each option, and the own answer after them. */
 const CONTROL =
   'flex w-full items-baseline gap-2 rounded-control border border-border bg-transparent px-3 py-2 text-left text-[14px] font-semibold text-foreground outline-none hover:border-primary focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
+/** A small control: the one that moves the box under an option, or back. */
+const SMALL =
+  'mt-1 rounded-control border border-transparent bg-transparent px-2 py-1 text-[13px] text-primary outline-none hover:border-border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
 /** How long ago `iso` was, in words: "3 hours". A stamp that is not a time shows as written. */
 export function howLong(iso: string): string {
@@ -130,8 +133,9 @@ function OutcomeDetails({ decision, options, closed, mine }: { decision: Decisio
 /**
  * The decision card (Decision Card REQ-04 … REQ-07), inside the work item modal: the decision as it was written, one
  * button for each option while the person may answer, and one more for an own answer (REQ-14), what became of the
- * answer, and the earlier comments. A click on an option sends it at once, with the text then in the box as its reason;
- * a click on the last button sends that text as the person's own answer.
+ * answer, and the earlier comments. A click on an option sends it at once, with the text then in the box as its reason.
+ * The one box sits beside its send button: after the last option, where it sends an own answer, or under the option
+ * whose "Add a reason" moved it there, where it sends that option with the text as its reason.
  */
 export function DecisionCard({ item, username, version, onRefresh, onAnswered }: DecisionCardProps) {
   const [decision, setDecision] = useState<Decision | null>(null);
@@ -139,6 +143,10 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
   const [reason, setReason] = useState('');
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  // Where the one box is: after the last option (null), or under the option of that number.
+  const [place, setPlace] = useState<number | null>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const moved = useRef(false);
   const live = useRef(true);
   const latest = useRef(0);
   const busy = useRef(false);
@@ -177,6 +185,20 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
   const answerable = decision !== null && decision.outcome === 'open' && !closed && mine && options !== null;
   const blank = reason.trim() === '';
   const label = decision === null ? null : decisionLabel(decision);
+  // A place whose option is gone after a read puts the box back after the last option.
+  const under = place !== null && options?.some((o) => o.number === place) ? options.find((o) => o.number === place)! : null;
+  const stopped = sending || readError !== null;
+
+  /** Moves the box, with its text, and puts the focus in it. */
+  const move = (to: number | null) => {
+    moved.current = true;
+    setPlace(to);
+  };
+  useLayoutEffect(() => {
+    if (!moved.current) return;
+    moved.current = false;
+    field.current?.focus();
+  }, [place]);
 
   // When the controls go, the focus they held goes to the outcome, so that it stays in the modal (REQ-05).
   const wasAnswerable = useRef(false);
@@ -230,6 +252,21 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
     onAnswered();
   };
 
+  /** The one text box, under its label; the send button of its place comes right after it. */
+  const box = (name: string) => (
+    <label className="flex w-full flex-col gap-1 text-[13px]">
+      {name}
+      <textarea
+        ref={field}
+        value={reason}
+        readOnly={sending}
+        onChange={(e) => setReason(e.target.value)}
+        rows={3}
+        className="w-full rounded-control border border-border bg-surface-sunken p-2 text-[14px]"
+      />
+    </label>
+  );
+
   const refresh = () => {
     setRefusal(null);
     void read();
@@ -253,24 +290,16 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
       {decision !== null && options === null && <p className="m-0 rounded-control border border-border bg-surface-sunken p-3">{UNREADABLE}</p>}
       {answerable && (
         <div ref={controls} role="group" aria-label="Answer" tabIndex={-1} className="flex flex-col gap-3 outline-none">
-          <label className="flex flex-col gap-1 text-[13px]">
-            Your words: a reason for the option you choose, or your own answer
-            <textarea
-              value={reason}
-              readOnly={sending}
-              onChange={(e) => setReason(e.target.value)}
-              rows={2}
-              className="rounded-control border border-border bg-surface-sunken p-2 text-[14px]"
-            />
-          </label>
-          <p className="m-0 text-[13px] text-muted-foreground">One click on an option sends your answer.</p>
-          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          <p className="m-0 text-[13px] text-muted-foreground">
+            One click on an option sends it.{blank ? '' : ' The text you typed goes with it as your reason.'}
+          </p>
+          <ul className="m-0 flex list-none flex-col gap-3 p-0">
             {options.map((o) => (
-              <li key={o.number}>
+              <li key={o.number} className="flex flex-col items-start">
                 <button
                   type="button"
                   data-option={o.number}
-                  disabled={sending || readError !== null}
+                  disabled={stopped}
                   aria-describedby={o.needMoreInfo ? hint : undefined}
                   onClick={(e) => void answer({ option: o.number, reason }, e.currentTarget)}
                   className={CONTROL}
@@ -285,27 +314,53 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
                     {HINT}
                   </p>
                 )}
+                {under?.number === o.number ? (
+                  <div className="mt-2 flex w-full flex-col gap-2">
+                    {box(o.needMoreInfo ? 'What is unclear' : `Your reason for option ${o.number}`)}
+                    {/* No data-option: the option rows are counted by that attribute. */}
+                    <button type="button" disabled={stopped} onClick={(e) => void answer({ option: o.number, reason }, e.currentTarget)} className={CONTROL}>
+                      {o.needMoreInfo ? 'Send Need more info with this text' : `Send option ${o.number} with this reason`}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={stopped}
+                    aria-label={o.needMoreInfo ? undefined : `Add a reason for option ${o.number}`}
+                    onClick={() => move(o.number)}
+                    className={SMALL}
+                  >
+                    {o.needMoreInfo ? 'Say what is unclear' : 'Add a reason'}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
-          {/* No data-option: this is no row of the table, and the option rows are counted by that attribute. */}
-          <div>
-            <button
-              type="button"
-              data-own-answer=""
-              disabled={sending || readError !== null || blank}
-              aria-describedby={blank ? ownHint : undefined}
-              onClick={(e) => void answer({ own: reason }, e.currentTarget)}
-              className={CONTROL}
-            >
-              None of these: send my own answer
+          {under === null ? (
+            <div className="flex flex-col gap-2">
+              {box('Or write your own answer')}
+              {/* No data-option: this is no row of the table, and the option rows are counted by that attribute. */}
+              <button
+                type="button"
+                data-own-answer=""
+                disabled={stopped || blank}
+                aria-describedby={blank ? ownHint : undefined}
+                onClick={(e) => void answer({ own: reason }, e.currentTarget)}
+                className={CONTROL}
+              >
+                Send my own answer
+              </button>
+              {blank && (
+                <p id={ownHint} className="m-0 -mt-1 text-[13px] text-muted-foreground">
+                  {OWN_HINT}
+                </p>
+              )}
+            </div>
+          ) : (
+            <button type="button" disabled={stopped} onClick={() => move(null)} className={`${SMALL} self-start`}>
+              Write my own answer instead
             </button>
-            {blank && (
-              <p id={ownHint} className="m-0 mt-1 text-[13px] text-muted-foreground">
-                {OWN_HINT}
-              </p>
-            )}
-          </div>
+          )}
         </div>
       )}
       {refusal !== null && (
