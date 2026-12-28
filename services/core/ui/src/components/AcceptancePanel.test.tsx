@@ -528,3 +528,52 @@ test('the modal closing while a write is out shows nothing afterwards', async ()
   await new Promise((r) => setTimeout(r, 20));
   expect(screen.queryByText('Late.')).toBeNull();
 });
+
+describe('Complete and File a Work Item REQ-06: an edit in the modal', () => {
+  const STORY = { work_item_id: 's1', behavior: 'It works.', acceptance_criteria: '', constraints: 'One host.', edge_cases: 'None.', out_of_scope: 'More.', value_hypothesis: '', test_measurement: '' };
+  const CHOICES = { statuses: ['in-review', 'in-progress'], agents: [], people: ['alice'], linkTypes: [] };
+  const EMPTY = acceptance({ criteria: [], canAccept: false, reason: 'The story has no acceptance criteria to accept.' });
+  const FILLED = acceptance({ criteria: [criterion(1, { criterion: 'An order is there after a restart', verdict: null, proof: null })] });
+
+  function openStory() {
+    const api = mockApi({
+      username: 'alice',
+      workItems: [story('s1'), story('chk1', { type: 'verification', display_name: 'The check' })],
+      details: { s1: { storyDetail: STORY, choices: CHOICES } },
+      acceptance: { s1: EMPTY },
+    });
+    const answer = { ...story('s1'), description: null, comments: [], decision: null, commentable: true, prdReview: null, updated_at: '2026-12-27T10:00:00.000001+00:00', storyDetail: { ...STORY, acceptance_criteria: 'An order is there after a restart' }, links: [], history: [], choices: CHOICES };
+    api.on((req) => {
+      if (req.path !== '/api/work-items/s1/change') return undefined;
+      // Core writes the criteria; the next read of the acceptance lists them.
+      api.setAcceptance('s1', FILLED);
+      return { status: 200, body: answer };
+    });
+    const user = renderApp('#/tasks?project=alpha&item=s1');
+    return { api, user };
+  }
+
+  test('a person fills the criteria of a story in review, the panel lists them without a reload, and accepting makes it done', async () => {
+    const { api, user } = openStory();
+    const d = await screen.findByRole('dialog');
+    expect(await within(d).findByText('The story has no acceptance criteria to accept.')).toBeInTheDocument();
+    const reads = () => api.requests.filter((r) => r.path === '/api/work-items/s1/acceptance' && r.method === 'GET').length;
+    const before = reads();
+    await user.click(within(d).getByRole('button', { name: 'Edit the story' }));
+    const form = within(d).getByRole('form', { name: 'Edit the story' });
+    await user.type(within(form).getByRole('textbox', { name: 'Acceptance Criteria' }), 'An order is there after a restart');
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    const s = await section();
+    const [row] = await vi.waitFor(() => {
+      const found = rows(s);
+      expect(found).toHaveLength(1);
+      return found;
+    });
+    expect(row).toHaveTextContent('An order is there after a restart');
+    expect(reads()).toBe(before + 1);
+    await choose(user, row, 'Accept');
+    await user.click(within(s).getByRole('button', { name: 'Accept story' }));
+    await vi.waitFor(() => expect(dialog().querySelector('[data-field="status"]')).toHaveTextContent('done'));
+    expect(api.requests.some((r) => r.path.includes('django-admin'))).toBe(false);
+  });
+});
