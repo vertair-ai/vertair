@@ -13,7 +13,8 @@ A person's work-item calls through the library API:
                                       ``library.prd_reviews``)
 
 The single read also gives the item's ``storyDetail``, ``links``, ``history``
-and ``choices`` (Act on a Work Item REQ-01, REQ-02); the list does not.
+and ``choices`` (Act on a Work Item REQ-01, REQ-02) and ``tokens`` (Build Cost
+Telemetry REQ-03, ``workitems.token_totals``); the list does not.
 
 Each is authenticated as every library API call is (``library.auth``): a
 person's session holding ``artifacts.change_artifact``, else 401 with
@@ -38,7 +39,7 @@ from django.urls.converters import UUIDConverter
 
 from artifacts.models import FEATURE_TYPE, PRD_TYPE, SOURCE_GIT, Artifact
 from artifacts.storage import GIT_DIR
-from workitems import parking, readstore, store
+from workitems import parking, readstore, store, token_totals
 from workitems.models import (
     WorkItem, WorkItemComment, WorkItemHistory, WorkItemLink, WorkItemSpecificationLink, WorkItemStoryDetail,
 )
@@ -182,7 +183,10 @@ def work_item_body(item, caller) -> dict:
     ``storyDetail``, ``links``, ``history`` and ``choices`` are Act on a Work
     Item REQ-01's. They are read here from the item in hand and not through
     ``readstore.get_work_item_full``, which would log the read a second time.
-    ``choices`` is null for an open decision."""
+    ``choices`` is null for an open decision. ``tokens`` is Build Cost
+    Telemetry REQ-03's: the item's totals, and a story's, computed now
+    (``workitems.token_totals.item_tokens``). The answers of a created,
+    changed or reviewed item are this body too, so they carry it as well."""
     tasks = decision_state.record_tasks(item.id)
     comments = WorkItemComment.objects.filter(work_item_id=item.id).order_by('created_at', 'id')
     story_detail = WorkItemStoryDetail.objects.filter(work_item_id=item.id).first()
@@ -199,6 +203,7 @@ def work_item_body(item, caller) -> dict:
         'links': _links(item),
         'history': [serialize_history(row) for row in history],
         'choices': None if decision == decision_state.OPEN else work_item_choices(item.project, item.type),
+        'tokens': token_totals.item_tokens(item),
     }
 
 
