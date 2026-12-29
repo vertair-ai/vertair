@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { removeScratch, SETUP_DIR, tempDir, waitFor } from './support.js';
 import { cancelHome, gitIn, makeCheckout } from './cancel.test.js';
 import { fetchCheckout, makeSnapshot } from '../checkout.ts';
@@ -21,6 +21,20 @@ after(() => {
 });
 
 const newThread = () => crypto.randomUUID();
+const AGENT = 'backend-agent';
+// Git with no GIT_AUTHOR_* or GIT_COMMITTER_* variables, which would win over
+// the tree's user.name and user.email and hide whose name a commit takes.
+const plainGit = (dir, ...args) => {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_(AUTHOR|COMMITTER)_/.test(key)));
+  return execFileSync('git', ['-C', dir, ...args], { env, encoding: 'utf8' }).trim();
+};
+const commitAsTree = (dir, name) => {
+  write(dir, name);
+  plainGit(dir, 'add', name);
+  plainGit(dir, 'commit', '--quiet', '-m', `add ${name}`);
+  return plainGit(dir, 'log', '-1', '--format=%an <%ae>|%cn <%ce>');
+};
+const asAgent = agent => `${agent} <${agent}@agents.invalid>|${agent} <${agent}@agents.invalid>`;
 const write = (dir, name, text = `${name}\n`) => {
   fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
   fs.writeFileSync(path.join(dir, name), text);
@@ -38,7 +52,7 @@ function setup() {
   // Another clone, whose pushes stand for other people's work.
   const other = path.join(repo.root, 'other');
   gitIn(repo.root, 'clone', '--quiet', '--branch', 'dev', repo.origin, other);
-  return { ...repo, root, other, open: thread => openTree(repo.checkout, thread, root) };
+  return { ...repo, root, other, open: (thread, agent = AGENT) => openTree(repo.checkout, thread, agent, root) };
 }
 function advance(ctx, branch, name) {
   gitIn(ctx.other, 'fetch', '--quiet', 'origin');
@@ -92,7 +106,7 @@ async function finished(ctx, thread) {
   return tree.dir;
 }
 
-test('REQ-01: a tree is /trees/<encoded thread id>, a repository of its own with the checkout\'s origin, user and objects, and no encoded id can leave the trees directory', async () => {
+test('REQ-01, Returned Work and Commit Names REQ-04: a tree is /trees/<encoded thread id>, a repository of its own with the checkout\'s origin and objects and the agent\'s name, and no encoded id can leave the trees directory', async () => {
   const ctx = setup();
   gitIn(ctx.checkout, 'config', 'user.name', 'Project Agent');
   gitIn(ctx.checkout, 'config', 'user.email', 'agent@example.invalid');
@@ -103,8 +117,9 @@ test('REQ-01: a tree is /trees/<encoded thread id>, a repository of its own with
   assert.equal(tree.dir, path.join(ctx.root, tree.name));
   assert.equal(gitIn(tree.dir, 'rev-parse', '--absolute-git-dir'), path.join(tree.dir, '.git'), 'its repository is its own, not a linked worktree');
   assert.equal(gitIn(tree.dir, 'config', 'remote.origin.url'), ctx.origin);
-  assert.equal(gitIn(tree.dir, 'config', '--local', 'user.name'), 'Project Agent');
-  assert.equal(gitIn(tree.dir, 'config', '--local', 'user.email'), 'agent@example.invalid');
+  assert.equal(gitIn(tree.dir, 'config', '--local', 'user.name'), AGENT, 'the agent\'s id, not the checkout\'s name');
+  assert.equal(gitIn(tree.dir, 'config', '--local', 'user.email'), `${AGENT}@agents.invalid`);
+  assert.equal(commitAsTree(tree.dir, 'mine.txt'), asAgent(AGENT), 'a commit made in the tree carries the agent as author and committer');
   assert.equal(fs.readFileSync(path.join(tree.dir, '.git/objects/info/alternates'), 'utf8'), `${path.join(ctx.checkout, '.git/objects')}\n`);
   assert.deepEqual(stateOf(ctx.checkout), before, 'the shared checkout is unchanged');
   await tree.release();
@@ -112,10 +127,60 @@ test('REQ-01: a tree is /trees/<encoded thread id>, a repository of its own with
 
 test('REQ-01: with no trees directory, or no dev branch to start from, no tree is made and nothing is left', async () => {
   const ctx = setup();
-  await assert.rejects(openTree(ctx.checkout, newThread(), path.join(ctx.root, 'absent')), /no trees directory/);
+  await assert.rejects(openTree(ctx.checkout, newThread(), AGENT, path.join(ctx.root, 'absent')), /no trees directory/);
   gitIn(ctx.origin, 'update-ref', '-d', 'refs/heads/dev');
   await assert.rejects(ctx.open(newThread()), /origin\/dev/);
   assert.deepEqual(fs.readdirSync(ctx.root), [], 'a failed creation removes what it made');
+});
+
+test('Returned Work and Commit Names REQ-04: a tree whose name cannot be written fails with the error and leaves no record, so it is not taken for in use', async () => {
+  const ctx = setup();
+  const thread = newThread();
+  const bin = tempDir('runtime-git-');
+  const real = process.env.PATH.split(':').map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
+  // Fails only for user.name or user.email: makeTree's own `git config` reads
+  // the remote's address and must still succeed.
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nfor a; do case "$a" in user.name|user.email) echo "config refused" >&2; exit 1;; esac; done\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const script = `import(${JSON.stringify(path.join(SETUP_DIR, 'runtime/trees.ts'))}).then(t => t.openTree(${JSON.stringify(ctx.checkout)}, ${JSON.stringify(thread)}, ${JSON.stringify(AGENT)}, ${JSON.stringify(ctx.root)})).then(() => process.exit(0), err => { console.error(err.message); process.exit(3); })`;
+  const ran = await new Promise(resolve => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', chunk => { err += chunk; });
+    child.on('exit', code => resolve({ code, err }));
+  });
+  assert.equal(ran.code, 3, ran.err);
+  assert.match(ran.err, /config refused/);
+  assert.equal(recordOf(ctx, thread), null, 'no record: the tree is not in use');
+});
+
+test('Returned Work and Commit Names REQ-05: an existing tree takes the agent\'s id at the next turn; its commits and uncommitted file stay, several earlier names become one, and the shared checkout\'s settings are byte for byte the same', async () => {
+  const ctx = setup();
+  gitIn(ctx.checkout, 'config', 'user.name', 'Project Agent');
+  gitIn(ctx.checkout, 'config', 'user.email', 'agent@example.invalid');
+  const thread = newThread();
+  const first = await ctx.open(thread);
+  // Read after the first turn, which turns automatic clean-up off in the checkout.
+  const shared = fs.readFileSync(path.join(ctx.checkout, '.git/config'));
+  // A tree made by an earlier release, with the checkout's copied name, twice.
+  gitIn(first.dir, 'config', '--local', '--replace-all', 'user.name', 'Other Name');
+  gitIn(first.dir, 'config', '--local', '--add', 'user.name', 'Project Agent');
+  gitIn(first.dir, 'config', '--local', '--replace-all', 'user.email', 'agent@example.invalid');
+  plainGit(first.dir, 'checkout', '--quiet', '-b', 'agent/work');
+  commitAsTree(first.dir, 'old.txt');
+  const old = plainGit(first.dir, 'rev-parse', 'HEAD');
+  write(first.dir, 'pending.txt');
+  await first.release();
+
+  const second = await ctx.open(thread, 'frontend-agent');
+  assert.equal(second.dir, first.dir);
+  assert.equal(plainGit(second.dir, 'config', '--local', '--get-all', 'user.name'), 'frontend-agent', 'one name, not several');
+  assert.equal(plainGit(second.dir, 'config', '--local', '--get-all', 'user.email'), 'frontend-agent@agents.invalid');
+  assert.equal(plainGit(second.dir, 'status', '--porcelain'), '?? pending.txt', 'the uncommitted file stays');
+  assert.equal(commitAsTree(second.dir, 'new.txt'), asAgent('frontend-agent'), 'the second turn\'s commit has the second id');
+  assert.equal(plainGit(second.dir, 'rev-parse', 'HEAD~1'), old, 'the earlier commit keeps its hash');
+  assert.equal(plainGit(second.dir, 'log', '-1', '--format=%an', old), 'Project Agent', 'an earlier commit is not rewritten');
+  assert.ok(fs.readFileSync(path.join(ctx.checkout, '.git/config')).equals(shared), 'the shared checkout\'s configuration file is unchanged');
+  await second.release();
 });
 
 test('REQ-02: a new tree is at the remote\'s newest dev commit, detached, with every pushed branch, and the agent\'s own branch can be made from origin/dev', async () => {
@@ -141,7 +206,7 @@ test('REQ-02: a runtime killed between the fetch and the check-out leaves nothin
   const reached = path.join(bin, 'reached');
   const real = process.env.PATH.split(':').map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
   fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nfor a; do [ "$a" = checkout ] && { echo $$ > ${reached}; exec sleep 600; }; done\nexec ${real} "$@"\n`, { mode: 0o755 });
-  const script = `import(${JSON.stringify(path.join(SETUP_DIR, 'runtime/trees.ts'))}).then(t => t.openTree(${JSON.stringify(ctx.checkout)}, ${JSON.stringify(thread)}, ${JSON.stringify(ctx.root)}))`;
+  const script = `import(${JSON.stringify(path.join(SETUP_DIR, 'runtime/trees.ts'))}).then(t => t.openTree(${JSON.stringify(ctx.checkout)}, ${JSON.stringify(thread)}, ${JSON.stringify(AGENT)}, ${JSON.stringify(ctx.root)}))`;
   const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdio: 'ignore' });
   strays.push(child);
   const git = Number(await waitFor(() => fs.existsSync(reached) && fs.readFileSync(reached, 'utf8').trim(), 30000, 'the check-out'));
@@ -159,7 +224,7 @@ test('REQ-02: a runtime killed between the fetch and the check-out leaves nothin
 
 test('REQ-02: trees made at once all succeed, over one fetch of the checkout at a time', async () => {
   const ctx = setup();
-  const trees = await Promise.all([newThread(), newThread(), newThread()].map(ctx.open));
+  const trees = await Promise.all([newThread(), newThread(), newThread()].map(thread => ctx.open(thread)));
   for (const tree of trees) {
     assert.equal(gitIn(tree.dir, 'rev-parse', 'HEAD'), ctx.head);
     await tree.release();
@@ -482,7 +547,7 @@ test('REQ-06: a new tree\'s own object store holds no object that the shared sto
 
 test('REQ-07: ten rounds of fetch, branch, commit and push at once in two trees, beside pinned snapshots, meet no lock, and both trees pass git fsck; automatic clean-up is off in the checkout', async () => {
   const ctx = setup();
-  const [a, b] = await Promise.all([newThread(), newThread()].map(ctx.open));
+  const [a, b] = await Promise.all([newThread(), newThread()].map(thread => ctx.open(thread)));
   assert.equal(gitIn(ctx.checkout, 'config', '--local', 'gc.auto'), '0');
   assert.equal(gitIn(ctx.checkout, 'config', '--local', 'maintenance.auto'), 'false');
   const run = (dir, ...args) => new Promise((resolve, reject) => {

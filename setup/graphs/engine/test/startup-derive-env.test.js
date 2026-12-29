@@ -565,3 +565,59 @@ test('with neither the runtime registry nor its sample, the directory is still c
   assert.deepEqual(fs.readdirSync(registryDir), []);
   assert.match(result.stderr, /WARNING: neither .*registry\/projects\.json nor its sample/);
 });
+
+// ---- a registry directory this user cannot write (BF-106) ----
+// A service started before startup made services/scrummaster/registry lets
+// Docker make it as root. root can write it anyway, so these skip as root.
+
+const AS_ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
+const REPAIR = 'sudo chown "$(id -u):$(id -g)"';
+
+test('a registry directory it cannot write stops the first start, naming the folder and the repair, and makes no list', { skip: AS_ROOT && 'root can write any folder' }, () => {
+  const root = makeRoot();
+  withSample(root);
+  const registryDir = path.join(root, 'services', 'scrummaster', 'registry');
+  fs.mkdirSync(registryDir);
+  fs.chmodSync(registryDir, 0o555);
+  let result;
+  let entries;
+  try {
+    result = run(root);
+    entries = fs.readdirSync(registryDir);
+  } finally {
+    fs.chmodSync(registryDir, 0o755);
+  }
+  assert.notEqual(result.status, 0);
+  assert.ok(result.stderr.includes(`cannot write ${registryDir}`), result.stderr);
+  assert.match(result.stderr, /Docker makes a missing folder as root when a service starts before startup/);
+  assert.ok(result.stderr.includes(`${REPAIR} ${registryDir}`), result.stderr);
+  assert.doesNotMatch(result.stderr, /Permission denied/);
+  // Neither the list nor a temporary file was made.
+  assert.deepEqual(entries, []);
+  // The directory's owner and mode are left to the operator.
+  assert.equal(fs.statSync(registryDir).uid, process.getuid());
+});
+
+test('a project list that exists in a directory it cannot write is kept, and startup succeeds', { skip: AS_ROOT && 'root can write any folder' }, () => {
+  const root = makeRoot();
+  withSample(root);
+  const registryDir = path.join(root, 'services', 'scrummaster', 'registry');
+  const registry = path.join(registryDir, 'projects.json');
+  fs.mkdirSync(registryDir);
+  const registered = { projects: [{ name: 'registered-earlier', jiraProjectKey: null, agents: [] }] };
+  fs.writeFileSync(registry, JSON.stringify(registered));
+  fs.chmodSync(registry, 0o644);
+  fs.chmodSync(registryDir, 0o555);
+  let result;
+  let entries;
+  try {
+    result = run(root);
+    entries = fs.readdirSync(registryDir);
+  } finally {
+    fs.chmodSync(registryDir, 0o755);
+  }
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout + result.stderr, /kept .*registry\/projects\.json/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(registry, 'utf8')), registered);
+  assert.deepEqual(entries, ['projects.json']);
+});

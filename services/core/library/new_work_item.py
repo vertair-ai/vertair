@@ -1,11 +1,11 @@
 """
 A person's new work item through the library API (Write a Story):
 
-  GET  /api/work-items/new    what the form offers: the two types, and for each
+  GET  /api/work-items/new    what the form offers: the three types, and for each
                               configured project its statuses, agents, people
                               and the reason Core would refuse every item in
                               it, or null (REQ-01)
-  POST /api/work-items/new    create one story or task with one call of the
+  POST /api/work-items/new    create one story, task or bug with one call of the
                               store, as the session's person (REQ-02), or
                               answer a repeat of the same request (REQ-03)
 
@@ -52,40 +52,30 @@ from workitems.models import WorkItem, WorkItemStoryDetail
 
 from .decisions import Refused, _body, _malformed
 from .prd_requests import _id_in_use, _requested_by
-from .views import _is_storable, library_view
-from .work_item_changes import STORE_REFUSALS
+from .views import library_view
+from .work_item_changes import (
+    AGENT, STATUS, STORE_REFUSALS, STORY_FIELDS, STORY_KEY, USER, WRITES_FILES, WRITES_SERVICES, _declared, _text,
+)
 from .work_item_choices import DONE, STORY, work_item_choices
 from .work_items import work_item_body
 
 CREATE_PERMISSION = 'workitems.add_workitem'
 # REQ-01: the types the form offers, in this order. Core has no list of
 # types, because the type is free text; the types Vertair creates itself are
-# left out.
+# left out. A bug is filed as a task is, with no story fields
+# (complete-and-file.md REQ-08).
 TASK = 'task'
-TYPES = (STORY, TASK)
+BUG = 'bug'
+TYPES = (STORY, TASK, BUG)
 
 ID = 'id'
 PROJECT = 'project'
 TYPE = 'type'
-STATUS = 'status'
 NAME = 'name'
 DESCRIPTION = 'description'
-STORY_KEY = 'story'
-AGENT = 'assigneeAgentId'
-USER = 'assigneeUser'
 PRIORITY = 'priority'
-WRITES_FILES = 'writesFiles'
-WRITES_SERVICES = 'writesServices'
 REQUIRED_KEYS = {ID, PROJECT, TYPE, STATUS, NAME}
 CREATE_KEYS = {*REQUIRED_KEYS, DESCRIPTION, STORY_KEY, AGENT, USER, PRIORITY, WRITES_FILES, WRITES_SERVICES}
-# The five story fields: the request's keys, and the story detail's columns.
-STORY_FIELDS = {
-    'behavior': 'behavior',
-    'acceptanceCriteria': 'acceptance_criteria',
-    'constraints': 'constraints',
-    'edgeCases': 'edge_cases',
-    'outOfScope': 'out_of_scope',
-}
 PRIORITIES = range(0, 5)
 
 
@@ -132,20 +122,9 @@ def _offer() -> JsonResponse:
 
 # --------------------------------------------------------------------- body
 
-def _text(body: dict, key: str, *, blank: bool = True) -> str:
-    """The key's value: a storable text, not blank unless ``blank``."""
-    value = body[key]
-    if not isinstance(value, str) or (not blank and not value.strip()):
-        kind = 'a text' if blank else 'a text that is not blank'
-        raise _malformed(f'The key {key} takes {kind}.')
-    if not _is_storable(value):
-        raise _malformed(f'The key {key} holds a character that cannot be stored.')
-    return value
-
-
 def _story(body: dict, item_type: str) -> dict | None:
     """The five story fields of a story, each a text, which may be empty: the
-    store decides when a field is needed. A task takes none."""
+    store decides when a field is needed. A task and a bug take none."""
     if item_type != STORY:
         if STORY_KEY in body:
             raise _malformed(f'The key {STORY_KEY} is for a story only.')
@@ -174,22 +153,6 @@ def _priority(body: dict) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value not in PRIORITIES:
         raise _malformed(f'The key {PRIORITY} takes a whole number from 0 to 4.')
     return value
-
-
-def _declared(body: dict, key: str) -> list[str] | None:
-    """A declared list: absent, or a list of storable texts that are not
-    blank. A blank path would be read as the whole repository."""
-    if key not in body:
-        return None
-    values = body[key]
-    if not isinstance(values, list):
-        raise _malformed(f'The key {key} takes a list of texts.')
-    for value in values:
-        if not isinstance(value, str) or not value.strip():
-            raise _malformed(f'The key {key} takes a list of texts that are not blank.')
-        if not _is_storable(value):
-            raise _malformed(f'The key {key} holds a character that cannot be stored.')
-    return values
 
 
 def _create_body(request) -> dict:

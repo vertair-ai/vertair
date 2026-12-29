@@ -53,7 +53,7 @@
 // to date" OFF -- with it on, the second of two queued PRs can never
 // auto-merge after the first lands, because nothing updates its branch.
 
-// Matches the project's name in the install's config/projects.json. It is
+// Matches the project's name in the install's services/scrummaster/registry/projects.json. It is
 // held here, outside `pipeline`, and not only in `environment` below,
 // because the failure handler needs it on a build whose checkout failed:
 // Jenkins then runs `post` outside the agent, and the `environment`

@@ -44,6 +44,11 @@ function withPresent(list: string[], present: string | null): string[] {
   return present === null || list.includes(present) ? list : [present, ...list];
 }
 
+/** The box's options: Core's list with the present value, and with the kept choice, which a newer read's list may leave out, so that the box shows what Save sends. */
+function optionsFor(list: string[], present: string | null, chosen: string | null): string[] {
+  return withPresent(withPresent(list, present), chosen);
+}
+
 /** An assignee control's value: the empty text stands for "Nobody". */
 const optionOf = (v: string | null) => v ?? '';
 const valueOf = (v: string) => (v === '' ? null : v);
@@ -96,12 +101,15 @@ function refusalOf(e: ApiError): string {
 export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail; onChanged: (item: WorkItemDetail) => void; onReread: Reread }) {
   const [edits, setEdits] = useState<Edits>({});
   const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  // `unread` marks a notice that the item could not be read again: a newer read of the item makes it untrue, so it is cleared.
+  const [notice, setNotice] = useState<{ text: string; unread: boolean } | null>(null);
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
     return () => void (live.current = false);
   }, []);
+  // A new `item` is a newer read, or Core's answer to a write: either way the item was read. Every other notice, and the choices, stay.
+  useEffect(() => setNotice((n) => (n !== null && n.unread ? null : n)), [item]);
 
   const choices = item.choices;
   if (choices === null) return null;
@@ -123,7 +131,7 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
   // The modal shows a failed read itself; the notice still says what happened to the change, and whether the values shown are Core's.
   const reread = async (read: string, unread: string) => {
     const ok = await rereadSucceeded(onReread);
-    if (live.current) setNotice(ok ? read : unread);
+    if (live.current) setNotice(ok ? { text: read, unread: false } : { text: unread, unread: true });
   };
 
   // A choice equal to the present value is no choice: it is dropped, so that a later read's value shows instead of an old one.
@@ -146,7 +154,7 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
     } catch (err) {
       if (!live.current || err instanceof GateError) return;
       if (err instanceof ApiError && err.body.error === 'ITEM_CHANGED') await reread(ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT);
-      else if (err instanceof ApiError) setNotice(refusalOf(err));
+      else if (err instanceof ApiError) setNotice({ text: refusalOf(err), unread: false });
       // No answer arrived: Core may or may not hold the change, so the person sees the item as Core has it.
       else await reread(LOST_TEXT, LOST_UNREAD_TEXT);
     } finally {
@@ -158,10 +166,10 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
     <form aria-label="Change the status and assignees" onSubmit={save} className="flex flex-col gap-2">
       <fieldset disabled={sending} className="m-0 flex flex-wrap gap-3 border-0 p-0">
         {statusShown && (
-          <Select label="Status" value={chosen.status} options={withPresent(choices.statuses, item.status)} onChange={(v) => choose('status', v ?? item.status, item.status)} />
+          <Select label="Status" value={chosen.status} options={optionsFor(choices.statuses, item.status, chosen.status)} onChange={(v) => choose('status', v ?? item.status, item.status)} />
         )}
-        <Select label="Agent" value={chosen.agent} nobody options={withPresent(choices.agents, item.assignee_agent_id)} onChange={(v) => choose('agent', v, item.assignee_agent_id)} />
-        <Select label="Person" value={chosen.user} nobody options={withPresent(choices.people, item.assignee_user)} onChange={(v) => choose('user', v, item.assignee_user)} />
+        <Select label="Agent" value={chosen.agent} nobody options={optionsFor(choices.agents, item.assignee_agent_id, chosen.agent)} onChange={(v) => choose('agent', v, item.assignee_agent_id)} />
+        <Select label="Person" value={chosen.user} nobody options={optionsFor(choices.people, item.assignee_user, chosen.user)} onChange={(v) => choose('user', v, item.assignee_user)} />
       </fieldset>
       {sentence !== null && (
         <p data-sentence className="m-0 text-[13px] text-muted-foreground">
@@ -174,7 +182,7 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
         </button>
         {notice !== null && (
           <p role="alert" className="m-0 text-[13px] text-destructive">
-            {notice}
+            {notice.text}
           </p>
         )}
       </div>

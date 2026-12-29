@@ -1389,6 +1389,10 @@ class ThreadStep(models.Model):
     tool_results = models.JSONField(default=list)
     context = models.JSONField(null=True, blank=True)
     detail = models.JSONField(null=True, blank=True)
+    # Build Cost Telemetry REQ-02: the step's token counts, recorded at its
+    # end as {input, output, cacheWrite, cacheRead, complete}. Null means
+    # unknown, which is not the same as four zeros.
+    tokens = models.JSONField(null=True, blank=True)
 
     class Meta:
         db_table = 'thread_step'

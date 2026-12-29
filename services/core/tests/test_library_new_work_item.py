@@ -1,5 +1,6 @@
 """
-Write a Story REQ-01, REQ-02, REQ-03 and Core's test of REQ-06:
+Write a Story REQ-01, REQ-02, REQ-03 and Core's test of REQ-06, and the
+Core half of Complete and File a Work Item REQ-08 (a bug):
 ``GET`` and ``POST /api/work-items/new`` through Core's real HTTP routes,
 session middleware and CSRF check, against the real store, assignment check
 and write gate, and, for the request that arrives twice at once, two real
@@ -125,7 +126,7 @@ def events(item_id: str) -> list[OutboxEvent]:
 
 # ---------------------------------------------------------------- REQ-01
 
-def test_req01_the_read_lists_both_types_and_each_project_with_its_own_lists(lib, projects):
+def test_req01_the_read_lists_the_three_types_and_each_project_with_its_own_lists(lib, projects):
     alice = creator()
     person('bob')
     project_config.declare_custom_status(PROJECT, 'shipped', 'done')
@@ -134,7 +135,7 @@ def test_req01_the_read_lists_both_types_and_each_project_with_its_own_lists(lib
 
     answer = offer(alice)
 
-    assert answer['types'] == ['story', 'task'] == list(TYPES)
+    assert answer['types'] == ['story', 'task', 'bug'] == list(TYPES)
     assert [row['project'] for row in answer['projects']] == sorted([PROJECT, SECOND_PROJECT])
     for row in answer['projects']:
         assert set(row) == {'project', 'statuses', 'agents', 'people', 'reason'}
@@ -282,7 +283,7 @@ def test_req02_an_unknown_project_answers_400_unknown_project(lib, projects):
     refused(create(alice, story_body(project='no-such-project')), before, 400, 'UNKNOWN_PROJECT')
 
 
-@pytest.mark.parametrize('item_type', ['release', 'bug', 'Story'])
+@pytest.mark.parametrize('item_type', ['release', 'Story'])
 def test_req02_a_type_outside_types_answers_400_unknown_type(lib, projects, item_type):
     alice = creator()
     before = counts()
@@ -547,3 +548,48 @@ def test_req06_a_proposed_story_with_five_fields_moves_to_ready_without_a_furthe
     store.transition_status(body['id'], 'ready', actor='alice')
 
     assert WorkItem.objects.get(id=body['id']).status == 'ready'
+
+
+# ------------------------------------------------- Complete and File REQ-08
+
+def bug_body(**changes) -> dict:
+    return task_body(type='bug', name='The export drops a row', description='Steps: export twice.', **changes)
+
+
+def test_cfw_req08_a_person_files_a_bug_and_nothing_is_dispatched(lib, projects):
+    """A bug is created as a task is: at the status given, with nobody
+    assigned, so no agent is offered it. Its one event is the creation."""
+    alice = creator()
+    body = bug_body(writesFiles=['services/core/'])
+
+    response = create(alice, body)
+
+    assert response.status_code == 201, response.content
+    stored = WorkItem.objects.get(id=body['id'])
+    assert (stored.type, stored.status, stored.display_name, stored.description) == (
+        'bug', 'proposed', 'The export drops a row', 'Steps: export twice.')
+    assert (stored.assignee_agent_id, stored.assignee_user_id, stored.writes_files) == (
+        None, None, ['services/core/'])
+    assert not WorkItemStoryDetail.objects.filter(work_item_id=body['id']).exists()
+    assert [event.event_type for event in OutboxEvent.objects.filter(work_item_id=body['id'])] == [CREATED]
+    assert response.json() == read_item(alice, body['id']).json()
+
+
+def test_cfw_req08_the_same_bug_twice_gives_201_then_200_with_one_item(lib, projects):
+    alice = creator()
+    body = bug_body()
+
+    first = create(alice, body)
+    after_first = counts()
+    second = create(alice, body)
+
+    assert (first.status_code, second.status_code) == (201, 200)
+    assert first.json() == second.json()
+    assert counts() == after_first
+
+
+def test_cfw_req08_story_fields_for_a_bug_are_refused_invalid_request(lib, projects):
+    alice = creator()
+    before = counts()
+    body = refused(create(alice, bug_body(story=dict(STORY))), before, 400, 'INVALID_REQUEST')
+    assert 'story' in body['message']

@@ -243,6 +243,18 @@ Nothing else is yours to do, and the **Tasks** view is where you watch it happen
 
 A comment that starts with "Held, not dispatched yet" means that the work item waits for other work: a work item that blocks it, a repair of the project's failed integration build, or work in progress on the same files. You need not do anything, because Vertair starts a held work item by itself once nothing holds it. The page `/django-admin/workitems/workitem/admission/` lists the work in flight and the work held for the project you choose, with the reasons.
 
+### Filing a bug
+
+The form **New work item** also files a bug. Choose `bug` under **Type**; the form offers `story`, `task` and `bug`, in this order.
+
+- A bug has no story fields. Write what goes wrong and how to see it under **Description (the agent reads its instructions here)**.
+- **Name** is the only field that must hold text.
+- Leave **Agent** at **Nobody** and **Status** at `proposed`, and saving dispatches nothing: the bug waits in the **Tasks** view until a person moves it. The form shows no sentence about an agent.
+- Choose an agent and `ready` only when an agent should start on the bug at once. The form then says "Saving this starts the agent `<agent>`, or queues it when other work holds the item."
+- Vertair gives a bug no number of its own. Its id and its name identify it.
+
+The rest works as for a story: a refusal keeps every field, a lost answer can be saved again without creating a second item, and an accepted save opens the bug in its project's **Tasks** view.
+
 ### Changing your mind later
 
 The configuration is recorded the first time it succeeds, in
@@ -694,6 +706,17 @@ on its verdict. A green build merges whatever the verdict says.
 
 A project with an external tracker keeps the earlier behaviour.
 
+### What the checks need first
+
+The Quality Engineer asks Memory during a check, so it needs a Memory
+credential. Setup does not issue one. Its token goes in the file
+`services/memory/credentials/quality-engineer-agent`, named for the agent id
+in `setup/modules/quality-engineer`. Without that file, each of its questions
+to Memory is refused with "has no memory credential", and the check goes on
+without the answers. The command that issues the credential and writes the
+file is under "Where a memory credential's token goes." in
+`docs/ClaudeInstructions.md`.
+
 ### Continuing a parked story
 
 The next failed check after the second fix subtask parks the story. So does
@@ -725,12 +748,13 @@ overrides the check.
 
 Click a work item in the **Tasks** view to open it in its modal. For every item that is not an open decision, the modal shows the item's record and the controls that change its status, its agent, its person and its links. An open decision shows its card instead; see [Answering decisions](#answering-decisions). A closed decision is treated as any other item.
 
-The modal does not change an item's name, description, story fields or priority.
+The modal does not change an item's name, description, priority or parent. It does change a story's five story fields and any item's declared files and services; see [Completing the story fields and the declared files](#completing-the-story-fields-and-the-declared-files).
 
 ### What the modal shows
 
 - **Agent** and **Person**: the two assignees, as two values. Each reads `nobody` when it is empty. An item with an agent is the agent's work.
 - **Story**, for a story: the five story fields under their names. An empty field reads "Not filled in". **Value hypothesis** and **Test measurement** show only when they hold text.
+- **Files it will change** and **Services it will change**: the paths and the services the item declares. An item that declares none reads "None declared".
 - **Links**: each link in words, with the other item's name and status. **Waits for** names an item that must reach `done` first. **Blocks** names an item that waits for this one. **Related to** names an item that is only related. A link of another kind, which Vertair writes itself, shows under its own name. Click a name to open that item.
 - **History**: every change of the item, newest first, with its time, who made it, the field, and the old and new values. The section starts closed; click it to open it.
 
@@ -760,6 +784,28 @@ While the chosen values would start or keep back an agent, one sentence shows ab
 When Core refuses a save, its reason shows beside **Save**, and every choice you made stays. When someone else changed the item since the modal read it, the modal reads it again and says "This item changed since it was read. Its present values are shown, and your choices are kept. Save again, or change them." When no answer arrives, the modal reads the item again and says that the change may or may not have been saved; check the values before you save again.
 
 The controls show even to a person who may not change work items. Core then refuses the save, and its reason shows.
+
+### Completing the story fields and the declared files
+
+A story's five story fields, and the files and services of any item, can be filled in after the item was created. Use this to complete a story that was saved with blank fields, or to correct the files of a subtask that is held because its files overlap other work.
+
+- The **Story** section of a story and the declared files and services each have an **Edit** button. A `done` or `cancelled` item and an open decision have none.
+- **Edit** opens an editor with the same labels as the form **New work item**: **Behavior**, **Acceptance Criteria**, **Constraints**, **Edge Cases** and **Out of Scope**, or **Files it will change** and **Services it will change**, with one path or service on each line. **Value hypothesis** and **Test measurement** cannot be edited.
+- The editor's save sends only the fields you changed. A field you did not touch keeps the value the item has, also when someone else changes it meanwhile.
+- An empty list clears the files or the services. A blank line is dropped.
+
+Core applies its rules to every edit:
+
+- A story's filled field cannot be made blank once the story is past `proposed`. A blank field can be filled at any status that allows an edit.
+- An item that is `done` or `cancelled`, or at a custom status that stands for one of them, cannot be edited.
+- An edit needs the same permission as a change of the status.
+- Every changed field gets one row in **History**.
+
+An edit changes only the fields. It does not change the status or the assignees, and it starts, stops and messages no agent. While an agent works on the item, one sentence above the editor's save says so: an agent that has started does not see the new text. An edit of a held item's files counts at the next check of held work, so a held subtask whose overlap you remove starts then.
+
+A story at `in-review` whose fields were blank can be completed this way, and then accepted in its acceptance panel. The panel reads the story again after each accepted edit, so it shows the new acceptance criteria.
+
+When Core refuses an edit, its reason shows in the editor, and the text you typed stays. When someone else changed the item since the modal read it, the modal shows the newer text beside yours; save again, or change your text. When no answer arrives, the modal reads the item again and says that the edit may or may not have been saved; check the fields before you save again.
 
 ### What a clear of the agent does not do
 

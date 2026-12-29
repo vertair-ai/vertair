@@ -783,3 +783,45 @@ test('REQ-05: a hold that still waits for its item is dispatched later, and the 
   await unblockA(w);
   assert.equal(w.sentTo('A').at(-1).dispatchId, 'other-1');
 });
+
+// Returned Work and Commit Names REQ-01: a re-prompt of a return reads the
+// pull request's state again, so the new prompt says what is true now, and the
+// state is stored nowhere (the evidence above stays unchanged).
+test('REQ-04: a silent session of a return whose pull request is open by now gets a prompt that says open', async t => {
+  const projects = fs.mkdtempSync(path.join(os.tmpdir(), 'scrummaster-reprompt-projects-'));
+  const previous = process.env.PROJECTS_BASE_PATH;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PROJECTS_BASE_PATH;
+    else process.env.PROJECTS_BASE_PATH = previous;
+    fs.rmSync(projects, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(projects, PROJECT, 'src', '.git'), { recursive: true });
+  fs.writeFileSync(path.join(projects, PROJECT, 'src', '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/app.git\n');
+  fs.writeFileSync(path.join(projects, PROJECT, '.env'), `GH_TOKEN=reprompt-${randomUUID()}\n`);
+  process.env.PROJECTS_BASE_PATH = projects;
+
+  const w = world(t);
+  // No request reaches the code host: the stand-in answers merged, then open.
+  const answers = [{ isOpen: false, isMerged: true }, { isOpen: true, isMerged: false }];
+  const read = [];
+  t.mock.method(require('./changeRequests'), 'readChangeRequest', async (project, { repository, number }) => {
+    read.push({ project, repository, number });
+    return { ok: true, targetsIntegration: true, headCommit: 'a'.repeat(40), ...answers.shift() };
+  });
+  const pullRequest = 'https://github.com/acme/app/pull/3';
+  w.add('A', { artifacts: [{ artifact_type: 'pull_request', reference: pullRequest, created_at: '2026-01-01T00:00:00Z' }] });
+  await arrive('A');
+  w.move('A', 'in-review');
+  await moved(w, 'A', 'in-progress');
+  assert.match(w.sentTo('A').at(-1).prompt, /The pull request you delivered has already merged\./);
+  const { evidence } = w.flight('A').latestDispatch;
+
+  await endsSilent(w, 'A');
+  const [again] = w.rePrompts('A');
+  assert.match(again.prompt, /The pull request you delivered is still open\./);
+  assert.ok(again.prompt.includes(`Pull request: ${pullRequest}`));
+  assert.doesNotMatch(again.prompt, /has already merged/);
+  assert.deepEqual(read.map(r => r.number), [3, 3]);
+  assert.deepEqual(w.flight('A').latestDispatch.evidence.evidence, evidence, 'the state is not stored');
+  assert.doesNotMatch(JSON.stringify(w.flight('A')), /pull_request_state/);
+});

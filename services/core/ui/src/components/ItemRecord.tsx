@@ -3,6 +3,8 @@ import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { itemHref } from '../route';
 import { rereadSucceeded, type Reread } from './ItemChange';
+import { ItemEditor } from './ItemEditor';
+import { FILES_LABEL, SERVICES_LABEL } from '../platform/newWorkItem';
 import {
   addWorkItemLink,
   readWorkItems,
@@ -61,11 +63,40 @@ function linkKinds(linkTypes: string[]): { label: string; linkType: string; dire
   );
 }
 
+export const GONE_TEXT = 'This link or work item is no longer there. The item was read again.';
+export const GONE_UNREAD_TEXT = 'This link or work item is no longer there, and the item could not be read again. Read it again and check its links.';
+
 /** The words for a refusal: Core's `message` for a coded refusal, else this control's own text, as Core's bare `error` is no sentence. */
 function refusalOf(e: ApiError): string {
   if (typeof e.body.message === 'string') return e.body.message;
-  if (e.status === 404) return 'This link or work item is no longer there. The item was read again.';
   return `Core refused the link (status ${e.status}).`;
+}
+
+/** A notice beside a link control. `unread` marks one that says the item could not be read again, which a newer read makes untrue. */
+type Notice = { text: string; unread: boolean };
+const said = (text: string): Notice => ({ text, unread: false });
+
+/**
+ * The notice after a refused link write. A 404 is a link that another request removed, or an item that is gone: the item is
+ * read again, so that the person sees what Core has now, and the words follow whether that read succeeded.
+ */
+async function refusalNotice(e: ApiError, onReread: Reread): Promise<Notice> {
+  if (e.status !== 404) return said(refusalOf(e));
+  const ok = await rereadSucceeded(onReread);
+  if (typeof e.body.message === 'string') return said(e.body.message);
+  return ok ? said(GONE_TEXT) : { text: GONE_UNREAD_TEXT, unread: true };
+}
+
+/** The notice after a write whose answer was lost, by whether the read again succeeded. */
+async function lostNotice(onReread: Reread, read: string, unread: string): Promise<Notice> {
+  return (await rereadSucceeded(onReread)) ? said(read) : { text: unread, unread: true };
+}
+
+/** A control's notice, which a newer read of the item (a new `item`) clears when it says the item could not be read again. */
+function useNotice(item: WorkItemDetail) {
+  const [notice, setNotice] = useState<Notice | null>(null);
+  useEffect(() => setNotice((n) => (n !== null && n.unread ? null : n)), [item]);
+  return [notice, setNotice] as const;
 }
 
 export const ADD_LOST_TEXT = 'The link may or may not have been added. The item was read again; check its links before you add it again.';
@@ -95,6 +126,39 @@ function StoryFields({ detail }: { detail: StoryDetail | null }) {
   );
 }
 
+export const NONE_DECLARED = 'None declared';
+
+/** The paths and the services the item declares it will change (Complete and File a Work Item REQ-06); a null list is empty. */
+function DeclaredLists({ item }: { item: WorkItemDetail }) {
+  const lists = [
+    { key: 'writes_files', label: FILES_LABEL, values: item.writes_files ?? [] },
+    { key: 'writes_services', label: SERVICES_LABEL, values: item.writes_services ?? [] },
+  ];
+  return (
+    <section aria-label="Files and services" className="flex flex-col gap-2">
+      <h3 className={heading}>Files and services</h3>
+      <dl className="m-0 flex flex-col gap-2">
+        {lists.map((l) => (
+          <div key={l.key} data-declared={l.key}>
+            <dt className="text-[13px] font-semibold">{l.label}</dt>
+            {l.values.length === 0 && <dd className="m-0 text-muted-foreground">{NONE_DECLARED}</dd>}
+            {l.values.map((v, i) => (
+              <dd key={i} className="m-0 break-words font-mono text-[13px]">
+                {v}
+              </dd>
+            ))}
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+/** **Edit** shows for every item but a `done` or `cancelled` one, by the literal names; Core refuses a custom status that stands for them. */
+export function mayEdit(item: WorkItemDetail): boolean {
+  return item.status !== 'done' && item.status !== 'cancelled' && item.decision !== 'open';
+}
+
 type Callbacks = { onChanged: (item: WorkItemDetail) => void; onReread: Reread };
 
 /** The control that adds a link. It reads the project's items when the person opens it, never when the modal opens (point 11). */
@@ -107,7 +171,7 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useNotice(item);
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -166,14 +230,9 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
       onChanged(answer);
     } catch (err) {
       if (!live.current || err instanceof GateError) return;
-      if (err instanceof ApiError) {
-        setNotice(refusalOf(err));
-        if (err.status === 404) await rereadSucceeded(onReread);
-      } else {
-        // No answer arrived: Core may or may not hold the link, so the person sees the item as Core has it, choices kept.
-        const ok = await rereadSucceeded(onReread);
-        if (live.current) setNotice(ok ? ADD_LOST_TEXT : ADD_LOST_UNREAD_TEXT);
-      }
+      // A refusal, or no answer at all, in which case Core may or may not hold the link: the person sees the item as Core has it, choices kept.
+      const next = err instanceof ApiError ? await refusalNotice(err, onReread) : await lostNotice(onReread, ADD_LOST_TEXT, ADD_LOST_UNREAD_TEXT);
+      if (live.current) setNotice(next);
     } finally {
       if (live.current) setSending(false);
     }
@@ -231,7 +290,7 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
         </button>
         {notice !== null && (
           <p role="alert" className="m-0 text-[13px] text-destructive">
-            {notice}
+            {notice.text}
           </p>
         )}
       </div>
@@ -242,7 +301,7 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
 function Links({ item, onChanged, onReread }: { item: WorkItemDetail } & Callbacks) {
   const removable = item.choices?.linkTypes ?? [];
   const [removing, setRemoving] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useNotice(item);
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -259,14 +318,8 @@ function Links({ item, onChanged, onReread }: { item: WorkItemDetail } & Callbac
       onChanged(answer);
     } catch (err) {
       if (!live.current || err instanceof GateError) return;
-      if (err instanceof ApiError) {
-        setNotice(refusalOf(err));
-        // A 404 is a link that another request removed, or an item that is gone: the person sees what Core has now.
-        if (err.status === 404) await rereadSucceeded(onReread);
-      } else {
-        const ok = await rereadSucceeded(onReread);
-        if (live.current) setNotice(ok ? REMOVE_LOST_TEXT : REMOVE_LOST_UNREAD_TEXT);
-      }
+      const next = err instanceof ApiError ? await refusalNotice(err, onReread) : await lostNotice(onReread, REMOVE_LOST_TEXT, REMOVE_LOST_UNREAD_TEXT);
+      if (live.current) setNotice(next);
     } finally {
       if (live.current) setRemoving(null);
     }
@@ -304,7 +357,7 @@ function Links({ item, onChanged, onReread }: { item: WorkItemDetail } & Callbac
       )}
       {notice !== null && (
         <p role="alert" className="m-0 text-[13px] text-destructive">
-          {notice}
+          {notice.text}
         </p>
       )}
       {item.choices !== null && <AddLink item={item} linkTypes={item.choices.linkTypes} onChanged={onChanged} onReread={onReread} />}
@@ -339,13 +392,22 @@ function History({ item }: { item: WorkItemDetail }) {
 }
 
 /**
- * `item` is the item as its read gives it. `onChanged` receives Core's answer to an accepted link write. `onReread` reads the
- * item again, after a request whose answer was lost and after a 404, and tells the controls whether it succeeded; they keep the person's choices across it.
+ * `item` is the item as its read gives it. `onChanged` receives Core's answer to an accepted link write. `onSaved` receives
+ * Core's answer to an accepted save of an editor, and defaults to `onChanged`. `onReread` reads the item again, after a
+ * request whose answer was lost and after a 404, and tells the controls whether it succeeded; they keep the person's choices across it.
  */
-export function ItemRecord({ item, onChanged, onReread }: { item: WorkItemDetail } & Callbacks) {
+export function ItemRecord({ item, onChanged, onReread, onSaved = onChanged }: { item: WorkItemDetail; onSaved?: (item: WorkItemDetail) => void } & Callbacks) {
+  const editable = mayEdit(item);
   return (
     <>
-      {item.type === 'story' && <StoryFields detail={item.storyDetail} />}
+      {item.type === 'story' && (
+        <ItemEditor kind="story" item={item} editable={editable} onSaved={onSaved} onReread={onReread}>
+          <StoryFields detail={item.storyDetail} />
+        </ItemEditor>
+      )}
+      <ItemEditor kind="lists" item={item} editable={editable} onSaved={onSaved} onReread={onReread}>
+        <DeclaredLists item={item} />
+      </ItemEditor>
       <Links item={item} onChanged={onChanged} onReread={onReread} />
       <History item={item} />
     </>

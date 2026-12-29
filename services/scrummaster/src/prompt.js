@@ -229,9 +229,66 @@ function buildResumedPrompt(issue, agent, task, message, { criteria, retrieved }
 // evidence: { kind: 'pipeline_failure', build_url, build_number },
 // { kind: 'merge_conflict', pull_request_url, head_commit, integration_head }
 // { kind: 'failed_verification', pull_request_url, head_commit, rework_key, failures }
-// or { kind: 'human_rework' }.
+// or { kind: 'human_rework', pull_request_state, pull_request_url }, whose
+// state is `open`, `merged`, `closed`, `unknown` or `none` (Returned Work and
+// Commit Names REQ-02). A missing or other state is read as `unknown`, never
+// as `merged`. Every unrecognized kind takes the human_rework branch.
 const NEW_PR_STEPS =
   'Branch from origin/dev, open a new pull request with the fix, and report `completed` with that PR through a2a-submit so the new PR is claimed for this work item.';
+
+// A person returned the work (Returned Work and Commit Names REQ-02). The
+// first sentence and the instruction to read the comment thread stay in every
+// state; the rest says what is true of the recorded pull request. The `merged`
+// text is the prompt as it was before the state was read, byte for byte.
+const RETURN_STATES = new Set(['open', 'merged', 'closed', 'unknown', 'none']);
+// Only a pull request address is named. In the state `unknown` the reference
+// may be anything, and the prompt then leaves it out.
+const PULL_REQUEST_ADDRESS = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
+const RETURN_FIRST = 'A human reviewer requested rework after reviewing this ticket on beta.';
+const READ_THREAD = 'Read the comment thread below for the specific rework requested and address it.';
+
+function returnedWorkLines(evidence) {
+  const state = RETURN_STATES.has(evidence?.pull_request_state) ? evidence.pull_request_state : 'unknown';
+  const url = typeof evidence?.pull_request_url === 'string' && PULL_REQUEST_ADDRESS.test(evidence.pull_request_url)
+    ? evidence.pull_request_url : null;
+  const same = 'Push the fix to the same branch, open no new pull request, and report `completed` with the same pull request through a2a-submit.';
+  if (state === 'merged') {
+    return [
+      `${RETURN_FIRST} The pull request you delivered has already merged.`,
+      `${READ_THREAD} ${NEW_PR_STEPS}`,
+    ];
+  }
+  if (state === 'open' && url) {
+    return [
+      `${RETURN_FIRST} The pull request you delivered is still open.`,
+      `Pull request: ${url}`,
+      `${READ_THREAD} ${same}`,
+      `If the pull request is no longer open when you push, it cannot take the fix: ${NEW_PR_STEPS}`,
+    ];
+  }
+  if (state === 'closed' && url) {
+    return [
+      `${RETURN_FIRST} The pull request you delivered was closed without a merge.`,
+      `Pull request: ${url}`,
+      READ_THREAD,
+      `Before you push, check that the pull request is still closed. If it was reopened: ${same}`,
+      `If it is still closed: ${NEW_PR_STEPS}`,
+    ];
+  }
+  if (state === 'none') {
+    return [
+      `${RETURN_FIRST} No pull request is recorded for this work item.`,
+      `${READ_THREAD} If the work needs a pull request: ${NEW_PR_STEPS}`,
+    ];
+  }
+  // `unknown`, and an `open` or `closed` state without an address to name.
+  const lines = [`${RETURN_FIRST} Vertair could not read whether the pull request you delivered is open or merged.`];
+  if (url) lines.push(`Pull request: ${url}`);
+  lines.push(READ_THREAD);
+  lines.push(`First check the state of the pull request. If it is open: ${same}`);
+  lines.push(`Otherwise: ${NEW_PR_STEPS}`);
+  return lines;
+}
 
 // The decisions that people answered and that affect the item (Decisions in
 // the UI REQ-08), from the full read's `affectedByDecisions`. Every builder
@@ -335,8 +392,7 @@ function buildRetryPrompt(issue, agent, evidence, task, message, retrieved) {
     if (evidence.failures.length === 0) lines.push(`(The verifier recorded no failed criterion. Read its report in the comment thread below.)`);
     lines.push(`Correct each failure and run the project's tests. Push to the same branch, open no new pull request, and report \`completed\` again with the same pull request through a2a-submit.`);
   } else {
-    lines.push(`A human reviewer requested rework after reviewing this ticket on beta. The pull request you delivered has already merged.`);
-    lines.push(`Read the comment thread below for the specific rework requested and address it. ${NEW_PR_STEPS}`);
+    lines.push(...returnedWorkLines(evidence));
   }
   lines.push('');
 

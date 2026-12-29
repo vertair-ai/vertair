@@ -29,7 +29,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
 from workitems import acceptance as story_acceptance
-from workitems import readstore, release_approval, release_check, store
+from workitems import readstore, registry, release_approval, release_check, store
 from workitems.assignment import ASSIGNABLE_USERS_GROUP
 from workitems.write_gate import WriteGateRejectedError
 
@@ -84,6 +84,9 @@ def create(request, caller):
                 raise ValueError(f'{key} must not be blank')
     except ValueError as err:
         return _invalid(err)
+    if registry.get_project(body['project']) is None:
+        return JsonResponse({'error': 'UNKNOWN_PROJECT', 'message': f"There is no project named {body['project']}."},
+                            status=400)
     try:
         release = release_approval.create(project=body['project'], name=body['name'].strip(), person=caller.username)
     except CONFLICTS as err:

@@ -87,7 +87,7 @@
 
 // TODO: set to this project's name -- matches the PROJECT_NAME convention
 // used for the Beta URL below, the pipeline_retry gateway stream, and
-// config/projects.json's `name`. It is held here, outside `pipeline`, and
+// services/scrummaster/registry/projects.json's `name`. It is held here, outside `pipeline`, and
 // not only in `environment` below, because the failure handler needs it on
 // a build whose checkout failed: Jenkins then runs `post` outside the agent,
 // and the `environment` directive is applied inside the agent, so on that

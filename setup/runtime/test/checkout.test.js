@@ -8,6 +8,7 @@
 // trees.test.js.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -73,8 +74,8 @@ const VERIFIER = ['read-file', 'run-shell'];
 
 // Starts one turn on a thread, a new one unless `taskId` is given; `ended` is
 // its status report.
-async function turn(ctx, home, runtime, lines, { taskId = thread(ctx), tools = WRITER, extra } = {}) {
-  const envelope = taskEnvelope(ctx.project, taskId, dispatchPrompt(lines.join('\n'), { tools, extra }));
+async function turn(ctx, home, runtime, lines, { taskId = thread(ctx), agent, tools = WRITER, extra } = {}) {
+  const envelope = taskEnvelope(ctx.project, taskId, dispatchPrompt(lines.join('\n'), { agent, tools, extra }));
   const before = home.of('start').length;
   await addEntry(redis, ctx.project, envelope);
   return {
@@ -265,7 +266,7 @@ test('Writer Working Trees REQ-01, REQ-08, REQ-10: a writer works in its thread\
   assert.equal(gitIn(tree, 'status', '--porcelain'), '?? note.txt', 'only this writer\'s files are changed');
   assert.equal(gitIn(tree, 'rev-parse', '--abbrev-ref', 'HEAD'), 'agent/work');
   assert.equal(gitIn(ctx.repo.origin, 'rev-parse', 'agent/work~1'), dev, 'the pushed branch holds its own commit beyond the newest dev, and no other');
-  assert.equal(gitIn(ctx.repo.origin, 'log', '-1', '--format=%an', 'agent/work'), 'Project Agent');
+  assert.equal(gitIn(ctx.repo.origin, 'log', '-1', '--format=%an', 'agent/work'), 'backend-agent');
   assert.deepEqual(checkoutState(ctx), before, 'the shared checkout is unchanged');
 
   const verifier = await turn(ctx, home, runtime, ['Look in /workspace/src.'], { tools: VERIFIER });
@@ -292,6 +293,62 @@ test('Writer Working Trees REQ-01: with no trees directory a writer fails with w
   assert.equal(home.of('start').length, 0);
   assert.deepEqual(checkoutState(ctx), before);
   assert.ok(!fs.existsSync(missing));
+});
+
+// Git's own variables would win over a tree's settings: the runtime of a test
+// about names has none.
+const NO_GIT_NAMES = {
+  GIT_AUTHOR_NAME: undefined, GIT_AUTHOR_EMAIL: undefined, GIT_COMMITTER_NAME: undefined, GIT_COMMITTER_EMAIL: undefined,
+};
+const NAMES = '--format=%an %ae %cn %ce';
+const namesOf = agent => `${agent} ${agent}@agents.invalid ${agent} ${agent}@agents.invalid`;
+
+test('Returned Work and Commit Names REQ-04: the commits of two writers with different agent ids each carry their own agent\'s name and address, and the shared checkout keeps its own', async () => {
+  const ctx = setup('r1two');
+  const home = cancelHome();
+  const runtime = await runtimeFor(ctx, home, { env: NO_GIT_NAMES });
+  for (const agent of ['backend-agent', 'frontend-agent']) {
+    const writer = await turn(ctx, home, runtime, [COMMIT], { agent });
+    assert.equal((await writer.ended()).status, 'completed', runtime.log());
+    assert.equal(lastSh(home, writer.taskId).status, 0, lastSh(home, writer.taskId).err);
+    assert.equal(gitIn(ctx.tree(writer.taskId), 'log', '-1', NAMES), namesOf(agent));
+  }
+  assert.equal(gitIn(ctx.repo.checkout, 'config', '--local', 'user.name'), 'Project Agent');
+  assert.equal(gitIn(ctx.repo.checkout, 'config', '--local', 'user.email'), 'agent@example.invalid');
+});
+
+test('Returned Work and Commit Names REQ-04: when git cannot write a name or an address, the turn fails with working_tree_failed and no session starts', async () => {
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  for (const setting of ['user.name', 'user.email']) {
+    const ctx = setup('r1fail');
+    const home = cancelHome();
+    fs.writeFileSync(path.join(home.bin, 'git'), `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = ${setting} ]; then echo 'error: could not lock config file' >&2; exit 255; fi
+done
+exec ${real} "$@"
+`, { mode: 0o755 });
+    const runtime = await runtimeFor(ctx, home);
+    const writer = await turn(ctx, home, runtime, [COMMIT]);
+    const status = await writer.ended();
+    assert.deepEqual([status.status, status.reason], ['failed', 'working_tree_failed'], setting);
+    assert.ok(status.diagnostic.includes('could not lock config file'), status.diagnostic);
+    assert.equal(home.of('start').length, 0, setting);
+  }
+});
+
+test('Returned Work and Commit Names REQ-06: a commit message that ends in a Co-Authored-By line reaches the remote unchanged, with the agent as author and committer', async () => {
+  const ctx = setup('r1co');
+  const home = cancelHome();
+  const runtime = await runtimeFor(ctx, home, { env: NO_GIT_NAMES });
+  const message = ['Add the work', '', 'What it does.', '', 'Co-Authored-By: Example Helper <helper@example.invalid>'];
+  const writer = await turn(ctx, home, runtime, [
+    `DO sh git checkout --quiet -b agent/co && echo work > work.txt && git add work.txt && printf '%s\\n' ${message.map(line => `'${line}'`).join(' ')} | git commit --quiet -F - && git push --quiet origin agent/co`,
+  ]);
+  assert.equal((await writer.ended()).status, 'completed', runtime.log());
+  assert.equal(lastSh(home, writer.taskId).status, 0, lastSh(home, writer.taskId).err);
+  assert.equal(gitIn(ctx.repo.origin, 'log', '-1', '--format=%B', 'agent/co'), message.join('\n'));
+  assert.equal(gitIn(ctx.repo.origin, 'log', '-1', NAMES, 'agent/co'), namesOf('backend-agent'));
 });
 
 test('Writer Working Trees REQ-08: a writer\'s instruction copy names its tree, a verifier\'s names the checkout, both carry one version stamp, and setup/modules/ is unchanged', async () => {

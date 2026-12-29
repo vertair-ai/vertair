@@ -3,6 +3,10 @@ Act on a Work Item REQ-03 and REQ-04: ``POST /api/work-items/<id>/change``
 changes an item's status and its two assignees as the session's person,
 through Core's real HTTP routes and real session middleware.
 
+Complete and File a Work Item REQ-01 to REQ-04 and the Core half of REQ-05:
+the same route writes a story's fields and the declared lists, through
+``store.edit_work_item_fields``.
+
 One test per row of REQ-03's table finds that the refusal writes nothing,
 and one test finds that a refused status takes the assignees back, with
 their history rows and their event. One test makes two real database
@@ -29,13 +33,17 @@ from tests.test_library_work_item import PROJECT, new_decision, new_item, person
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 from tests.test_library_work_item_record import STORY_FIELDS
 from workitems import project_config, store, write_gate
-from workitems.models import OutboxEvent, WorkItem, WorkItemHistory
+from workitems.models import OutboxEvent, WorkItem, WorkItemHistory, WorkItemStoryDetail
 
 __all__ = ['lib', 'committed_lib', 'permissive_jira']
 
 AGENT_ID = 'backend-agent'
 ASSIGNED = 'work_item.assigned'
 STATUS_CHANGED = 'work_item.status_changed'
+UPDATED = 'work_item.updated'
+# The five editable story fields, filled, in the request's keys.
+FILLED = {key: STORY_FIELDS[key] for key in ('behavior', 'acceptanceCriteria', 'constraints', 'edgeCases',
+                                             'outOfScope')}
 
 
 # ------------------------------------------------------------------ helpers
@@ -453,3 +461,291 @@ def test_req04_updated_at_is_compared_under_the_items_lock_so_a_change_committed
     refused(finish(thread, outcome), before, item, 409, 'ITEM_CHANGED')
     stored = WorkItem.objects.get(id=item)
     assert (stored.status, stored.assignee_user_id) == ('ready', None)
+
+
+# ------------------------------------------- Complete and File: the helpers
+
+def stored_fields(item_id: str) -> tuple:
+    """What an edit can write: the declared lists and the story detail."""
+    item = WorkItem.all_objects.get(id=item_id)
+    detail = WorkItemStoryDetail.objects.filter(work_item_id=item_id).first()
+    columns = None if detail is None else (detail.behavior, detail.acceptance_criteria, detail.constraints,
+                                           detail.edge_cases, detail.out_of_scope)
+    return item.writes_files, item.writes_services, columns
+
+
+def edit_snapshot(item_id: str) -> tuple:
+    return snapshot(item_id), stored_fields(item_id)
+
+
+def edit_refused(response, before: tuple, item_id: str, status: int, error: str) -> dict:
+    assert response.status_code == status, response.content
+    assert edit_snapshot(item_id) == before
+    body = response.json()
+    assert body['error'] == error
+    assert body['message']
+    return body
+
+
+# ---------------------------------------------------- Complete and File REQ-01
+
+def test_cfw_req01_one_story_field_is_written_and_the_others_stay(lib):
+    alice = changer()
+    story = new_item(type='story', storyDetail={**FILLED, 'constraints': ''})
+
+    response = change(alice, story, story={'constraints': 'No new table.'})
+
+    assert response.status_code == 200, response.content
+    assert stored_fields(story)[2] == tuple(FILLED.values())
+    assert response.json() == read_item(alice, story).json()
+
+
+def test_cfw_req01_the_files_only_are_written(lib):
+    alice = changer()
+    item = new_item(writesFiles=['a/one.py'], writesServices=['core'])
+
+    response = change(alice, item, writesFiles=['a/two.py', 'b/'])
+
+    assert response.status_code == 200, response.content
+    assert stored_fields(item) == (['a/two.py', 'b/'], ['core'], None)
+
+
+def test_cfw_req01_an_empty_list_clears_the_field(lib):
+    alice = changer()
+    item = new_item(writesFiles=['a/one.py'])
+    assert change(alice, item, writesFiles=[]).status_code == 200
+    assert stored_fields(item)[0] is None
+
+
+def test_cfw_req01_the_last_blanks_and_ready_are_written_together(lib):
+    alice = changer()
+    story = new_item(type='story', storyDetail={**FILLED, 'edgeCases': '', 'outOfScope': ''})
+
+    response = change(alice, story, story={'edgeCases': 'An empty list.', 'outOfScope': 'Everything else.'},
+                      status='ready')
+
+    assert response.status_code == 200, response.content
+    assert response.json()['status'] == 'ready'
+    assert stored_fields(story)[2] == tuple(FILLED.values())
+
+
+def test_cfw_req01_one_blank_left_refuses_ready_and_writes_nothing(lib):
+    alice = changer()
+    story = new_item(type='story', storyDetail={**FILLED, 'edgeCases': '', 'outOfScope': ''})
+    before = edit_snapshot(story)
+
+    body = edit_refused(change(alice, story, story={'edgeCases': 'An empty list.'}, status='ready'), before,
+                        story, 409, store.ValidationError.code)
+
+    assert 'outOfScope' in body['message']
+
+
+@pytest.mark.parametrize('fields', [
+    {'story': 'a text'},
+    {'story': {}},
+    {'story': {'behavior': 3}},
+    {'story': {'behavior': None}},
+    {'story': {'valueHypothesis': 'People save time.'}},
+    {'story': {'behavior': 'x\u0000'}},
+    {'writesFiles': 'a/one.py'},
+    {'writesFiles': ['']},
+    {'writesFiles': ['  ']},
+    {'writesFiles': [3]},
+    {'writesFiles': None},
+    {'writesServices': ['core', None]},
+    {'writesServices': ['core\ud800']},
+])
+def test_cfw_req01_each_malformed_value_is_refused_invalid_request(lib, fields):
+    alice = changer()
+    story = new_item(type='story', storyDetail=FILLED, writesFiles=['a/'])
+    before = edit_snapshot(story)
+    edit_refused(change(alice, story, **fields), before, story, 400, 'INVALID_REQUEST')
+
+
+def test_cfw_req01_a_person_without_the_change_permission_is_refused(lib):
+    bob = person('bob')
+    story = new_item(type='story')
+    before = edit_snapshot(story)
+    edit_refused(change(bob, story, story={'behavior': 'It does one thing.'}, writesFiles=['a/']), before, story,
+                 403, 'MAY_NOT_CHANGE')
+
+
+def test_cfw_req01_story_fields_for_a_task_are_refused_after_item_changed(lib):
+    """The type check needs the item, so it comes after ``ITEM_CHANGED`` and
+    before ``STATUS_NOT_OFFERED``."""
+    alice = changer()
+    person('bob')
+    task = new_item()
+    read = updated_at(alice, task)
+    assert change(alice, task, assigneeUser='bob').status_code == 200
+    before = edit_snapshot(task)
+
+    edit_refused(post_change(alice, task, {'updatedAt': read, 'story': {'behavior': 'x'}}), before, task, 409,
+                 'ITEM_CHANGED')
+    edit_refused(change(alice, task, story={'behavior': 'x'}, status='no-such-status'), before, task, 400,
+                 'INVALID_REQUEST')
+
+
+# ---------------------------------------------------- Complete and File REQ-02
+
+def test_cfw_req02_three_changed_fields_write_three_rows_and_one_event(lib):
+    alice = changer()
+    story = new_item(type='story', storyDetail={**FILLED, 'behavior': ''}, writesFiles=['a/'])
+    rows_before = WorkItemHistory.objects.filter(work_item_id=story).count()
+    OutboxEvent.objects.all().delete()
+
+    response = change(alice, story, story={'behavior': 'It does one thing.', 'constraints': FILLED['constraints']},
+                      writesFiles=['b/', 'c/one.py'], writesServices=['core'])
+
+    assert response.status_code == 200, response.content
+    written = history_since(story, rows_before)
+    assert [(r.field, r.old_value, r.new_value) for r in written] == [
+        ('behavior', '', 'It does one thing.'), ('writes_files', 'a/', 'b/\nc/one.py'),
+        ('writes_services', None, 'core')]
+    assert {r.actor for r in written} == {'alice'}
+    [event] = events(story, UPDATED)
+    assert event.payload == {'id': story, 'changed': ['behavior', 'writes_files', 'writes_services']}
+
+
+def test_cfw_req02_equal_values_write_nothing_and_updated_at_stays(lib):
+    alice = changer()
+    story = new_item(type='story', storyDetail=FILLED, writesFiles=['a/'])
+    task = new_item()
+    for item, fields in ((story, {'story': {'behavior': FILLED['behavior']}, 'writesFiles': ['a/']}),
+                         (task, {'writesFiles': [], 'writesServices': []})):
+        before = edit_snapshot(item)
+        response = change(alice, item, **fields)
+        assert response.status_code == 200, response.content
+        assert edit_snapshot(item) == before
+
+
+def test_cfw_req02_empty_texts_for_a_story_without_detail_create_no_detail(lib):
+    alice = changer()
+    story = new_item(type='story')
+    before = edit_snapshot(story)
+    assert change(alice, story, story={'behavior': '', 'outOfScope': ''}).status_code == 200
+    assert edit_snapshot(story) == before
+
+
+def test_cfw_req02_a_story_without_detail_gets_one_with_the_other_fields_empty(lib):
+    alice = changer()
+    story = new_item(type='story')
+    rows_before = WorkItemHistory.objects.filter(work_item_id=story).count()
+
+    assert change(alice, story, story={'constraints': 'No new table.'}).status_code == 200
+
+    assert stored_fields(story)[2] == ('', '', 'No new table.', '', '')
+    assert [(r.field, r.old_value, r.new_value) for r in history_since(story, rows_before)] == [
+        ('constraints', None, 'No new table.')]
+
+
+def test_cfw_req02_a_cleared_list_is_null_in_the_history(lib):
+    alice = changer()
+    item = new_item(writesFiles=['a/', 'b/'])
+    rows_before = WorkItemHistory.objects.filter(work_item_id=item).count()
+
+    assert change(alice, item, writesFiles=[]).status_code == 200
+
+    assert [(r.field, r.old_value, r.new_value) for r in history_since(item, rows_before)] == [
+        ('writes_files', 'a/\nb/', None)]
+
+
+def test_cfw_req02_a_project_kept_by_an_outside_tracker_is_refused_by_the_write_gate(lib, permissive_jira):
+    alice = changer()
+    story = new_item(type='story', externalKey='TP-1')
+    project_config.set_mode(PROJECT, 'jira')
+    before = edit_snapshot(story)
+
+    edit_refused(change(alice, story, story={'behavior': 'x'}), before, story, 409,
+                 write_gate.WriteGateRejectedError.code)
+    edit_refused(change(alice, story, writesFiles=['a/']), before, story, 409, write_gate.WriteGateRejectedError.code)
+    assert permissive_jira.received == []
+
+
+# ---------------------------------------------------- Complete and File REQ-03
+
+@pytest.mark.parametrize('status', ['done', 'cancelled', 'shipped', 'dropped'])
+def test_cfw_req03_an_item_at_done_cancelled_or_a_custom_done_or_cancelled_status_is_refused(lib, status):
+    alice = changer()
+    project_config.declare_custom_status(PROJECT, 'shipped', 'done')
+    project_config.declare_custom_status(PROJECT, 'dropped', 'cancelled')
+    task = new_item(status=status, writesFiles=['a/'])
+    before = edit_snapshot(task)
+
+    edit_refused(change(alice, task, writesFiles=['b/']), before, task, 409, store.ValidationError.code)
+    # The refusal comes first: equal values are refused too.
+    edit_refused(change(alice, task, writesFiles=['a/']), before, task, 409, store.ValidationError.code)
+
+
+def test_cfw_req03_blanking_constraints_is_refused_at_in_progress_and_accepted_at_proposed(lib):
+    alice = changer()
+    started = new_item(type='story', status='in-progress', storyDetail=FILLED)
+    before = edit_snapshot(started)
+    body = edit_refused(change(alice, started, story={'constraints': ''}), before, started, 409,
+                        store.ValidationError.code)
+    assert 'constraints' in body['message']
+    # Spaces alone are blank too, and refused in the same way.
+    body = edit_refused(change(alice, started, story={'constraints': '  '}), before, started, 409,
+                        store.ValidationError.code)
+    assert 'constraints' in body['message']
+    # The status is judged before the request: setting proposed with it does not help.
+    edit_refused(change(alice, started, story={'constraints': ''}, status='proposed'), before, started, 409,
+                 store.ValidationError.code)
+
+    proposed = new_item(type='story', storyDetail=FILLED)
+    assert change(alice, proposed, story={'constraints': ''}).status_code == 200
+    assert stored_fields(proposed)[2][2] == ''
+
+
+def test_cfw_req03_an_in_review_story_with_two_blanks_takes_one_fill(lib):
+    """A story written before the store checked its fields can stand at
+    ``in-review`` with blanks. Filling one of two is accepted, so a person
+    can complete it field by field."""
+    alice = changer()
+    story = new_item(type='story', storyDetail={**FILLED, 'edgeCases': '', 'outOfScope': ''})
+    WorkItem.objects.filter(id=story).update(status='in-review')
+
+    response = change(alice, story, story={'edgeCases': 'An empty list.'})
+
+    assert response.status_code == 200, response.content
+    assert stored_fields(story)[2] == (*tuple(FILLED.values())[:4], '')
+    assert response.json()['status'] == 'in-review'
+
+
+# ---------------------------------------------------- Complete and File REQ-04
+
+def test_cfw_req04_the_second_of_two_edits_is_refused_then_succeeds_after_a_new_read(lib):
+    alice = changer()
+    story = new_item(type='story', storyDetail={**FILLED, 'behavior': ''})
+    read = updated_at(alice, story)
+
+    first = post_change(alice, story, {'updatedAt': read, 'story': {'behavior': 'It does one thing.'}})
+    assert first.status_code == 200, first.content
+    assert first.json()['updated_at'] != read
+    before = edit_snapshot(story)
+
+    edit_refused(post_change(alice, story, {'updatedAt': read, 'writesFiles': ['a/']}), before, story, 409,
+                 'ITEM_CHANGED')
+
+    again = change(alice, story, writesFiles=['a/'])
+    assert again.status_code == 200, again.content
+    assert stored_fields(story)[0] == ['a/']
+
+
+# ------------------------------------------- Complete and File REQ-05, Core
+
+def test_cfw_req05_an_edit_leaves_the_status_and_both_assignees(lib):
+    alice = changer()
+    person('bob')
+    story = new_item(type='story', status='in-progress', storyDetail=FILLED, assigneeAgentId=AGENT_ID,
+                     assigneeUser='bob', writesFiles=['a/'])
+    OutboxEvent.objects.all().delete()
+
+    response = change(alice, story, story={'behavior': 'It does two things.'}, writesFiles=['b/'])
+
+    assert response.status_code == 200, response.content
+    stored = WorkItem.objects.get(id=story)
+    assert (stored.status, stored.assignee_agent_id, stored.assignee_user.username) == (
+        'in-progress', AGENT_ID, 'bob')
+    assert events(story, ASSIGNED) == [] and events(story, STATUS_CHANGED) == []
+    assert len(events(story, UPDATED)) == 1
