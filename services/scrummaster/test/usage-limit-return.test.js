@@ -9,7 +9,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { w, world, building, reports } = require('./support/verificationWorld');
+const { w, world, building, reports, MINUTE } = require('./support/verificationWorld');
+const { reworkKeyOf } = require('../src/prompt');
+const admission = require('../src/admission');
 const { handleBlockedClearedSideEffect } = require('../src/dispatchConsumer');
 
 // The two write modes that Core reports for a project. In the second, a move
@@ -578,5 +580,92 @@ each('Q4.7 the event of the limit\'s move, handled after the resume while Core s
   w.applyCommands();
   await w.quiet();
   assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.items.A.status, 'in-progress');
+});
+
+// ---------------------------------------------------------------------------
+// 3 and 10. `failed-verification` dispatches
+// ---------------------------------------------------------------------------
+
+const PASSED = { criterion: 'The list is sorted.', verdict: 'pass', proof: 'sorted output' };
+const FAILING = [{ criterion: 'An unknown id answers 404.', verdict: 'fail', proof: 'GET /orders/9 answered 500' }, PASSED];
+const reworks = (id = 'A') => w.sentTo(id).filter(({ prompt }) => reworkKeyOf(prompt));
+const reworkRecord = () => JSON.parse(w.redis.get(admission.recordsKey('rework', 'acme'))).A.verdicts[0];
+// The verifier's turn, long enough after the builder's that its grace is over.
+const verifierFails = id => { w.offset += 3 * MINUTE; return w.turn(id, 'fail', FAILING); };
+
+// Core starts no round of rework where an external tracker holds the status
+// (Verdict Check and Rework REQ-06), so the second mode begins after `steps`.
+async function inLocalMode(steps) {
+  const { mode } = w;
+  w.mode = 'local';
+  await steps();
+  w.mode = mode;
+}
+
+each('Q4.3 a stopped failed-verification dispatch goes out again, moves to in-progress, and has a dispatch id of its own', async () => {
+  await inLocalMode(async () => {
+    await building('A');
+    w.pull(1);
+    await reports();
+    w.endTurn('A');
+    await verifierFails(w.verifications()[0].id);
+    await w.checks(2);
+    assert.equal(reworks().length, 1);
+  });
+  const { roundAt } = reworkRecord();
+  w.startTurn('A');
+  w.endTurn('A', 'limited');
+  await w.limited('A');
+  await w.checks(2);
+  assert.equal(reworks().length, 1, 'nothing goes out during the pause');
+  await resumesOnce('A', w.sentTo('A').length);
+  assert.equal(reworks().length, 2);
+  assert.equal(reworkKeyOf(reworks()[1].prompt), reworkKeyOf(reworks()[0].prompt));
+  assert.equal(reworkRecord().roundAt, roundAt, 'no new round of rework');
+});
+
+each('Q4.10 an item with a later failed-verification dispatch already held returns to ready, and that dispatch goes out once after the reset, with the real check for an open turn and the stopped turn limited', async () => {
+  let heldBefore;
+  await inLocalMode(async () => {
+    await building('A');
+    w.pull(1);
+    await reports();
+    w.endTurn('A');
+    const id = w.verifications()[0].id;
+    // The item was done, another writer got its files, and a person took it back.
+    w.move('A', 'done');
+    await w.settle();
+    w.add('B', { status: 'ready', writes_files: ['src/A/'] });
+    await w.settle();
+    w.move('A', 'in-progress');
+    await w.settle();
+    await verifierFails(id);
+    await w.checks(2);
+    heldBefore = w.holds().A;
+    assert.equal(heldBefore.path, 'failed-verification');
+  });
+  // The builder's newest turn stops at the limit, and its report comes through the gateway.
+  w.startTurn('A');
+  w.endTurn('A', 'limited');
+  await w.deliver(w.limitReport('A'), { settle: false });
+  const late = w.events.filter(e => e.id === 'A');
+  w.events = w.events.filter(e => e.id !== 'A');
+  await w.settle();
+  const held = w.holds().A;
+  assert.deepEqual([held.dispatchId, held.path, held.resumes], [heldBefore.dispatchId, 'failed-verification', undefined]);
+  assert.ok(held.limitedDispatch);
+  assert.equal(w.items.A.status, 'ready');
+  w.move('B', 'done');
+  await w.settle();
+  await w.endPause();
+  await w.checks(2);
+  assert.equal(reworks().length, 1, 'the held dispatch goes out once');
+  assert.equal(w.items.A.status, 'in-progress');
+  assert.equal(w.holds().A, undefined);
+  w.events.push(...late);
+  await w.quiet();
+  await w.checks(2);
+  assert.equal(reworks().length, 1, 'the limit move\'s event adds none');
   assert.equal(w.items.A.status, 'in-progress');
 });
