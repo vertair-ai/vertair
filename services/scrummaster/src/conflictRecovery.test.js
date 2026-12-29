@@ -1232,9 +1232,22 @@ test('Quota-Aware Dispatch REQ-04: when a person moves the stopped conflict item
   await offerHeldWork(PROJECT);
   assert.equal(w.hold('A'), undefined);
   assert.equal(await isOpen(w, 'A', 1), false);
-  // A turn that ended `limited` has not had its turn: it is not "nothing changed".
+  // A turn that ended `limited` has not had its turn: it is not "nothing
+  // changed". The conflict is still there, so the same attempt waits for the
+  // reset, goes out once and is counted once.
   await w.checks(2);
-  assert.deepEqual([w.stops('A'), w.record(1).dispatches, w.got('A')], [0, 1, [1, 1]]);
+  assert.equal(w.stops('A'), 0);
+  assert.equal(w.got('A')[0], 1, 'nothing goes out during the pause');
+  assert.equal(w.hold('A').path, admission.PATHS.CONFLICT);
+  await endPause();
+  await offerHeldWork(PROJECT);
+  await w.checks(2);
+  assert.deepEqual([w.stops('A'), w.record(1).dispatches, w.got('A')[0]], [0, 1, 2]);
+  assert.match(w.sent.at(-1).prompt, /pull\/1/);
+  // Its turn ends and the head commit has not changed: now a person decides.
+  w.turn('A');
+  await w.checks(2);
+  assert.equal(w.stops('A'), 1);
 });
 
 test('Quota-Aware Dispatch REQ-04: with exceptLimit, the stopped turn counts as ended', async t => {

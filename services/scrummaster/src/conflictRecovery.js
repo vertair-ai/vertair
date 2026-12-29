@@ -351,9 +351,15 @@ async function recover(project, url, request, item, integrationHead, now) {
   const write = next => updateRecord('conflicts', project, url, () => next);
   if (record && record.stopped) return stopRecovery(full, record);
   if (record && record.headCommit === request.headCommit) {
-    // A turn stopped by a usage limit has not had its turn: its hold resumes it,
-    // and no stop and no new attempt follow (Quota-Aware Dispatch REQ-04).
-    if (record.dispatched && await lastTurnLimited(full)) return false;
+    // A turn stopped by a usage limit has not had its turn (Quota-Aware Dispatch
+    // REQ-04). Nothing is queued any more, so a person moved the item on and its
+    // hold ended. The same attempt goes out again, in an episode of its own
+    // because the old one's dispatch id is spent, and is counted once.
+    if (record.dispatched && await lastTurnLimited(full)) {
+      return sendBack(full, await write({
+        ...record, episodeId: crypto.randomUUID(), dispatched: false, dispatches: record.dispatches - 1,
+      }), integrationHead);
+    }
     if (record.dispatched) return stopRecovery(full, await write({ ...record, stopped: true }));
     return sendBack(full, record, integrationHead);
   }
