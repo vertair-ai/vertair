@@ -9,7 +9,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { w, world, building } = require('./support/verificationWorld');
+const { w, world, building, reports } = require('./support/verificationWorld');
 const { handleBlockedClearedSideEffect } = require('../src/dispatchConsumer');
 
 // The two write modes that Core reports for a project. In the second, a move
@@ -460,4 +460,104 @@ each('Q4.10 an item with a later cleared-block dispatch already held returns to 
   await w.quiet();
   assert.equal(w.sentTo('A').length, 2, 'the late event adds none');
   assert.equal(w.items.A.status, 'in-progress');
+});
+
+// ---------------------------------------------------------------------------
+// 11. A verification with its verdict is closed
+// ---------------------------------------------------------------------------
+
+// Item A has reported pull request 1, so its verification is dispatched, and
+// the verifier records `pass` in a turn that the limit then stops.
+async function verdictThenLimit() {
+  // Core creates no verification where an external tracker holds the status,
+  // so the second mode begins once the verification is dispatched.
+  const { mode } = w;
+  w.mode = 'local';
+  await building('A');
+  w.pull(1);
+  await reports();
+  w.endTurn('A');
+  const [verification] = w.verifications();
+  assert.equal(verification.status, 'in-progress');
+  const id = verification.id;
+  w.mode = mode;
+  w.startTurn(id);
+  w.verdict(id, 'pass');
+  w.endTurn(id, 'limited');
+  return id;
+}
+
+each('Q4.11 a verification that recorded its verdict and then stopped at the limit is closed with it, and the project pauses', async () => {
+  const id = await verdictThenLimit();
+  await w.limited(id);
+  await w.quiet();
+  assert.equal(w.items[id].status, 'done');
+  assert.ok(!w.statuses(id).slice(3).includes('ready'), `no move to ready hides the verdict: ${w.statuses(id).join(' ')}`);
+  assert.equal(limitComments(id).length, 0);
+  assert.ok(w.pause(), 'the project pauses');
+  assert.equal(w.holds()[id], undefined);
+  await w.endPause();
+  await w.quiet();
+  assert.equal(w.sentTo(id).length, 1, 'not dispatched again');
+  assert.deepEqual(refused(), []);
+});
+
+each('Q4.11 when Core cannot be read at the first handling, the verification does not move, and a later handling closes it', async () => {
+  const id = await verdictThenLimit();
+  const report = w.limitReport(id);
+  const rows = w.statuses(id).length;
+  w.coreDown = true;
+  await assert.rejects(w.deliver(report, { settle: false }));
+  w.coreDown = false;
+  await w.settle();
+  assert.equal(w.items[id].status, 'in-progress');
+  assert.equal(w.statuses(id).length, rows);
+  assert.equal(w.pause(), null);
+  await w.deliver(report);
+  await w.quiet();
+  assert.equal(w.items[id].status, 'done');
+  assert.ok(w.pause());
+  assert.equal(w.sentTo(id).length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// 12. A dispatch attempted again reaches the agent once
+// ---------------------------------------------------------------------------
+
+each('Q4.12 a dispatch attempted again after it was published reaches the agent once, and a limit report from that session returns the item to ready', async () => {
+  w.add('A', { status: 'ready' });
+  // A redelivery keeps the event's message id.
+  const [arrival] = w.events.filter(e => e.id === 'A');
+  arrival.messageId = 'arrival-of-A';
+  await w.settle();
+  w.events.push({ ...arrival });
+  await w.settle();
+  assert.equal(w.sentTo('A').length, 1);
+  w.startTurn('A');
+  await w.limited('A');
+  await w.quiet();
+  assert.equal(w.items.A.status, 'ready');
+  assert.ok(w.holds().A);
+  await resumesOnce('A', 1);
+});
+
+each('Q4.12 a dispatch attempted again after ScrumMaster stopped between the record and the publish reaches the agent once, and a limit report from that session returns the item to ready', async () => {
+  w.stopAfterWrite = (key, value) => key.includes(':flights:') && value.includes('latestDispatch');
+  w.add('A', { status: 'ready' });
+  // A redelivery keeps the event's message id.
+  const [arrival] = w.events.filter(e => e.id === 'A');
+  arrival.messageId = 'arrival-of-A';
+  await w.settle().catch(() => {});
+  assert.ok(w.stopped, 'the stop was reached');
+  assert.equal(w.sentTo('A').length, 0);
+  w.restart();
+  w.events = [{ ...arrival }];
+  await w.quiet();
+  assert.equal(w.sentTo('A').length, 1);
+  w.startTurn('A');
+  await w.limited('A');
+  await w.quiet();
+  assert.equal(w.items.A.status, 'ready');
+  assert.ok(w.holds().A);
+  await resumesOnce('A', 1);
 });
