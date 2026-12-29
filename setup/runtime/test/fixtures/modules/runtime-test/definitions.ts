@@ -61,6 +61,12 @@ export const agents = {
   // Build Cost Telemetry REQ-02: a handler that runs the turns, decisions and
   // throw its message lists.
   'listed-turns-agent': handlerAgent('listed-turns-agent', 'listed_turns'),
+  // Build Cost Telemetry REQ-02: a parent whose subagent runs the turns and
+  // decisions its message lists.
+  'decide-parent-agent': promptAgent('decide-parent-agent', 'turn', {
+    stopOnResponse: true,
+    subagents: [{ agent: 'listed-turns-agent', as: 'decider' }],
+  }),
 };
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -132,14 +138,21 @@ export const handlers = {
     },
   }),
   // The message's `RUN <what>...` line, in its order (Build Cost Telemetry
-  // REQ-02): `turn`, `decide` or `throw`.
+  // REQ-02): `turn`, `decide` or `throw`; `caught`, a decision whose failure
+  // the handler catches; `open`, a decision the handler starts and does not
+  // wait for, so that it is still open when the handler returns.
   listed_turns: defineHandler({
     description: 'Runs the harness turns and decisions its message lists.',
     async execute(state, message) {
       for (const what of /^RUN (.*)$/m.exec(message.text)![1].split(' ')) {
         if (what === 'turn') await state.execution.runHarnessTurn();
         else if (what === 'decide') await state.decide({ prompt: 'DECIDE listed', schema: DECISION });
-        else throw new Error('the handler threw as listed');
+        else if (what === 'caught') await state.decide({ prompt: 'DECIDE listed', schema: DECISION }).catch(() => null);
+        else if (what === 'open') {
+          state.decide({ prompt: 'DECIDE listed', schema: DECISION }).catch(() => null);
+          // Long enough for the decision's step to start.
+          await sleep(300);
+        } else throw new Error('the handler threw as listed');
       }
     },
   }),

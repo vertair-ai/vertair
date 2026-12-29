@@ -45,6 +45,12 @@ export interface DecideContext {
   // Told of a decision turn that stopped at a usage limit, so that a handler
   // that then throws ends its step `limited` (Quota-Aware Dispatch REQ-02).
   onLimited?(result: TurnResult): void;
+  // The session the agent's side runs in when the decision starts, or
+  // undefined outside a session (Build Cost Telemetry REQ-02): its step
+  // carries it, so that the session's total includes the decision's counts.
+  // A context without it, as a decider made outside a thread's state, is
+  // outside a session.
+  session?(): string | undefined;
 }
 
 export function decider(ctx: DecideContext) {
@@ -59,7 +65,11 @@ export function decider(ctx: DecideContext) {
       ...(ctx.env.output ? { output: ctx.env.output } : {}),
     };
     const recorded = { prompt: request.prompt, schema: request.schema, model };
-    const record = await ctx.env.core.startStep(ctx.threadId, { detail: { kind: 'decision', request: recorded } });
+    // No messageId: Core refuses a second step for the same message.
+    const session = ctx.session?.();
+    const record = await ctx.env.core.startStep(ctx.threadId, {
+      ...(session ? { session } : {}), detail: { kind: 'decision', request: recorded },
+    });
     const ran = await runStructuredTurn(ctx.env, {
       launch, prompt: request.prompt, schema: request.schema, threadId: ctx.threadId, contextId: ctx.contextId,
       outputName: record.id,

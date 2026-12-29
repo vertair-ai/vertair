@@ -102,7 +102,10 @@ interface Execution {
   respond(answer: { text?: string; attachments?: string[] }): void;
 }
 
-function threadState(env: RuntimeEnv, ids: { threadId: string; contextId: string; agentId: string; model: string }, relationships: any[], execution: Execution | null) {
+// `session` gives the session the side runs in at the moment it is asked, or
+// undefined outside one: a decision's step carries it (Build Cost Telemetry
+// REQ-02).
+function threadState(env: RuntimeEnv, ids: { threadId: string; contextId: string; agentId: string; model: string }, relationships: any[], execution: Execution | null, session: () => string | undefined) {
   const values = threadValues(env.core, ids.threadId);
   const read = () => env.core.readChild(ids.threadId);
   const state: any = {
@@ -113,6 +116,7 @@ function threadState(env: RuntimeEnv, ids: { threadId: string; contextId: string
     decide: decider({
       env, threadId: ids.threadId, contextId: ids.contextId, agentId: ids.agentId, model: ids.model,
       onLimited: result => state.execution?.noteLimit(result),
+      session,
     }),
     // CP-17: the parent, and the children, as Core records them.
     async parent() {
@@ -337,12 +341,26 @@ export function sideFor(env: RuntimeEnv, cat: Catalog, agent: AgentRecord, spec:
   const relationships = Array.isArray(working.side.subagents) ? working.side.subagents : [];
 
   if (working.kind === 'prompt') {
-    return promptSide({
+    // A tool of a prompt-backed side can decide, and there `state.execution`
+    // is always null: the side's session holds for as long as its run lasts.
+    let running = 0;
+    const side = promptSide({
       env, catalog: cat, agent, side: working.side, launch: spec.launch, threadId: spec.threadId, contextId: spec.contextId,
       session: spec.session, drain: spec.drain,
-      state: threadState(env, ids, relationships, null),
+      state: threadState(env, ids, relationships, null, () => (running > 0 ? spec.session : undefined)),
       lifecycleTools: lifecycleTools(relationships),
     });
+    return {
+      ...side,
+      async run(input, step, onStart) {
+        running += 1;
+        try {
+          return await side.run(input, step, onStart);
+        } finally {
+          running -= 1;
+        }
+      },
+    };
   }
 
   const handler = handlerOf(agent, working.side);
@@ -375,7 +393,10 @@ export function sideFor(env: RuntimeEnv, cat: Catalog, agent: AgentRecord, spec:
         },
         respond(a) { answer = a; answered(a); },
       };
-      const state = threadState(env, ids, relationships, execution);
+      // The side's session holds from the start of `execute` until it returns
+      // or throws; a decision the handler makes later carries none.
+      let inSession = true;
+      const state = threadState(env, ids, relationships, execution, () => (inSession ? spec.session : undefined));
       const message = { role: 'user', messageId: input.lastMessageId, text: input.prompt };
       try {
         await handler.execute(state, message);
@@ -390,6 +411,7 @@ export function sideFor(env: RuntimeEnv, cat: Catalog, agent: AgentRecord, spec:
         return { outcome: 'failed', reason: 'handler_error', diagnostic: err.message, output: (turnResult as TurnResult | null)?.output ?? '', tokens: stepTokens(turns) };
       } finally {
         state.execution = null;
+        inSession = false;
       }
       if (turnResult) return { ...(turnResult as TurnResult), tokens: stepTokens(turns) };
       return { outcome: 'completed', output: (answer as any)?.text ?? '', tokens: stepTokens(turns) };
