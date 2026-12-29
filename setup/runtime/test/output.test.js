@@ -37,7 +37,7 @@ test('a completed run gives the closing event\'s text, the version, and no error
   ]);
   assert.deepEqual(reading, {
     text: 'All done: the change is in.', error: '', answer: null, version: '2.1.291', tail: '', events: 5,
-    limit: NO_LIMIT, raw: [JSON.stringify(result('All done: the change is in.'))],
+    limit: NO_LIMIT, raw: [JSON.stringify(result('All done: the change is in.'))], tokens: null,
   });
 });
 
@@ -118,6 +118,7 @@ test('no closing event gives no text and no error, and the version still', () =>
   const reading = read([init, say('Halfway there.')]);
   assert.deepEqual(reading, {
     text: '', error: '', answer: null, version: '2.1.291', tail: '', events: 2, limit: NO_LIMIT, raw: [JSON.stringify(say('Halfway there.'))],
+    tokens: null,
   });
 });
 
@@ -126,7 +127,7 @@ test('plain text only is no event: it never throws and ends in the tail', () => 
   assert.deepEqual(reading, {
     text: '', error: '', answer: null, version: null, events: 0,
     tail: 'Error: something went wrong\nat line 3\n{not json\n[1, 2]\n"a string"\n42\nnull\n{"no": "kind"}',
-    limit: NO_LIMIT, raw: ['{"no": "kind"}'],
+    limit: NO_LIMIT, raw: ['{"no": "kind"}'], tokens: null,
   });
 });
 
@@ -185,7 +186,7 @@ test('the reader applies whatever entry it is given: invented names work the sam
   };
   const ok = read([{ k: 'BEGIN', v: '9.9' }, { k: 'END', out: 'done', ans: [1] }, { type: 'result', result: 'ignored' }], entry);
   assert.deepEqual(ok, { text: 'done', error: '', answer: [1], version: '9.9', tail: '{"type":"result","result":"ignored"}', events: 2,
-    limit: NO_LIMIT, raw: ['{"type":"result","result":"ignored"}'] },
+    limit: NO_LIMIT, raw: ['{"type":"result","result":"ignored"}'], tokens: null },
     'a line without the invented kind is no event');
   const failed = read([{ k: 'MSG', err: 'e', body: [{ t: 'TXT', s: 'the error' }, { t: 'other', s: 'no' }] }], entry);
   assert.equal(failed.error, 'the error');
@@ -221,7 +222,7 @@ test('output.ts holds none of the names that the entry declares, in code or in c
 
 test('the entry declares the format\'s flags and its parts, and no limit yet', () => {
   assert.deepEqual(ENTRY.flags, ['--output-format', 'stream-json', '--verbose']);
-  assert.deepEqual(Object.keys(ENTRY).sort(), ['about', 'closing', 'event', 'flags', 'message', 'version']);
+  assert.deepEqual(Object.keys(ENTRY).sort(), ['about', 'closing', 'event', 'flags', 'message', 'tokens', 'version']);
 });
 
 // Quota-Aware Dispatch REQ-02, R3: the limit's conditions, read through an
@@ -305,4 +306,80 @@ test('REQ-02: the raw lines are each line with a message error and each informat
   const [cut] = read([long], LIMITED).raw;
   assert.ok(Buffer.byteLength(cut) <= 4096 && Buffer.byteLength(cut) >= 4094, `${Buffer.byteLength(cut)} bytes`);
   assert.ok(long.startsWith(cut), 'the start of the line, never a broken character');
+});
+
+// Build Cost Telemetry REQ-01, R1: the four counts, read through an entry of
+// invented names from the last closing event's totals for each model, summed
+// over the models.
+const COUNTED = {
+  flags: [], event: { kind: ['k'] }, version: ['v'],
+  closing: { kind: 'END', text: ['out'], isError: ['bad'], answer: ['ans'] },
+  message: { kind: 'MSG', parent: ['up'], error: ['err'], content: ['body'], part: { kind: ['t'], value: 'TXT', text: ['s'] } },
+  tokens: { models: ['spend', 'per'], input: ['in'], output: ['out'], cacheWrite: ['c', 'w'], cacheRead: ['c', 'r'] },
+};
+const use = (i, o, w, r) => ({ in: i, out: o, c: { w, r }, other: 'not read' });
+const closed = (per, extra = {}) => ({ k: 'END', out: 'done', spend: { per }, ...extra });
+const countsOf = lines => read(lines, COUNTED).tokens;
+
+test('BCT REQ-01: the counts are the last closing event\'s totals, summed over its models', () => {
+  assert.deepEqual(countsOf([{ k: 'BEGIN', v: '1' }, closed({ a: use(10, 20, 30, 40) })]), { input: 10, output: 20, cacheWrite: 30, cacheRead: 40 });
+  assert.deepEqual(countsOf([closed({ a: use(10, 20, 30, 40), b: use(1, 2, 3, 4) })]), { input: 11, output: 22, cacheWrite: 33, cacheRead: 44 });
+  assert.deepEqual(countsOf([closed({ a: use(10, 20, 30, 40) }), closed({ a: use(15, 25, 35, 45) })]),
+    { input: 15, output: 25, cacheWrite: 35, cacheRead: 45 }, 'running totals: only the last closing event counts');
+  assert.deepEqual(countsOf([closed({ a: use(10, 20, 30, 40) }), closed({ a: use(1, 2, 3, 4) }, { bad: true })]),
+    { input: 1, output: 2, cacheWrite: 3, cacheRead: 4 }, 'an error flag does not change which event counts');
+  assert.deepEqual(countsOf([closed({ a: use(0, 5, 0, 0) })]), { input: 0, output: 5, cacheWrite: 0, cacheRead: 0 }, 'one count above zero is known');
+});
+
+test('BCT REQ-01: counts on any event but the closing one are never read', () => {
+  const counted = { k: 'MSG', body: 'working', spend: { per: { a: use(9, 9, 9, 9) } } };
+  assert.equal(countsOf([counted, { k: 'OTHER', spend: { per: { a: use(9, 9, 9, 9) } } }]), null, 'no closing event');
+  assert.deepEqual(countsOf([counted, closed({ a: use(1, 1, 1, 1) }), counted]), { input: 1, output: 1, cacheWrite: 1, cacheRead: 1 });
+});
+
+test('BCT REQ-01: missing or unusable totals, a bad number, or four zeros give unknown counts and change nothing else', () => {
+  const unknown = [
+    ['no totals', { k: 'END', out: 'done' }],
+    ['totals not an object', { k: 'END', out: 'done', spend: { per: 'many' } }],
+    ['totals a list', { k: 'END', out: 'done', spend: { per: [use(1, 1, 1, 1)] } }],
+    ['totals null', { k: 'END', out: 'done', spend: { per: null } }],
+    ['no model', closed({})],
+    ['a model that is no object', closed({ a: 7 })],
+    ['a missing number', closed({ a: use(1, 1, 1, 1), b: { in: 1, out: 1, c: { w: 1 } } })],
+    ['a negative number', closed({ a: use(1, -1, 1, 1) })],
+    ['a number that is not whole', closed({ a: use(1, 1.5, 1, 1) })],
+    ['a string', closed({ a: use('1', 1, 1, 1) })],
+    ['null', closed({ a: use(1, 1, null, 1) })],
+    ['infinity', closed({ a: use(1, 1, 1, Infinity) })],
+    ['four zeros', closed({ a: use(0, 0, 0, 0), b: use(0, 0, 0, 0) })],
+  ];
+  const plain = read([{ k: 'BEGIN', v: '1' }, { k: 'END', out: 'done' }], COUNTED);
+  for (const [what, closing] of unknown) {
+    const reading = read([{ k: 'BEGIN', v: '1' }, closing], COUNTED);
+    assert.equal(reading.tokens, null, what);
+    const { tokens: _t, ...rest } = reading;
+    const { tokens: _p, raw: _r, ...expected } = plain;
+    const { raw: _rr, ...got } = rest;
+    assert.deepEqual(got, expected, `nothing else changes (${what})`);
+  }
+  assert.equal(countsOf([closed({ a: use(1, 1, 1, 1) }), { k: 'END', out: 'done' }]), null, 'a later closing event without totals makes them unknown');
+});
+
+test('BCT REQ-01: an entry without `tokens` gives unknown counts', () => {
+  const { tokens: _tokens, ...plain } = COUNTED;
+  assert.equal(read([closed({ a: use(1, 2, 3, 4) })], plain).tokens, null);
+});
+
+test('BCT REQ-01: the binding\'s own entry reads the counts the harness prints', () => {
+  const at = (value, keys) => keys.reduceRight((inner, key) => ({ [key]: inner }), value);
+  const merge = (...parts) => parts.reduce((all, part) => {
+    for (const [key, value] of Object.entries(part)) {
+      all[key] = all[key] && typeof value === 'object' ? merge(all[key], value) : value;
+    }
+    return all;
+  }, {});
+  const t = ENTRY.tokens;
+  const model = (i, o, w, r) => merge(at(i, t.input), at(o, t.output), at(w, t.cacheWrite), at(r, t.cacheRead));
+  const reading = read([init, result('done', at({ one: model(1, 2, 3, 4), two: model(10, 20, 30, 40) }, t.models))]);
+  assert.deepEqual(reading.tokens, { input: 11, output: 22, cacheWrite: 33, cacheRead: 44 });
 });

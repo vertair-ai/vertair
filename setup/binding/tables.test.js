@@ -219,7 +219,17 @@ test('the output entry declares the format\'s flags and a path for each part of 
     'message.content': output.message.content,
     'message.part.kind': output.message.part.kind,
     'message.part.text': output.message.part.text,
+    // Build Cost Telemetry REQ-01: the closing event's totals for each model,
+    // and the path in each model's totals to each of the four counts.
+    'tokens.models': output.tokens.models,
+    'tokens.input': output.tokens.input,
+    'tokens.output': output.tokens.output,
+    'tokens.cacheWrite': output.tokens.cacheWrite,
+    'tokens.cacheRead': output.tokens.cacheRead,
   };
+  assert.deepStrictEqual(Object.keys(output.tokens).sort(), ['cacheRead', 'cacheWrite', 'input', 'models', 'output']);
+  const counts = ['input', 'output', 'cacheWrite', 'cacheRead'].map(count => output.tokens[count].join('.'));
+  assert.strictEqual(new Set(counts).size, 4, 'each of the four counts has a field of its own');
   for (const [name, value] of Object.entries(paths)) assert.ok(isPath(value), `${name} is a path of field names`);
   for (const kind of [output.closing.kind, output.message.kind, output.message.part.value]) {
     assert.ok(typeof kind === 'string' && kind, 'each kind is a value the harness writes');
@@ -228,6 +238,6 @@ test('the output entry declares the format\'s flags and a path for each part of 
 });
 
 test('the output entry has no field about a usage limit or a reset time yet (Quota-Aware Dispatch R1; R5 adds them)', () => {
-  assert.deepStrictEqual(Object.keys(TABLES.output).sort(), ['about', 'closing', 'event', 'flags', 'message', 'version']);
+  assert.deepStrictEqual(Object.keys(TABLES.output).sort(), ['about', 'closing', 'event', 'flags', 'message', 'tokens', 'version']);
   assert.doesNotMatch(JSON.stringify(TABLES.output), /\blimit|\breset/i);
 });

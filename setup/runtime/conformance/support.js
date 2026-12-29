@@ -14,8 +14,11 @@
 // `exit`, or with 0. An entry with `exit` and no `events` ends the turn with
 // that status instead. Any other turn is a handler's harness turn: `STUB
 // sleep <ms>` in its prompt makes it wait, it prints events whose final text
-// is "stub output for <thread id>", and it obeys `STUB events <base64>` and
-// `STUB exit <n>` as the runtime suite's stand-in does
+// is "stub output for <thread id>", and it obeys `STUB events <base64>`,
+// `STUB tokens <base64>` and `STUB exit <n>` as the runtime suite's stand-in
+// does. `STUB tokens` gives the closing event of every answer the stub prints,
+// a structured turn's too, the totals the runtime suite's tokensDirective()
+// encodes; the shared event builder (STAND_IN_EVENTS) reads it
 // (setup/runtime/test/support.js). Every start and end is recorded as a JSON line in TEST_RECORD, with
 // the thread's steps as Core answers them at the start.
 import fs from 'node:fs';

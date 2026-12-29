@@ -22,7 +22,7 @@
     "standard": "claude-opus-5-5"
   },
   "output": {
-    "about": "flags select the line-delimited format, one event per line. An event is a line holding a JSON object whose kind (the field at event.kind) is a string. version: the field of the first event that names the harness's version. closing: the event of this kind that ends the run; its text is the agent's final text when its isError field is not true, and the harness's readable error when it is; its answer is a decision turn's answer. message: an event of this kind is the main agent's message when its parent field is absent or null; when the main agent's last message has its error field, that message's text is the readable error, unless the closing event gave one. Its text is the text of each part of its content whose kind is part.kind. Every field is a path of keys into an event, and each names a field that the harness writes: the reader matches no text that the agent or a tool wrote.",
+    "about": "flags select the line-delimited format, one event per line. An event is a line holding a JSON object whose kind (the field at event.kind) is a string. version: the field of the first event that names the harness's version. closing: the event of this kind that ends the run; its text is the agent's final text when its isError field is not true, and the harness's readable error when it is; its answer is a decision turn's answer. message: an event of this kind is the main agent's message when its parent field is absent or null; when the main agent's last message has its error field, that message's text is the readable error, unless the closing event gave one. Its text is the text of each part of its content whose kind is part.kind. tokens: where the closing event holds its running totals for each model (Build Cost Telemetry REQ-01), an object with one key for each model, and the path in each model's totals to each of the four counts: input, output, cache write and cache read. A turn's counts are those of its last closing event, summed over the models. Every field is a path of keys into an event, and each names a field that the harness writes: the reader matches no text that the agent or a tool wrote.",
     "flags": ["--output-format", "stream-json", "--verbose"],
     "event": {
       "kind": ["type"]
@@ -33,6 +33,13 @@
       "text": ["result"],
       "isError": ["is_error"],
       "answer": ["structured_output"]
+    },
+    "tokens": {
+      "models": ["modelUsage"],
+      "input": ["inputTokens"],
+      "output": ["outputTokens"],
+      "cacheWrite": ["cacheCreationInputTokens"],
+      "cacheRead": ["cacheReadInputTokens"]
     },
     "message": {
       "kind": "assistant",
