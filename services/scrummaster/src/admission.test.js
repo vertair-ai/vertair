@@ -2292,3 +2292,224 @@ test('Complete and File REQ-05: after an edit changes the list of an item in fli
   assert.equal(w.sentTo('D'), 1);
   assert.equal(w.hold('D'), undefined);
 });
+
+// ---------------------------------------------------------------------------
+// Quota-Aware Dispatch REQ-05 — the pause is one more hold reason in the gate
+// ---------------------------------------------------------------------------
+
+const pause = require('./pause');
+const { prepareDispatch } = require('./dispatchConsumer');
+
+// A controlled clock for the pause: every report is handled at T0, and resets
+// lie ahead of it.
+const T0 = '2030-01-01T00:00:00.000Z';
+const RESET = '2030-01-01T05:00:00.000Z';
+const LATER = '2030-01-01T07:00:00.000Z';
+const paused = (reportId = 'report-1', resetAt = RESET, project = PROJECT) =>
+  pause.reportLimit(project, { reportId, resetAt }, T0);
+const pauseReasons = held => held.reasons.filter(reason => reason.kind === 'usage-limit');
+// The end of the pause, as pause.endPause leaves the record: gone. The Redis
+// stand-in of these tests has no DEL.
+const unpause = (w, project = PROJECT) => w.redis.delete(pause.pauseKey(project));
+const heldComments = (w, id) => w.comments(id).filter(body => /^\[system\] Held/.test(body));
+
+// A dispatch of an item already in flight, as reprompt.js and rework.js make
+// it, through the same preparation as every other path.
+const rePrompt = (w, id, dispatchId = 're-prompt:report-9') => {
+  const ended = w.records('flights')[id].latestDispatch;
+  return prepareDispatch(structuredClone(w.items[id]), dispatchId, {
+    path: 're-prompt', dispatchId,
+    evidence: { kind: 're_prompt', endedDispatchId: ended.dispatchId, path: ended.path, evidence: ended.evidence },
+  });
+};
+const failedVerification = (w, id, dispatchId = 'failed-verification:V:key-1') =>
+  prepareDispatch(structuredClone(w.items[id]), dispatchId, { path: 'failed-verification', dispatchId, evidence: { rework_key: 'key-1' } });
+
+function assertPauseHold(w, id, path, sent = 0) {
+  assert.equal(w.sentTo(id), sent, path);
+  const held = w.hold(id);
+  assert.ok(held, path);
+  assert.equal(held.path, path);
+  assert.deepEqual(pauseReasons(held), [{
+    kind: 'usage-limit',
+    text: `the project is paused after a usage limit (pause \`pause:report-1\`) until ${RESET} (UTC)`,
+    resetAt: RESET,
+    workItemId: null,
+    pauseId: 'pause:report-1',
+  }], path);
+  assert.deepEqual(held.commentedFor, ['pause:report-1'], path);
+  assert.equal(heldComments(w, id).length, 1, path);
+  assert.match(heldComments(w, id)[0], new RegExp(`paused after a usage limit .*until ${RESET.replace(/\./g, '\\.')} \\(UTC\\)`), path);
+  assert.ok(w.items[id].comments.every(comment => !/null/.test(comment.source)), path);
+}
+
+for (const name of Object.keys(PATHS)) {
+  test(`Quota-Aware Dispatch REQ-05: ${name}: a pause holds the item, with one hold and one comment that names the reset`, async t => {
+    const w = world(t);
+    await paused();
+    addOn(w, name, 'A', { files: ['src/a/'] });
+    await PATHS[name].run('A', 'ev-a');
+    await PATHS[name].run('A', 'ev-a');
+    assertPauseHold(w, 'A', name);
+    assert.deepEqual(w.records('flights'), {});
+  });
+}
+
+test('Quota-Aware Dispatch REQ-05: three arrivals at ready during a pause are each held once', async t => {
+  const w = world(t);
+  await paused();
+  for (const id of ['A', 'B', 'C']) w.add(id, { files: [`src/${id}/`] });
+  await Promise.all(['A', 'B', 'C'].map(id => arrive(id)));
+  for (const id of ['A', 'B', 'C']) assertPauseHold(w, id, 'arrival');
+});
+
+test('Quota-Aware Dispatch REQ-05: a re-prompt during a pause is held', async t => {
+  const w = world(t);
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A');
+  assert.equal(w.sentTo('A'), 1);
+  await paused();
+  assert.ok((await rePrompt(w, 'A')).held);
+  assert.equal(w.sentTo('A'), 1);
+  assertPauseHold(w, 'A', 're-prompt', 1);
+});
+
+test("Quota-Aware Dispatch REQ-05: a verifier's dispatch and a failed verification's rework are held during a pause", async t => {
+  const w = world(t);
+  w.add('I', { status: 'in-review', files: ['src/i/'] });
+  await paused();
+  w.add('V', { agent: 'quality-engineer-agent', type: 'story', display_name: 'Verify story: I' });
+  await arrive('V');
+  assertPauseHold(w, 'V', 'arrival');
+  assert.ok((await failedVerification(w, 'I')).held);
+  assertPauseHold(w, 'I', 'failed-verification');
+});
+
+test('Quota-Aware Dispatch REQ-05: a pause and a blocker give one hold and one comment that names both', async t => {
+  const w = world(t);
+  w.add('Y', { status: 'in-progress' });
+  w.add('A', { files: ['src/a/'] });
+  w.block('A', 'Y');
+  await paused();
+  await arrive('A');
+  const held = w.hold('A');
+  assert.deepEqual(held.reasons.map(reason => [reason.kind, reason.workItemId]), [['usage-limit', null], ['blocker', 'Y']]);
+  assert.deepEqual(held.commentedFor, ['Y', 'pause:report-1']);
+  assert.equal(heldComments(w, 'A').length, 1);
+  assert.match(heldComments(w, 'A')[0], /paused after a usage limit/);
+  assert.match(heldComments(w, 'A')[0], /blocked by Y .*`in-progress`/);
+  assert.match(w.items.A.comments[0].source, /:held:Y,pause:report-1$/);
+});
+
+test('Quota-Aware Dispatch REQ-05: offers during the pause dispatch nothing and post nothing, and a later reset posts nothing', async t => {
+  const w = world(t);
+  await paused();
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A');
+  const before = w.commands.filter(c => c.command === 'appendComment').length;
+  for (let i = 0; i < 3; i += 1) assert.ok((await offer(w, 'A')).held);
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('A'), 0);
+
+  const { moved } = await paused('report-2', LATER);
+  assert.ok(moved);
+  assert.ok((await offer(w, 'A')).held);
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('A'), 0);
+  assert.equal(w.commands.filter(c => c.command === 'appendComment').length, before);
+  assert.equal(heldComments(w, 'A').length, 1);
+  const [reason] = pauseReasons(w.hold('A'));
+  assert.deepEqual([reason.pauseId, reason.resetAt], ['pause:report-1', LATER]);
+  assert.match(reason.text, new RegExp(LATER.replace(/\./g, '\\.')));
+  assert.deepEqual(w.hold('A').commentedFor, ['pause:report-1']);
+});
+
+test('Quota-Aware Dispatch REQ-05: a second pause posts once more, and the end of the last one dispatches the item', async t => {
+  const w = world(t);
+  await paused();
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A');
+  unpause(w);
+  await paused('report-2');
+  assert.ok((await offer(w, 'A')).held);
+  assert.ok((await offer(w, 'A')).held);
+  assert.equal(heldComments(w, 'A').length, 2);
+  assert.match(heldComments(w, 'A')[1], /pause `pause:report-2`/);
+  assert.deepEqual(w.hold('A').commentedFor, ['pause:report-1', 'pause:report-2']);
+  assert.equal(w.sentTo('A'), 0);
+
+  unpause(w);
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('A'), 1);
+  assert.equal(w.hold('A'), undefined);
+});
+
+test('Quota-Aware Dispatch REQ-05: a pause that ends between the two reads leaves no hold, and the item is dispatched', async t => {
+  const w = world(t);
+  await paused();
+  const read = pause.readPause;
+  let reads = 0;
+  t.mock.method(pause, 'readPause', async project => {
+    const present = await read(project);
+    reads += 1;
+    // The pause ends after the gate's first read, before its queue section.
+    if (reads === 1) w.redis.delete(pause.pauseKey(project));
+    return present;
+  });
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A');
+  assert.equal(reads, 2);
+  assert.equal(w.hold('A'), undefined);
+  assert.equal(w.sentTo('A'), 1);
+  assert.equal(w.comments('A').length, 0);
+});
+
+test('Quota-Aware Dispatch REQ-05: a pause of another project holds nothing here', async t => {
+  const w = world(t);
+  await paused('report-1', RESET, 'another-project');
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A');
+  assert.equal(w.sentTo('A'), 1);
+  assert.equal(w.hold('A'), undefined);
+  assert.ok(await pause.readPause('another-project'));
+  assert.equal(await pause.readPause(PROJECT), null);
+});
+
+for (const status of STOPPED) {
+  test(`Quota-Aware Dispatch REQ-05: during a pause a ${status} blocker still sends an item at ready to a person`, async t => {
+    const w = world(t);
+    await paused();
+    w.add('Y', { status });
+    w.add('B', { files: ['src/b/'] });
+    w.block('B', 'Y');
+    await arrive('B', 'ev-b');
+    assert.deepEqual(w.moves('B'), ['needs-clarification']);
+    assert.equal(w.hold('B'), undefined);
+    assert.equal(w.sentTo('B'), 0);
+    assert.equal(stoppedComments(w, 'B').length, 1);
+  });
+}
+
+test('Quota-Aware Dispatch REQ-05: during a pause a re-prompt that its item no longer needs is dropped, with no hold', async t => {
+  const w = world(t);
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A');
+  await paused();
+  w.move('A', 'done');
+  assert.equal(await rePrompt(w, 'A'), null);
+  assert.equal(w.hold('A'), undefined);
+  assert.equal(heldComments(w, 'A').length, 0);
+});
+
+test('Quota-Aware Dispatch REQ-05: with no pause a blocker hold is as before, and the gate does not take the queue', async t => {
+  const w = world(t);
+  w.add('Y', { status: 'in-progress' });
+  w.add('A', { files: ['src/a/'] });
+  w.block('A', 'Y');
+  await arrive('A', 'ev-a');
+  const held = w.hold('A');
+  assert.deepEqual(held.reasons.map(reason => reason.kind), ['blocker']);
+  assert.deepEqual(held.commentedFor, ['Y']);
+  assert.match(w.items.A.comments[0].source, /:held:Y$/);
+  assert.ok(held.reasons.every(reason => !('pauseId' in reason)));
+});
