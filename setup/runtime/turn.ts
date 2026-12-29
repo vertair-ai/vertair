@@ -283,6 +283,13 @@ const RECORD_OUTPUT_LIMIT = 64 * 1024;
 // The part of a failed turn's message that becomes its diagnostic.
 const DIAGNOSTIC_LIMIT = 500;
 
+// The end of the final text that the step's record keeps, never starting in
+// the middle of a character.
+function withinRecord(text: string): string {
+  const kept = text.slice(-RECORD_OUTPUT_LIMIT);
+  return kept.length && /[\uDC00-\uDFFF]/.test(kept[0]) && text.length > kept.length ? kept.slice(1) : kept;
+}
+
 // A last line that the end of the process cut off in the middle of an event:
 // it opens as an event does, but is not one whole. Given to the reader, it
 // would be kept as plain text, and structured output would reach a diagnostic.
@@ -464,7 +471,7 @@ export function runTurn(spec: TurnSpec): Turn {
             }
             const { text, answer, events } = read();
             resolve({
-              result: { ...r, output: text.slice(-RECORD_OUTPUT_LIMIT), textUnread: text === '', answer, events },
+              result: { ...r, output: withinRecord(text), textUnread: text === '', answer, events },
               left: unconfirmed,
             });
           };
