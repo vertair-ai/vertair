@@ -191,9 +191,17 @@ function stepsOf(dispatch, steps) {
     .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
 }
 
+// The last step of a dispatch's session that stands for the session's end. A
+// decision's step carries the session too (Build Cost Telemetry REQ-02), so
+// the steps whose `detail.kind` is `decision` are left out; a step without a
+// detail counts.
+function lastSessionStep(newestSteps) {
+  return newestSteps.filter(step => !(step.detail && step.detail.kind === 'decision')).at(-1);
+}
+
 // Whether the newest dispatch's last step ended `limited`.
 function endedLimited(newestSteps) {
-  const last = newestSteps.at(-1);
+  const last = lastSessionStep(newestSteps);
   return Boolean(last && last.endedAt && last.outcome === LIMITED);
 }
 
@@ -210,7 +218,7 @@ async function isQueuedAfterLimit(full, flight, dispatches, newestSteps) {
   if (held && held.limitedDispatch) return true;
   const latest = flight && flight.latestDispatch;
   if (latest && latest.limitedDispatch && !(await isArchived(latest.dispatchId, dispatches))) return true;
-  const endedAt = Date.parse(newestSteps.at(-1).endedAt);
+  const endedAt = Date.parse(lastSessionStep(newestSteps).endedAt);
   return !statusRows(full).some(row => row.at > endedAt && !row.values.includes('in-progress'));
 }
 

@@ -221,7 +221,13 @@ export function createLoop(options: LoopOptions) {
     // Once a later session has a step on the thread, the item's status is that
     // session's to report: this one's interruption is recorded, not reported.
     const superseded = all.some((s: any) => s.session && s.session !== session && s.seq > steps[0]?.seq);
-    if (steps.some((s: any) => !s.endedAt)) {
+    // The session's own turns are its steps whose detail holds `turn`. A
+    // decision's step carries the session too (Build Cost Telemetry REQ-02),
+    // and it can end after the turn that made it, or stay open after its
+    // turn ended: the session's outcome is its last turn's, and a decision
+    // left open does not make a completed session an interrupted one.
+    const turns = steps.filter((s: any) => s.detail && typeof s.detail === 'object' && 'turn' in s.detail);
+    if (turns.some((s: any) => !s.endedAt)) {
       // REQ-13: a step whose start is recorded and whose end is not was cut
       // off by a crash. It is reported failed once and is not run again.
       console.error(`[runtime] Session ${session} on ${envelope.taskId} was interrupted; ${superseded ? 'a later session ran, so it is not reported' : 'reporting it failed'}, not running it again`);
@@ -231,7 +237,7 @@ export function createLoop(options: LoopOptions) {
     }
     await endOpenSteps(envelope.taskId, all, diagnostic);
     // REQ-04: a duplicate delivery runs no second step.
-    const last = steps[steps.length - 1];
+    const last = turns[turns.length - 1];
     console.log(`[runtime] ${envelope.messageId} on ${envelope.taskId} already ran; not running it again`);
     if (last) {
       const detail = last.detail || {};

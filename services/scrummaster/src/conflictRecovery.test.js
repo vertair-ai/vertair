@@ -1260,3 +1260,34 @@ test('Quota-Aware Dispatch REQ-04: with exceptLimit, the stopped turn counts as 
   assert.equal(await conflictRecovery.turnIsOpen(item, w.record(1), later, { exceptLimit: true }), false);
   assert.equal(await conflictRecovery.turnIsOpen(item, w.record(1), later), true);
 });
+
+// ---------------------------------------------------------------------------
+// Build Cost Telemetry REQ-02 — a decision's step carries its session, and its
+// end never stands for the session's end
+// ---------------------------------------------------------------------------
+
+// A decision's ended step on the newest dispatch's session, after its turns.
+function decisionStep(w, id, outcome) {
+  w.startTurn(id);
+  const step = w.steps[id].at(-1);
+  delete step.messageId;
+  Object.assign(step, { outcome, detail: { kind: 'decision', request: { prompt: 'p', schema: {} } } });
+  w.endTurn(id);
+}
+
+test('Build Cost Telemetry REQ-02: a session that ended limited, whose last step is a completed decision, still counts as limited', async t => {
+  const w = await conflicting(t);
+  await w.check();
+  limitedTurn(w, 'A');
+  decisionStep(w, 'A', 'completed');
+  assert.equal(await isOpen(w, 'A', 1), true, 'the limited turn is still queued');
+});
+
+test('Build Cost Telemetry REQ-02: a completed session whose last step is a limited decision does not count as limited', async t => {
+  const w = await conflicting(t);
+  await w.check();
+  w.turn('A');
+  w.steps.A.at(-1).outcome = 'completed';
+  decisionStep(w, 'A', 'limited');
+  assert.equal(await isOpen(w, 'A', 1), false, 'the completed turn has ended');
+});
