@@ -416,9 +416,9 @@ test('REQ-25: each PM operation from an agent that is not a PM Agent creates not
     registerTask('backend-agent');
     const out = harness(t, { assignee: 'backend-agent' });
     assert.equal(await handleA2ASubmission(envelope({ parts, sessionId: null }), PROJECT), null);
-    assert.deepEqual(out.commands.map(c => c.payload.command), ['transitionStatus', 'appendComment'], name);
-    assert.equal(out.commands[0].payload.status, 'needs-clarification');
-    const body = out.commands[1].payload.body;
+    assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus'], name);
+    assert.equal(out.commands[1].payload.status, 'needs-clarification');
+    const body = out.commands[0].payload.body;
     assert.match(body, new RegExp(`Cannot carry out the requested operation "${name}"`));
     assert.match(body, /Supported operations are comment, reassign, create_subtask, create_work_item, add_artifact_link, create_person_task, record_decision, update_open_decision and create_link \(the last six from a PM Agent task only\)\./);
     t.mock.restoreAll();
@@ -611,9 +611,9 @@ test('PM operations missing what their handler needs are reported on the task, w
     registerTask('pm-adjudicating-agent');
     const out = harness(t, { assignee: 'pm-adjudicating-agent' });
     assert.equal(await handleA2ASubmission(envelope({ parts }), PROJECT), null);
-    assert.deepEqual(out.commands.map(c => c.payload.command), ['transitionStatus', 'appendComment']);
-    assert.equal(out.commands[0].payload.status, 'needs-clarification');
-    assert.match(out.commands[1].payload.body, expected);
+    assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus']);
+    assert.equal(out.commands[1].payload.status, 'needs-clarification');
+    assert.match(out.commands[0].payload.body, expected);
     t.mock.restoreAll();
   }
 });
@@ -753,7 +753,7 @@ test('Story Foundry REQ-01: only a story is created without a parentId; another 
     parts: op({ operation: 'create_work_item', type: 'task', displayName: 'T', status: 'proposed' }),
   }), PROJECT), null);
   assert.equal(commandsOf(out, 'create').length, 0);
-  assert.match(out.commands[1].payload.body, /Cannot create_work_item — the request is missing parentId\./);
+  assert.match(out.commands[0].payload.body, /Cannot create_work_item — the request is missing parentId\./);
 });
 
 test('Story Foundry REQ-01: a story that names a parentId still sends it, and an empty one is refused', async (t) => {
@@ -801,9 +801,9 @@ test('Story Foundry E6: a malformed storyDetail or specificationLink is refused 
     assert.equal(await handleA2ASubmission(envelope({
       parts: op({ operation: 'create_work_item', type: 'story', displayName: 'S', status: 'proposed', ...extra }),
     }), PROJECT), null);
-    assert.deepEqual(out.commands.map(c => c.payload.command), ['transitionStatus', 'appendComment']);
-    assert.equal(out.commands[0].payload.status, 'needs-clarification');
-    assert.match(out.commands[1].payload.body, expected);
+    assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus']);
+    assert.equal(out.commands[1].payload.status, 'needs-clarification');
+    assert.match(out.commands[0].payload.body, expected);
     t.mock.restoreAll();
   }
 });
@@ -866,8 +866,8 @@ test('Shovel Ready Audit Story REQ-01: create_link missing a field is reported o
     const out = harness(t);
     assert.equal(await handleA2ASubmission(envelope({ parts: op({ operation: 'create_link', ...data }) }), PROJECT), null);
     assert.equal(commandsOf(out, 'createLink').length, 0);
-    assert.equal(out.commands[0].payload.status, 'needs-clarification');
-    assert.match(out.commands[1].payload.body, expected);
+    assert.equal(out.commands[1].payload.status, 'needs-clarification');
+    assert.match(out.commands[0].payload.body, expected);
     t.mock.restoreAll();
   }
 });
@@ -880,8 +880,8 @@ test('v8.2 operations: create_link and a story create from an agent that is not 
     registerTask('backend-agent');
     const out = harness(t, { assignee: 'backend-agent' });
     assert.equal(await handleA2ASubmission(envelope({ parts, sessionId: null }), PROJECT), null);
-    assert.deepEqual(out.commands.map(c => c.payload.command), ['transitionStatus', 'appendComment']);
-    assert.match(out.commands[1].payload.body, /Cannot carry out the requested operation/);
+    assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus']);
+    assert.match(out.commands[0].payload.body, /Cannot carry out the requested operation/);
     t.mock.restoreAll();
   }
 });

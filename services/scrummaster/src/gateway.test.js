@@ -2006,6 +2006,8 @@ test('handleTaskStatus (local mode): failed transitions the work item to failed 
   const comment = calls.find(c => c.payload.command === 'appendComment');
   assert.equal(transition.payload.status, 'failed');
   assert.match(comment.payload.body, /timeout/);
+  // The comment comes before the status (Build Cost Telemetry REQ-06).
+  assert.deepEqual(calls.map(c => c.payload.command), ['appendComment', 'transitionStatus']);
 });
 
 test('handleTaskStatus: the comment says retries were exhausted only when that is the reason', async (t) => {

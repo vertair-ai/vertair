@@ -1,5 +1,6 @@
 // The overview's and the task view's one read: GET /api/work-items (UI Core Views REQ-04).
 import { call, getJson, postJson } from './api';
+import type { NewStory } from './newWorkItem';
 
 /** A work item as GET /api/work-items returns it (the fields the views use). */
 export interface WorkItem {
@@ -98,6 +99,12 @@ export interface WorkItemDetail extends WorkItem {
   updated_at: string;
   /** The story's fields (Act REQ-01), or null for an item that is not a story or a story written without them. */
   storyDetail: StoryDetail | null;
+  /**
+   * The paths and the services the item declares it will change (Complete and File a Work Item REQ-06). Null when none were
+   * declared; Core older than this release gives no field. Both count as an empty list.
+   */
+  writes_files?: string[] | null;
+  writes_services?: string[] | null;
   /** Every link of the item in both directions; a link whose other end is deleted is left out. */
   links: WorkItemLink[];
   /** Every history row of the item, oldest first. */
@@ -161,6 +168,14 @@ export interface WorkItemChange {
   status?: string;
   assigneeAgentId?: string | null;
   assigneeUser?: string | null;
+  /**
+   * The story fields to change (Complete and File a Work Item REQ-01), in the request's keys; for a story only. An empty
+   * text blanks its field.
+   */
+  story?: Partial<NewStory>;
+  /** The declared paths and services: entries that are not blank. An empty list clears the field. */
+  writesFiles?: string[];
+  writesServices?: string[];
 }
 
 /** A new link (Act REQ-06): its type, this item's end of it, and the other item's id. */

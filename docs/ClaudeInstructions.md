@@ -676,11 +676,22 @@ Memory's environment (`services/memory/.env.example`).
 
 **Where a memory credential's token goes.** The place depends on the container that runs the agent. A PM Agent, which is an agent that `services/pm-agents/agents` lists, has its token in `services/pm-agents/memory-credentials/<agent id>`. Every other agent has its token in `services/memory/credentials/<agent id>`. Never write a PM Agent's token to the second directory, because every project container mounts it and its sessions could then ask as that PM Agent. Each file has mode 0600 and is owned by the user that owns the checkout. The agent reads its token at `/run/secrets/memory/<agent id>` in both containers. A project container sees a reissued token at once. The PM Agents container copies its agents' tokens when it starts, so a reissued token needs a restart of that container.
 
-From the checkout, as the user that owns it, this command issues a credential for `backend-agent` and writes its file with the right mode. For a PM Agent, change the directory as well as the two names. If the command refuses, delete the empty file that it leaves.
+From the checkout, as the user that owns it, this command issues a credential for `backend-agent` and writes its file with the right mode. For another agent, change `agent`. For a PM Agent, also set `dir` to `services/pm-agents/memory-credentials`.
 
 ```bash
-(umask 077; docker exec memory-api python manage.py issue_memory_credential --name backend-agent > services/memory/credentials/backend-agent)
+(
+  umask 077
+  dir=services/memory/credentials agent=backend-agent
+  new=$(mktemp "$dir/.$agent.XXXXXX") || exit 1
+  if docker exec memory-api python manage.py issue_memory_credential --name "$agent" > "$new" && [ -s "$new" ]; then
+    mv -f "$new" "$dir/$agent" || { rm -f "$new"; exit 1; }
+  else
+    rm -f "$new"; exit 1
+  fi
+)
 ```
+
+The command is safe for a first issue and for a reissue. It writes the token to a new file beside the live one, with mode 0600, and renames that file to the live name only when the command succeeded. A failure, such as a refused agent id, leaves the live file as it was, removes the new file and exits non-zero. A reissue does not end the earlier credential: it stays valid until you revoke it with `docker exec memory-api python manage.py revoke_memory_credential <credential id>`, where `list_memory_credentials` gives the id.
 
 **Upgrading to the release that adds memory credentials.** Setup writes the mount of `services/memory/credentials` into the compose file of a new project only. It never adds the mount to a compose file that exists. Without the mount, every query of that project's agents is refused with "has no memory credential", and their work continues. Follow this order:
 

@@ -7,6 +7,7 @@ import { mockSemantics } from '../views/ontology/mockSemantics';
 import { FILES, semanticsOptions, SPEC } from '../views/ontology/ontologyFixture';
 import type { WorkItem, WorkItemDetail } from '../platform/workItems';
 import { ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT } from './ItemChange';
+import { EDITOR_NAMES, PRESENT_TEXT } from './ItemEditor';
 import { WorkItemModal, type DecisionCardProps } from './WorkItemModal';
 
 /** Work Item Modal REQ-01, REQ-02, REQ-04 and the UI half of REQ-05, through the whole page against the mocked library API. */
@@ -782,5 +783,85 @@ describe('Act on a Work Item REQ-08: the record and its controls in the modal', 
     expect(api.requests.filter((r) => r.path === '/api/work-items/a1/links').map((r) => JSON.parse(String(r.body)) as unknown)).toEqual([{ linkType: 'relates-to', direction: 'from', item: 'a3' }]);
     expect(announced.map((i) => i.id)).toEqual(['a1']);
     expect(announced[0]).not.toHaveProperty('links');
+  });
+});
+
+describe('Complete and File a Work Item REQ-06, REQ-07: the editor in the modal', () => {
+  const CHOICES = { statuses: ['in-review', 'in-progress', 'cancelled'], agents: ['coder'], people: ['alice'], linkTypes: [] };
+  const STORY = { work_item_id: 'a1', behavior: 'It works.', acceptance_criteria: 'It is checked.', constraints: 'One host.', edge_cases: 'None known.', out_of_scope: 'More.', value_hypothesis: '', test_measurement: '' };
+  const NEWER = '2026-12-27T11:00:00.000005+00:00';
+  const WORK = [item('a1', { display_name: 'Alpha story', status: 'in-review' }), ...ITEMS.slice(1)];
+  const RECORD: Record<string, Partial<WorkItemDetail>> = { ...DETAILS, a1: { ...DETAILS.a1, storyDetail: STORY, writes_files: ['services/a/'], choices: CHOICES } };
+  const ACCEPTANCE = { status: 'in-review', canAccept: false, reason: 'The story has no acceptance criteria to accept.', reviewId: 'r1', deployment: null, check: null, criteria: [], records: [] };
+  const full = (patch: Partial<WorkItemDetail>): WorkItemDetail => ({ ...item('a1', { display_name: 'Alpha story', status: 'in-review' }), ...READ_KEYS, ...RECORD.a1, description: null, comments: [], decision: null, commentable: true, prdReview: null, ...patch }) as WorkItemDetail;
+  const acceptanceReads = (api: MockApi) => api.requests.filter((r) => r.path === '/api/work-items/a1/acceptance' && r.method === 'GET').length;
+  const changes = (api: MockApi) => api.requests.filter((r) => r.path === '/api/work-items/a1/change').map((r) => JSON.parse(String(r.body)) as unknown);
+
+  it('shows Edit on the story and on the lists of an open story, and none for a done item or an open decision', async () => {
+    setup('#/tasks?project=alpha&item=a1', { workItems: WORK, details: RECORD });
+    const d = await dialog();
+    expect(await within(d).findByRole('button', { name: EDITOR_NAMES.story })).toBeInTheDocument();
+    expect(within(d).getByRole('button', { name: EDITOR_NAMES.lists })).toBeInTheDocument();
+    expect(within(d).getByRole('region', { name: 'Files and services' })).toHaveTextContent('services/a/');
+  });
+
+  it.each([
+    ['a done story', 'a1', [item('a1', { display_name: 'Alpha story', status: 'done' }), ...ITEMS.slice(1)]],
+    ['an open decision', 'd1', WORK],
+  ])('shows no Edit for %s', async (_name, id, work) => {
+    setup(`#/tasks?project=alpha&item=${id}`, { workItems: work, details: RECORD });
+    const d = await dialog();
+    await waitFor(() => expect(d.querySelector('[data-field="type"]')).not.toBeNull());
+    if (id === 'a1') await within(d).findByRole('region', { name: 'Files and services' });
+    expect(within(d).queryByRole('button', { name: /^Edit/ })).toBeNull();
+  });
+
+  it('reads the acceptance again after an accepted edit, and not after a comment', async () => {
+    const api = mockApi({ workItems: WORK, details: RECORD, acceptance: { a1: ACCEPTANCE as never } });
+    api.on((req) => (req.path === '/api/work-items/a1/change' ? { status: 200, body: full({ updated_at: NEWER, writes_services: ['orders'] }) } : undefined));
+    const user = renderApp('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await waitFor(() => expect(acceptanceReads(api)).toBe(1));
+    await user.type(await within(d).findByRole('textbox', { name: 'Comment' }), 'A note');
+    await user.click(within(d).getByRole('button', { name: 'Send comment' }));
+    await within(d).findByText('A note');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(acceptanceReads(api)).toBe(1);
+    await user.click(within(d).getByRole('button', { name: EDITOR_NAMES.lists }));
+    const form = within(d).getByRole('form', { name: EDITOR_NAMES.lists });
+    await user.type(within(form).getByRole('textbox', { name: 'Services it will change' }), 'orders');
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(acceptanceReads(api)).toBe(2));
+    expect(changes(api)).toEqual([{ updatedAt: DEFAULT_UPDATED_AT, writesServices: ['orders'] }]);
+    expect(within(d).getByRole('region', { name: 'Files and services' })).toHaveTextContent('orders');
+  });
+
+  it("keeps the typed text when the status control brings a newer item: both texts show, and an unedited field follows it and is not sent", async () => {
+    const api = mockApi({ workItems: WORK, details: RECORD });
+    const other = full({ status: 'in-progress', updated_at: NEWER, storyDetail: { ...STORY, constraints: 'Two hosts.', behavior: 'It works well.' } });
+    api.on((req) => {
+      if (req.path !== '/api/work-items/a1/change') return undefined;
+      const body = JSON.parse(String(req.body)) as Record<string, unknown>;
+      return { status: 200, body: body.status !== undefined ? other : { ...other, updated_at: '2026-12-27T12:00:00.000006+00:00' } };
+    });
+    const user = renderApp('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: EDITOR_NAMES.story }));
+    const form = () => within(d).getByRole('form', { name: EDITOR_NAMES.story });
+    const area = (name: string) => within(form()).getByRole('textbox', { name }) as HTMLTextAreaElement;
+    await user.clear(area('Constraints'));
+    await user.type(area('Constraints'), 'Three hosts.');
+    const status = within(d).getByRole('form', { name: 'Change the status and assignees' });
+    await user.selectOptions(within(status).getByRole('combobox', { name: 'Status' }), 'in-progress');
+    await user.click(within(status).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(d.querySelector('[data-field="status"]')).toHaveTextContent('in-progress'));
+    expect(area('Constraints').value).toBe('Three hosts.');
+    const present = form().querySelector('[data-present="constraints"]')!;
+    expect(present).toHaveTextContent(PRESENT_TEXT);
+    expect(present).toHaveTextContent('Two hosts.');
+    expect(area('Behavior').value).toBe('It works well.');
+    await user.click(within(form()).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(changes(api)).toHaveLength(2));
+    expect(changes(api)[1]).toEqual({ updatedAt: NEWER, story: { constraints: 'Three hosts.' } });
   });
 });

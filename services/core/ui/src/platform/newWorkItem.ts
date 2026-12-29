@@ -22,7 +22,7 @@ export interface NewWorkItemProject {
 
 /** What GET /api/work-items/new answers. It has no `linkTypes`. */
 export interface NewWorkItemOffer {
-  /** `story` and `task`, in this order. */
+  /** `story`, `task` and `bug`, in this order. The form offers what Core sends. */
   types: string[];
   projects: NewWorkItemProject[];
 }
@@ -68,6 +68,24 @@ export function readNewWorkItemOffer(): Promise<NewWorkItemOffer> {
 export function createWorkItem(request: NewWorkItemRequest): Promise<WorkItemDetail> {
   return postJson<WorkItemDetail>('/api/work-items/new', request);
 }
+
+/** The five story fields: the request's key and the form's label (Write a Story REQ-04). The item's editor uses them too. */
+export const STORY_FIELDS: { key: keyof NewStory; label: string }[] = [
+  { key: 'behavior', label: 'Behavior' },
+  { key: 'acceptanceCriteria', label: 'Acceptance Criteria' },
+  { key: 'constraints', label: 'Constraints' },
+  { key: 'edgeCases', label: 'Edge Cases' },
+  { key: 'outOfScope', label: 'Out of Scope' },
+];
+
+/** The label and the hint of the declared files, shared by the form and the item's editor. */
+export const FILES_LABEL = 'Files it will change';
+export const FILES_TEXT =
+  'Paths from the root of the repository. An agent that writes code can work beside others only when their paths do not overlap. If you leave this empty, no other agent that writes code works in the project at the same time.';
+
+/** The label and the hint of the declared services, shared by the form and the item's editor. */
+export const SERVICES_LABEL = 'Services it will change';
+export const SERVICES_TEXT = 'Names of services that this work changes. Two items that name the same service do not run at the same time.';
 
 /** The entries of a text area that holds one on each line: each line trimmed, and blank lines dropped. */
 export function linesOf(text: string): string[] {

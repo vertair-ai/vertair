@@ -34,7 +34,26 @@ const {
   maybeDispatch, maybeRedispatchForRework, handleBlockedClearedSideEffect,
 } = require('./dispatchConsumer');
 const { _handlePipelineRetry: handlePipelineRetry } = require('./gateway');
-const { CASES, PROJECT } = require('../test/fixtures/dispatch-context-cases');
+const { CASES, PROJECT, REWORK_PULL_REQUEST } = require('../test/fixtures/dispatch-context-cases');
+const changeRequests = require('./changeRequests');
+const fs = require('node:fs');
+const os = require('node:os');
+
+// The project's checkout, whose origin names the repository of the rework
+// case's pull request, and an invented token. No request reaches the code host:
+// readChangeRequest is a stand-in that answers merged (Returned Work and
+// Commit Names REQ-01).
+const PROJECTS = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-context-projects-'));
+fs.mkdirSync(path.join(PROJECTS, PROJECT, 'src', '.git'), { recursive: true });
+fs.writeFileSync(path.join(PROJECTS, PROJECT, 'src', '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/hello-world.git\n');
+fs.writeFileSync(path.join(PROJECTS, PROJECT, '.env'), 'GH_TOKEN=dispatch-context-stand-in\n');
+const previousProjects = process.env.PROJECTS_BASE_PATH;
+process.env.PROJECTS_BASE_PATH = PROJECTS;
+test.after(() => {
+  if (previousProjects === undefined) delete process.env.PROJECTS_BASE_PATH;
+  else process.env.PROJECTS_BASE_PATH = previousProjects;
+  fs.rmSync(PROJECTS, { recursive: true, force: true });
+});
 const BASELINE_BF0DFB5 = require('../test/fixtures/prompt-baseline-bf0dfb5.json');
 
 // The prompt each case produced at bf0dfb5, with the two changes Agent
@@ -150,9 +169,14 @@ function standIn(t, c) {
   t.mock.method(canonicalWorkItems, 'getMode', async () => ({ mode: 'local', jiraProjectKey: null }));
   t.mock.method(canonicalWorkItems, 'publishCommand', async () => ({ deduped: false }));
   t.mock.method(handlers, 'findBlockedMarker', async () => (c.marker === undefined ? null : c.marker));
+  const pullRequests = [];
+  t.mock.method(changeRequests, 'readChangeRequest', async (project, { repository, number }) => {
+    pullRequests.push({ project, repository, number });
+    return { ok: true, isOpen: false, isMerged: true, targetsIntegration: true, headCommit: 'a'.repeat(40) };
+  });
   const realDispatchTask = handlers.dispatchTask;
   t.mock.method(handlers, 'dispatchTask', (...args) => { order.push('dispatchTask'); return realDispatchTask(...args); });
-  return { published, order };
+  return { published, order, pullRequests };
 }
 
 function seedExistingTask(c) {
@@ -232,7 +256,7 @@ test('Agent Memory Query REQ-10: a work item with no canonical id is left out of
 
 for (const c of CASES) {
   test(`REQ-02/05: the ${c.name} dispatch with memory-api unreachable is byte-identical to the bf0dfb5 prompt, and the failure is recorded`, async (t) => {
-    const { published } = standIn(t, c);
+    const { published, pullRequests } = standIn(t, c);
     process.env.MEMORY_API_URL = 'http://127.0.0.1:1'; // nothing listens
     const errors = [];
     t.mock.method(console, 'error', (...a) => { errors.push(a.join(' ')); });
@@ -242,6 +266,10 @@ for (const c of CASES) {
     assert.equal(published.length, 1, 'the dispatch still happens');
     const { prompt, metadata } = sent(published);
     assert.equal(prompt, BASELINE[c.name]);
+    // Only a return reads its pull request's state, once, from the project's own repository.
+    assert.deepEqual(pullRequests, c.name === 'rework'
+      ? [{ project: PROJECT, repository: { owner: 'acme', repo: 'hello-world' }, number: Number(REWORK_PULL_REQUEST.split('/').at(-1)) }]
+      : []);
     assert.equal(metadata.memoryRetrieval.status, 'error');
     assert.match(metadata.memoryRetrieval.reason, /memory-api could not be read/);
     assert.ok(errors.some(e => e.includes('[retrieval]')), 'the failure is logged');

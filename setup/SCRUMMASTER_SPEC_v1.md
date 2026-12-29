@@ -804,10 +804,28 @@ Every prompt ScrumMaster constructs for Claude Code invocation must include the 
      Build log: {build_url}
      Build number: {build_number}
      Diagnose the failure, fix it, and push the fix to the same branch/PR.
-   Retry, human rework:
+   Retry, human rework (Returned Work and Commit Names REQ-02):
      A human reviewer requested rework after reviewing this ticket on beta.
-     Read the comment thread below for the specific rework requested, address
-     it, and push the fix to the same branch/PR.
+     {what is true of the recorded pull request, by pull_request_state}
+     Read the comment thread below for the specific rework requested and
+     address it.
+     The state is read once, when the return is sent:
+     - open: names the pull request and says it is still open. Push the fix
+       to the same branch, open no new pull request, and report `completed`
+       with the same one. If it is no longer open at the push, open a new one
+       as in merged.
+     - merged: says the delivered pull request has already merged. Branch from
+       origin/dev, open a new pull request, and report `completed` with it.
+     - closed: names the pull request and says it was closed without a merge.
+       Check before the push that it is still closed. If it was reopened, act
+       as in open; otherwise act as in merged.
+     - unknown: names the pull request only when the reference is a pull
+       request address, and says Vertair could not read whether it is open or
+       merged, without the cause. Check its state first. If it is open, act as
+       in open; otherwise act as in merged. Evidence with no state, or a state
+       not listed here, gets this text.
+     - none: says no pull request is recorded for the item. If the work needs
+       a pull request, open one as in merged.
 
 4. ALLOWED AGENTS (only when the dispatch supplies an allowed-agent set,
    which task dispatches do and continuations and retries do not)

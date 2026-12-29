@@ -334,6 +334,13 @@ fi
 # The copy is whole or nothing: a temporary file in the same directory, then
 # a rename. It is 0644, so the containers' users can read it through their
 # read-only mount.
+#
+# The directory can still be root's: a service started before this step ran
+# (by hand, or by an earlier version) made it through its bind mount. Only
+# the copy needs to write there, so only the copy checks, and it stops with
+# the cause and the repair rather than mktemp's bare "Permission denied". A
+# runtime file that exists and can be read is used as it is, whoever owns the
+# directory. This step never changes the directory's owner itself.
 REGISTRY_DIR="$SM_DIR/registry"
 REGISTRY_FILE="$REGISTRY_DIR/projects.json"
 REGISTRY_SAMPLE="$SM_DIR/config/projects.json"
@@ -341,6 +348,9 @@ mkdir -p "$REGISTRY_DIR"
 if [[ -e "$REGISTRY_FILE" ]]; then
   log "kept $REGISTRY_FILE"
 elif [[ -f "$REGISTRY_SAMPLE" ]]; then
+  if [[ ! -w "$REGISTRY_DIR" || ! -x "$REGISTRY_DIR" ]]; then
+    die "cannot write $REGISTRY_DIR, so the project list $REGISTRY_FILE cannot be created there. Docker makes a missing folder as root when a service starts before startup has made it. Give the folder back to this user, then start again: sudo chown \"\$(id -u):\$(id -g)\" $(printf '%q' "$REGISTRY_DIR")"
+  fi
   REGISTRY_TMP="$(mktemp "$REGISTRY_DIR/.projects.json.XXXXXX")"
   if ! cp "$REGISTRY_SAMPLE" "$REGISTRY_TMP"; then
     rm -f "$REGISTRY_TMP"

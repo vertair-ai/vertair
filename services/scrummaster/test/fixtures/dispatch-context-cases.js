@@ -8,6 +8,7 @@
 // case, with memory-api unreachable, to it byte for byte.
 
 const PROJECT = 'hello-world';
+const REWORK_PULL_REQUEST = 'https://github.com/acme/hello-world/pull/41';
 
 function full(id, over = {}) {
   return {
@@ -40,6 +41,10 @@ const CASES = [
     full: full('wi-case-rework', {
       status: 'in-progress',
       history: [{ field: 'status', old_value: 'in-review', new_value: 'in-progress' }],
+      // The pull request the return is about. dispatchContext.test.js's stand-in
+      // code host answers that it has merged, which gives the stored prompt
+      // (Returned Work and Commit Names REQ-02).
+      artifacts: [{ artifact_type: 'pull_request', reference: REWORK_PULL_REQUEST, created_at: '2026-01-03T00:00:00Z' }],
     }),
   },
   { name: 'blocked-cleared', path: 'handleBlockedClearedSideEffect', marker: null, full: full('wi-case-cleared', { status: 'in-progress' }) },
@@ -50,4 +55,4 @@ const CASES = [
   },
 ];
 
-module.exports = { CASES, PROJECT };
+module.exports = { CASES, PROJECT, REWORK_PULL_REQUEST };

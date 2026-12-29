@@ -1594,9 +1594,18 @@ mkdir -p "$PROJECTS_CONFIG_DIR"
 # registry, so a reader never sees a half-written file. The new file keeps
 # the old one's mode, or is 0644 when there was none, so the containers'
 # users can read it through their read-only mount.
+#
+# When the temporary file cannot be made, the directory is not writable by
+# this user, most often because a service started before startup made it and
+# Docker created it as root. The script then stops with that cause and the
+# repair, and no registry is written. It runs in a pipeline's subshell at
+# some call sites, so it exits, and pipefail with set -e stops the script.
 write_projects_config() {
   local tmp mode
-  tmp="$(mktemp "$PROJECTS_CONFIG_DIR/.projects.json.XXXXXX")"
+  if ! tmp="$(mktemp "$PROJECTS_CONFIG_DIR/.projects.json.XXXXXX" 2>/dev/null)"; then
+    echo "ERROR: cannot write $PROJECTS_CONFIG_DIR, so the project list $PROJECTS_CONFIG cannot be written there. Docker makes a missing folder as root when a service starts before startup has made it. Give the folder back to this user, then run this script again: sudo chown \"\$(id -u):\$(id -g)\" $(printf '%q' "$PROJECTS_CONFIG_DIR")" >&2
+    exit 1
+  fi
   if ! cat > "$tmp"; then
     rm -f "$tmp"
     return 1

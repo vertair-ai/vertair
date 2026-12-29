@@ -626,6 +626,73 @@ def test_affects_req02_a_decision_put_again_keeps_blocking_the_item(lib, pm_agen
     assert status_of(target) == 'ready'
 
 
+MORE_INFO_BLOCK = ('### Decision 1: Which store?\n\n| # | What happens |\n|---|---|\n| 1 | Keep it |\n'
+                   '| 2 | Need more info |\n')
+
+
+def route(client: Client, decision_id: str, action: str, body: dict):
+    """``POST /api/decisions/<id>/<action>``, as test_library_decision_answer
+    and test_library_decision_done send it. Those modules import this one, so
+    their helpers cannot be imported here."""
+    return client.post(f'/api/decisions/{decision_id}/{action}', data=json.dumps(body),
+                       content_type='application/json', headers={'X-CSRFToken': csrf(client)})
+
+
+def full_read(item_id: str) -> dict:
+    response = Client().get(f'/work-items/{item_id}', {'full': 'true'})
+    assert response.status_code == 200, response.content
+    return response.json()
+
+
+def open_blockers(item_id: str) -> list[str]:
+    """The item's blockers that are not ``done``, read as ScrumMaster reads
+    them (``readBlockers`` and ``holdForBlockers`` in admission.js): the
+    inward ``blocks`` links of the item's full read, then each blocker's own
+    full read."""
+    ids = sorted({link['from_work_item_id'] for link in full_read(item_id)['links']
+                  if link['link_type'] == 'blocks' and link['to_work_item_id'] == item_id})
+    return [blocker for blocker in ids if full_read(blocker)['status'] != 'done']
+
+
+def test_affects_req02_closing_both_decisions_through_the_route_frees_the_item_only_after_the_second(
+        lib, pm_agents):
+    alice, session = person(), manager()
+    target = new_item(status='ready')
+    earlier = put_decision(session, block=MORE_INFO_BLOCK, affects={'id': target})
+    assert open_blockers(target) == [earlier]
+
+    first_answer = route(alice, earlier, 'answer', {'option': 2, 'reason': 'Need more info'})
+    assert first_answer.status_code == 200, first_answer.content
+    assert first_answer.json()['answer']['body'] == '2. Need more info'
+    assert first_answer.json()['status'] == 'ready'
+
+    later = put_decision(session, block=MORE_INFO_BLOCK, rePresents=earlier)
+    assert affects_links(later) == [(target, 'blocks')]
+    assert open_blockers(target) == sorted([earlier, later])
+
+    second_answer = route(alice, later, 'answer', {'option': 1})
+    assert second_answer.status_code == 200, second_answer.content
+    assert second_answer.json()['answer']['body'] == '1'
+
+    first_close = route(alice, earlier, 'done', {})
+    assert first_close.status_code == 200, first_close.content
+    assert first_close.json()['id'] == earlier
+    assert first_close.json()['status'] == 'done'
+    assert first_close.json()['answer']['body'] == '2. Need more info'
+    assert first_close.json() == read_decision(alice, earlier)
+    assert open_blockers(target) == [later]
+    assert status_of(target) == 'ready'
+
+    second_close = route(alice, later, 'done', {})
+    assert second_close.status_code == 200, second_close.content
+    assert second_close.json()['id'] == later
+    assert second_close.json()['status'] == 'done'
+    assert second_close.json()['answer']['body'] == '1'
+    assert second_close.json() == read_decision(alice, later)
+    assert open_blockers(target) == []
+    assert status_of(target) == 'ready'
+
+
 def test_affects_req02_every_live_link_is_copied_with_its_type_and_a_deleted_one_is_not(lib, pm_agents):
     person()
     session = manager()

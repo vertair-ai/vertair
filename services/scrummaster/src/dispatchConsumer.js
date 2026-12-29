@@ -761,12 +761,18 @@ async function dispatchRework(full, dispatchId) {
     const issueLike = await preparedIssueLike(full, prepared);
     const { retrieved, record: memoryRecord } = await dispatchContext.retrieveForDispatch(issueLike);
     // A rejected story assigned to the Refinement Agent gets the prompt of its
-    // arrival at ready: the rework prompt says a pull request has merged and
-    // tells the agent to open another, and it lacks the allowed-agent set the
-    // Refinement Agent needs to create subtasks (Subtask Completion REQ-12).
-    const promptFactory = needsTaskPrompt(full)
-      ? (task, message) => buildTaskPrompt(issueLike, agent, { allowedAgents: allowedAgentsFor(full), task, message, retrieved })
-      : (task, message) => buildRetryPrompt(issueLike, agent, { kind: 'human_rework' }, task, message, retrieved);
+    // arrival at ready: the rework prompt is about a pull request and its
+    // checks, and it lacks the allowed-agent set the Refinement Agent needs to
+    // create subtasks (Subtask Completion REQ-12).
+    let promptFactory;
+    if (needsTaskPrompt(full)) {
+      promptFactory = (task, message) => buildTaskPrompt(issueLike, agent, { allowedAgents: allowedAgentsFor(full), task, message, retrieved });
+    } else {
+      // Read at the send, so a return held while its pull request was open and
+      // released after the merge says merged (Returned Work REQ-01).
+      const returned = await returnedWorkEvidence(full);
+      promptFactory = (task, message) => buildRetryPrompt(issueLike, agent, returned, task, message, retrieved);
+    }
     await handlers.dispatchTask(issueLike, agent, {
       dispatchId,
       promptFactory,
@@ -774,6 +780,45 @@ async function dispatchRework(full, dispatchId) {
       effectiveConfiguration,
     });
   });
+}
+
+// The evidence of a return (Returned Work and Commit Names REQ-01): the state
+// of the item's newest recorded pull request, read from the code host at this
+// dispatch, and its recorded reference. The state is `open`, `merged`,
+// `closed`, `unknown` or `none`, and is never stored. No request is made when
+// no pull request is recorded (`none`) or when the newest is not one of the
+// project's own repository (`unknown`); otherwise exactly one. A reference
+// that was read is returned in its normal form. An unread one is logged with
+// its kind: `not-an-address`, `no-repository` or `other-repository`. A failed read
+// is logged with its failure kind and the item, and gives `unknown`.
+async function returnedWorkEvidence(full) {
+  const evidence = (state, url) => ({ kind: 'human_rework', pull_request_state: state, pull_request_url: url });
+  const recorded = (Array.isArray(full.artifacts) ? full.artifacts : [])
+    .filter(a => a && a.artifact_type === 'pull_request' && typeof a.reference === 'string' && a.reference.trim());
+  if (recorded.length === 0) return evidence('none', null);
+  // Newest by `created_at`, never by the order of the list.
+  const newest = recorded.reduce((a, b) => (String(b.created_at || '') > String(a.created_at || '') ? b : a));
+  try {
+    const { normalizeReference } = require('./conflictRecovery');
+    const url = normalizeReference(newest.reference);
+    const address = PULL_REQUEST_URL.exec(url);
+    const own = address && projectRepository(full.project);
+    if (!own || address[1].toLowerCase() !== own.owner || address[2].toLowerCase() !== own.repo) {
+      const kind = !address ? 'not-an-address' : !own ? 'no-repository' : 'other-repository';
+      console.warn(`[dispatchConsumer] ${full.id}: the returned pull request's state was not read (${kind})`);
+      return evidence('unknown', url);
+    }
+    const { readChangeRequest } = require('./changeRequests');
+    const reading = await readChangeRequest(full.project, { repository: own, number: Number(address[3]) });
+    if (!reading.ok) {
+      console.warn(`[dispatchConsumer] ${full.id}: the returned pull request's state could not be read (${reading.failure})`);
+      return evidence('unknown', url);
+    }
+    return evidence(reading.isMerged ? 'merged' : reading.isOpen ? 'open' : 'closed', url);
+  } catch (err) {
+    console.warn(`[dispatchConsumer] ${full.id}: the returned pull request's state could not be read (error: ${err && err.message})`);
+    return evidence('unknown', newest.reference);
+  }
 }
 
 // A cleared block on a dev-agent work item already mid-implementation —
@@ -844,7 +889,7 @@ async function endedPrompt(full, issueLike, agent, { endedDispatchId, path: ende
     const blockedMarker = await handlers.findBlockedMarker(issueLike.key);
     return (task, message, retrieved) => buildUnblockPrompt(issueLike, agent, task, message, blockedMarker, retrieved);
   }
-  const retry = endedPath === REWORK ? { kind: 'human_rework' } : evidence;
+  const retry = endedPath === REWORK ? await returnedWorkEvidence(full) : evidence;
   return (task, message, retrieved) => buildRetryPrompt(issueLike, agent, retry, task, message, retrieved);
 }
 
@@ -1119,4 +1164,5 @@ module.exports = {
   dispatchRePrompt,
   // Exported for conflictRecovery.js's reading of the open pull requests.
   projectRepository,
+  returnedWorkEvidence,
 };
