@@ -6,7 +6,7 @@
   "type": "module",
   "keywords": ["standardagent"],
   "standardagent": {
-    "entryAgents": ["backend-agent", "frontend-agent", "pm-agent", "prompt-agent", "steps-agent", "handoff-agent", "child-agent", "decide-agent", "values-agent", "throwing-agent", "ns-agent"]
+    "entryAgents": ["backend-agent", "frontend-agent", "pm-agent", "prompt-agent", "steps-agent", "handoff-agent", "child-agent", "decide-agent", "values-agent", "throwing-agent", "ns-agent", "late-throwing-agent", "limit-parent-agent", "limit-child-agent"]
   },
   "vertair": {
     "specVersion": "0.2.0",
@@ -21,6 +21,9 @@
       "decide-agent": { "displayName": "Test Decide", "routing": { "channelSuffix": "decide" }, "definition": "definitions.ts", "prompt": "turn" },
       "values-agent": { "displayName": "Test Values", "routing": { "channelSuffix": "values" }, "definition": "definitions.ts", "prompt": "turn" },
       "throwing-agent": { "displayName": "Test Throwing", "routing": { "channelSuffix": "throwing" }, "definition": "definitions.ts", "prompt": "turn" },
+      "late-throwing-agent": { "displayName": "Test Late Throwing", "routing": { "channelSuffix": "late-throwing" }, "definition": "definitions.ts", "prompt": "turn" },
+      "limit-parent-agent": { "displayName": "Test Limit Parent", "routing": { "channelSuffix": "limit-parent" }, "definition": "definitions.ts" },
+      "limit-child-agent": { "displayName": "Test Limit Child", "routing": { "channelSuffix": "limit-child" }, "definition": "definitions.ts", "prompt": "turn" },
       "ns-agent": { "displayName": "Test Non-standard", "routing": { "channelSuffix": "ns" }, "exception": "A test of a non-standard agent's one harness turn.", "instructions": "instructions/ns-agent.md", "model": "standard", "tools": ["read-file"], "skills": [] }
     }
   }

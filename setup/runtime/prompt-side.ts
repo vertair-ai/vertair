@@ -39,6 +39,7 @@ import type { TurnResult } from './turn.ts';
 import { threadDir } from './thread-dir.ts';
 import { executeToolCalls, promptOf } from './tools.ts';
 import type { AgentRecord, Catalog, ToolCall, ToolEntry, ToolResult } from './tools.ts';
+import type { OutputEntry } from './output.ts';
 
 // What a turn needs from the runtime that runs it.
 export interface TurnEnv {
@@ -46,7 +47,24 @@ export interface TurnEnv {
   project: string;
   redisHost: string;
   token: string;
-  timings: { turnWallMs: number; cancelGraceMs: number };
+  // `limitWaitMs`: the default wait after a limit stop that gave no usable
+  // reset time (Quota-Aware Dispatch REQ-03).
+  timings: { turnWallMs: number; cancelGraceMs: number; limitWaitMs?: number };
+  // The binding's output entry. Absent, each launch reads tables.json; only
+  // tests set it (test/loop-driver.ts).
+  output?: OutputEntry;
+}
+
+// The default wait after a limit stop, when the runtime's timings name none.
+export const LIMIT_WAIT_MS = 30 * 60 * 1000;
+
+// A limited step's detail (Quota-Aware Dispatch REQ-03): the turn's reset
+// time, in UTC, when it is after the turn's end; otherwise the turn's end
+// plus the default wait, and the detail says the default was used.
+export function limitDetail(result: TurnResult, endedAt: number, waitMs: number = LIMIT_WAIT_MS): { resetAt: string; resetAtDefaulted?: true } {
+  const given = result.resetAt ? Date.parse(result.resetAt) : NaN;
+  if (Number.isFinite(given) && given > endedAt) return { resetAt: new Date(given).toISOString() };
+  return { resetAt: new Date(endedAt + waitMs).toISOString(), resetAtDefaulted: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +277,10 @@ export function promptSide(spec: PromptSideSpec) {
           lastMessageId: input.lastMessageId, outputName: model.id, onStart,
         });
         if (!answer.ok) {
-          await env.core.endStep(threadId, model.id, { outcome: answer.result.outcome, detail: { kind: 'model', step: stepsRun, reason: answer.result.reason, diagnostic: answer.result.diagnostic } });
+          // A limited model call ends its record `limited`, with its reset
+          // time (Quota-Aware Dispatch REQ-02), and the turn with it.
+          const limit = answer.result.outcome === 'limited' ? limitDetail(answer.result, Date.now(), env.timings.limitWaitMs) : {};
+          await env.core.endStep(threadId, model.id, { outcome: answer.result.outcome, detail: { kind: 'model', step: stepsRun, reason: answer.result.reason, diagnostic: answer.result.diagnostic, ...limit } });
           return { ...answer.result, output };
         }
         const calls: ToolCall[] = Array.isArray(answer.answer?.toolCalls) ? answer.answer.toolCalls : [];
@@ -295,6 +316,8 @@ export function promptSide(spec: PromptSideSpec) {
               schema: toolPrompt.outputSchema || { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
               threadId, contextId: spec.contextId, outputName: `${model.id}-${toolPrompt.name}`, onStart,
             });
+            // A prompt tool's limit is the tool's error (Quota-Aware Dispatch
+            // REQ-02): its call gets an error result and the session goes on.
             if (!ran.ok) throw new Error(`the prompt tool "${toolPrompt.name}" failed: ${ran.result.reason || ran.result.outcome}`);
             return ran.answer;
           },

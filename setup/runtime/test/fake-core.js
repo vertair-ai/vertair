@@ -90,7 +90,7 @@ export async function startFakeCore() {
       const step = thread.steps.find(s => s.id === decodeURIComponent(m[2]));
       if (!step) throw new Refused(404, 'unknown-step', 'no such step');
       if (step.endedAt) throw new Refused(409, 'step-ended', 'the step has ended', { step: stepView(step) });
-      if (!['completed', 'failed', 'cancelled'].includes(body.outcome)) throw new Refused(400, 'invalid', 'outcome');
+      if (!['completed', 'failed', 'cancelled', 'limited'].includes(body.outcome)) throw new Refused(400, 'invalid', 'outcome');
       Object.assign(step, {
         outcome: body.outcome, stop: body.stop ?? null, endedAt: now(),
         ...('messages' in body ? { messages: body.messages } : {}),
