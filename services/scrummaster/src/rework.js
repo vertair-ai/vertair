@@ -170,8 +170,12 @@ function countedSince(full, parkedRow, held) {
 
 // REQ-10: who resumed the item, when its newest move to `ready` is a Resume,
 // or null. Resume clears the marker and moves the item in one transaction.
-async function resumedBy(full) {
-  const row = require('./verifications').statusRows(full).filter(({ new_value: value }) => value === 'ready').at(-1);
+// `rowId` names the move to `ready` to read in place of the newest: the row of
+// a dispatch that a usage limit stopped, whose newest move to `ready` is the
+// limit's own (Quota-Aware Dispatch REQ-04).
+async function resumedBy(full, rowId) {
+  const moves = require('./verifications').statusRows(full).filter(({ new_value: value }) => value === 'ready');
+  const row = rowId === undefined ? moves.at(-1) : moves.find(move => String(move.id) === String(rowId));
   if (!row || row.old_value !== 'needs-clarification' || !isPerson(row.actor)) return null;
   const { lastCleared } = (await readParked(full.project))[String(full.id)] || {};
   const apart = lastCleared && Math.abs(Date.parse(row.occurred_at) - Date.parse(lastCleared.at));
@@ -302,23 +306,47 @@ const roundsOf = item => item.verdicts.filter(({ roundAt }) => isAfter(roundAt, 
 
 // REQ-06: what a pending `fail` leads to now: `stale`, `settled`, `wait`,
 // `exhausted` or `start`. `ownHold` is true for the offer of its own hold.
+//
+// The offer of its own hold after a usage limit stopped another dispatch
+// (Quota-Aware Dispatch REQ-04) does not wait for the limit's own move to
+// `ready`, the hold's status, nor for the stopped turn: that would be waiting
+// for itself.
 async function judge(project, full, item, entry, { isParked, readHead, now, ownHold = false }) {
   const { statusOf, hasOpenTurn } = require('./verifications');
   const head = await readHead(entry.url, entry.verificationId);
   if (!head) return 'wait';
   if (!head.isOpen || head.headCommit !== entry.commit) return 'stale';
   if (statusOf(full) === 'cancelled' || !full.assignee_agent_id || isParked) return 'settled';
-  if (['done', 'failed', 'needs-clarification', 'ready'].includes(statusOf(full))) return 'wait';
   const hold = (await admission.readHolds(project))[String(full.id)];
-  if (hold && !(ownHold && hold.dispatchId === dispatchIdOf(entry.key))) return 'wait';
-  if (await hasOpenTurn(project, full, entry.url, now)) return 'wait';
+  const own = ownHold && hold && hold.dispatchId === dispatchIdOf(entry.key);
+  const afterLimit = own && Boolean(hold.limitedDispatch);
+  const atLimitReady = afterLimit && statusOf(full) === 'ready' && hold.status === 'ready';
+  if (['done', 'failed', 'needs-clarification', 'ready'].includes(statusOf(full)) && !atLimitReady) return 'wait';
+  if (hold && !own) return 'wait';
+  if (afterLimit ? await openTurnExceptLimit(project, full, entry.url, now) : await hasOpenTurn(project, full, entry.url, now)) return 'wait';
   return roundsOf(item) >= MAX_ROUNDS ? 'exhausted' : 'start';
+}
+
+// verifications.js's hasOpenTurn, for the dispatch of a limit stop's hold:
+// the stopped turn counts as ended.
+async function openTurnExceptLimit(project, full, url, now) {
+  const { turnIsOpen, readConflicts } = require('./conflictRecovery');
+  if (!await admission.rebuildNow(project)) return true;
+  const flight = (await admission.readFlights(project))[String(full.id)];
+  const inFlight = flight && !admission.hasEnded(flight, full) ? flight : null;
+  const record = (await readConflicts(project))[url];
+  return turnIsOpen({ full, flight: inFlight }, record && record.workItemId === String(full.id) ? record : null, now, { exceptLimit: true });
 }
 
 // The offer of a held rework dispatch: whether it may still go out. One that no
 // longer may, loses its hold.
+//
+// A resume after a usage limit is not asked again (Quota-Aware Dispatch
+// REQ-04): its stopped dispatch was allowed, and its round is counted already.
 async function mayStart(full, { rework_key: key }) {
   const itemId = String(full.id);
+  const held = (await admission.readHolds(full.project))[itemId];
+  if (held && held.resumes && held.evidence && held.evidence.rework_key === key) return true;
   const item = (await loadRecord(full.project))[itemId];
   const entry = item && item.verdicts.find(v => v.key === key);
   const parkedRow = (await readParked(full.project))[itemId];
