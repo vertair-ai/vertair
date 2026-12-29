@@ -80,6 +80,43 @@ export function alive(pid) {
 export const HARNESS_COMMAND = /return \{ file: '([^']+)', args: launch\.args \}/
   .exec(fs.readFileSync(path.join(RUNTIME_DIR, 'launch.ts'), 'utf8'))[1];
 
+// The events a stand-in prints for an ordinary answer, shared by the
+// conformance stand-in (setup/runtime/conformance/support.js): the harness's
+// structured format, one event per line. `answer`, when given, is a decision
+// turn's answer on the closing event.
+export const STAND_IN_EVENTS = `
+function answerEvents(text, answer) {
+  const events = [
+    { type: 'system', subtype: 'init', claude_code_version: '0.0.0-stand-in' },
+    { type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text }] } },
+    { type: 'result', subtype: 'success', is_error: false, result: text,
+      ...(answer === undefined ? {} : { structured_output: answer }) },
+  ];
+  return events.map(event => JSON.stringify(event) + '\\n').join('');
+}
+`;
+
+// The lines given, one per line, as a `STUB events` (or `DO events`)
+// directive's value.
+export const eventLines = lines => Buffer.from(lines.map(line => (typeof line === 'string' ? line : JSON.stringify(line)) + '\n').join('')).toString('base64');
+
+// The recorded failure of Quota-Aware Dispatch §4, "Evidence": a turn launched
+// with a model the harness does not know. Its standard output, its one line of
+// standard error and its exit status, as they are played back.
+export const MODEL_SENTENCE = "There's an issue with the selected model (no-such-model-for-a-test). It may not exist or you may not have access to it. Run --model to pick a different model.";
+export const RECORDED_FAILURE = {
+  events: [
+    { type: 'system', subtype: 'init', claude_code_version: '2.1.291' },
+    {
+      type: 'assistant', error: 'model_not_found', is_api_error_message: true, parent_tool_use_id: null,
+      message: { role: 'assistant', content: [{ type: 'text', text: MODEL_SENTENCE }] },
+    },
+    { type: 'result', subtype: 'success', is_error: true, api_error_status: 404, terminal_reason: 'api_error', result: MODEL_SENTENCE },
+  ],
+  stderr: '[claude-code:unrecognized_model] {"model":"no-such-model-for-a-test","kind":"unrecognized_model"}\n',
+  exit: 1,
+};
+
 // Stands in for the harness. It records, as JSON lines in TEST_RECORD, its
 // start (its arguments, the prompt on its stdin, the environment the turn
 // gives it, and the thread's steps as Core answers them at that moment) and
@@ -88,10 +125,21 @@ export const HARNESS_COMMAND = /return \{ file: '([^']+)', args: launch\.args \}
 //   STUB exit <n>     end with exit status n
 //   STUB child        start a live child process in its own group, then wait
 //   STUB hang         never end on its own
+//   STUB events <b64> print the decoded lines as they are, in place of its
+//                     ordinary output
+//   STUB stderr <b64> print the decoded text on standard error
+// Its ordinary output is the harness's structured format (Quota-Aware
+// Dispatch REQ-01): a first event naming a version, the agent's message, and
+// a closing event whose text is "stub output for <task id>".
 const HARNESS_STAND_IN = `#!/usr/bin/env node
 const fs = require('fs');
 const { spawn } = require('child_process');
 const prompt = fs.readFileSync(0, 'utf8');
+const decoded = name => {
+  const found = new RegExp('STUB ' + name + ' ([A-Za-z0-9+/=]+)').exec(prompt);
+  return found ? Buffer.from(found[1], 'base64').toString('utf8') : null;
+};
+${STAND_IN_EVENTS}
 const record = entry => fs.appendFileSync(process.env.TEST_RECORD, JSON.stringify(entry) + '\\n');
 (async () => {
   let steps = null;
@@ -114,7 +162,10 @@ const record = entry => fs.appendFileSync(process.env.TEST_RECORD, JSON.stringif
   const wait = /STUB sleep (\\d+)/.exec(prompt);
   if (wait) await new Promise(resolve => setTimeout(resolve, Number(wait[1])));
   record({ kind: 'end', at: Date.now(), pid: process.pid });
-  process.stdout.write('stub output for ' + process.env.A2A_TASK_ID + '\\n');
+  const stderr = decoded('stderr');
+  if (stderr !== null) process.stderr.write(stderr);
+  const events = decoded('events');
+  process.stdout.write(events !== null ? events : answerEvents('stub output for ' + process.env.A2A_TASK_ID));
   const exit = /STUB exit (\\d+)/.exec(prompt);
   process.exit(exit ? Number(exit[1]) : 0);
 })();
