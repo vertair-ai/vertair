@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type FormEvent, type KeyboardEvent } from 'react';
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
-import { announceWorkItem, parkedOf, postComment, readWorkItem, type WorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
+import { announceWorkItem, parkedOf, postComment, readWorkItem, type TokenTotal, type WorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
 import { AcceptancePanel } from './AcceptancePanel';
 import { ItemChange } from './ItemChange';
 import { ItemRecord } from './ItemRecord';
@@ -44,8 +44,28 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
+const count = (n: number) => n.toLocaleString('en-US');
+
+/** The text of the token line (Build Cost Telemetry REQ-04): the four totals, and how many steps did not report their counts. */
+function tokensText(total: TokenTotal, story: boolean): string {
+  const { input, output, cacheWrite, cacheRead, unknownSteps } = total;
+  if (input === 0 && output === 0 && cacheWrite === 0 && cacheRead === 0 && unknownSteps === 0) return 'No tokens are recorded.';
+  const counts = `${count(input)} input, ${count(output)} output, ${count(cacheWrite)} cache write, ${count(cacheRead)} cache read.`;
+  const text = `${story ? 'Tokens, with the subtasks' : 'Tokens'}: ${counts}`;
+  if (unknownSteps === 0) return text;
+  return unknownSteps === 1 ? `${text} 1 step did not report its counts.` : `${text} ${count(unknownSteps)} steps did not report their counts.`;
+}
+
+/** The token line's text, or null when it shows none: for a decision, and for an item whose answer has no `tokens`. */
+function tokenLine(item: WorkItemDetail): string | null {
+  if (item.decision !== null || item.tokens == null) return null;
+  if (item.type === 'story' && item.tokens.story != null) return tokensText(item.tokens.story, true);
+  return tokensText(item.tokens.item, false);
+}
+
 function Details({ item }: { item: WorkItemDetail }) {
   const description = item.description ?? '';
+  const tokens = tokenLine(item);
   return (
     <>
       <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
@@ -70,6 +90,11 @@ function Details({ item }: { item: WorkItemDetail }) {
           <span data-field="priority">{item.priority === 0 ? 'none' : item.priority}</span>
         </Field>
       </p>
+      {tokens !== null && (
+        <p data-field="tokens" className="m-0 text-[13px] text-muted-foreground">
+          {tokens}
+        </p>
+      )}
       {item.decision === null && (
         <section aria-label="Description" className={`flex shrink-0 flex-col ${sidewaysScroll} [&_.cm-content]:!px-0 [&_.cm-content]:!pb-2 [&_.cm-content]:!pt-0`}>
           {description.trim() === '' ? <p className="m-0 text-muted-foreground">No description.</p> : <MarkdownView text={description} />}
@@ -152,7 +177,7 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
 
 /** The item as `GET /api/work-items` gives it, for the view behind: the single read's own fields are left out (Act REQ-08, point 12). */
 export function listedOf(item: WorkItemDetail): WorkItem {
-  const { description, comments, decision, commentable, prdReview, updated_at, storyDetail, links, history, choices, ...listed } = item;
+  const { description, comments, decision, commentable, prdReview, tokens, updated_at, storyDetail, links, history, choices, ...listed } = item;
   return listed;
 }
 

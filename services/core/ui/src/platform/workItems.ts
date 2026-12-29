@@ -78,6 +78,24 @@ export interface WorkItemComment {
   created_at: string;
 }
 
+/** One token total as Core gives it (Build Cost Telemetry): five whole numbers. */
+export interface TokenTotal {
+  input: number;
+  output: number;
+  cacheWrite: number;
+  cacheRead: number;
+  /** How many steps did not report their counts. */
+  unknownSteps: number;
+}
+
+/** The item's token totals (Build Cost Telemetry REQ-04). `sessions` is a list that the UI does not show. */
+export interface WorkItemTokens {
+  sessions: unknown[];
+  item: TokenTotal;
+  /** The total with the subtasks for a story, null for any other item. */
+  story: TokenTotal | null;
+}
+
 /** One work item as GET /api/work-items/<id> returns it (Work Item Modal REQ-03). */
 export interface WorkItemDetail extends WorkItem {
   /** Null when the item was written with none. */
@@ -92,6 +110,8 @@ export interface WorkItemDetail extends WorkItem {
    * release gives no field, which counts as null.
    */
   prdReview?: PrdReview | null;
+  /** The item's token totals (Build Cost Telemetry REQ-04). Core older than this release gives no field, and the modal then shows no line. */
+  tokens?: WorkItemTokens;
   /**
    * The text of the item's last change, as Core gives it. A change request sends it back as it is, to the last digit
    * (Act on a Work Item REQ-04): a JavaScript `Date` loses digits, and Core then answers `ITEM_CHANGED`.

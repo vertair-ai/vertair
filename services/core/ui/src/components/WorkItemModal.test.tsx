@@ -8,7 +8,7 @@ import { FILES, semanticsOptions, SPEC } from '../views/ontology/ontologyFixture
 import type { WorkItem, WorkItemDetail } from '../platform/workItems';
 import { ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT } from './ItemChange';
 import { EDITOR_NAMES, PRESENT_TEXT } from './ItemEditor';
-import { WorkItemModal, type DecisionCardProps } from './WorkItemModal';
+import { listedOf, WorkItemModal, type DecisionCardProps } from './WorkItemModal';
 
 /** Work Item Modal REQ-01, REQ-02, REQ-04 and the UI half of REQ-05, through the whole page against the mocked library API. */
 
@@ -863,5 +863,92 @@ describe('Complete and File a Work Item REQ-06, REQ-07: the editor in the modal'
     await user.click(within(form()).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(changes(api)).toHaveLength(2));
     expect(changes(api)[1]).toEqual({ updatedAt: NEWER, story: { constraints: 'Three hosts.' } });
+  });
+});
+
+describe('Build Cost Telemetry REQ-04: the token line in the modal', () => {
+  const total = (input: number, output: number, cacheWrite: number, cacheRead: number, unknownSteps = 0) => ({ input, output, cacheWrite, cacheRead, unknownSteps });
+  const NONE = total(0, 0, 0, 0);
+  const tokens = (item: ReturnType<typeof total>, story: ReturnType<typeof total> | null = null) => ({ sessions: [], item, story });
+
+  /** Opens `id` with `detail` as its single read's own fields, and gives the dialog once its fields show. */
+  async function open(id: string, detail: Partial<WorkItemDetail>) {
+    setup(`#/tasks?project=alpha&item=${id}`, { details: { ...DETAILS, [id]: { ...DETAILS[id], ...detail } } });
+    const d = await dialog();
+    await waitFor(() => expect(d.querySelector('[data-field="type"]')).not.toBeNull());
+    return d;
+  }
+  const line = (d: HTMLElement) => d.querySelector('[data-field="tokens"]');
+
+  it("shows a task's four totals, grouped, below the fields and above the description", async () => {
+    const d = await open('a2', { tokens: tokens(total(1234, 567, 89, 1011)) });
+    expect(line(d)?.textContent).toBe('Tokens: 1,234 input, 567 output, 89 cache write, 1,011 cache read.');
+    const fields = d.querySelector('[data-field="type"]')!.closest('p')!;
+    expect(fields.nextElementSibling).toBe(line(d));
+    expect(line(d)!.nextElementSibling).toBe(within(d).getByRole('region', { name: 'Description' }));
+    expect(line(d)).toHaveClass('text-muted-foreground');
+  });
+
+  it("shows a story's total with the subtasks, and not the story's own item total", async () => {
+    const d = await open('a1', { tokens: tokens(total(1, 2, 3, 4), total(1234, 567, 89, 1011)) });
+    expect(line(d)?.textContent).toBe('Tokens, with the subtasks: 1,234 input, 567 output, 89 cache write, 1,011 cache read.');
+  });
+
+  it('says that one step did not report its counts', async () => {
+    const d = await open('a2', { tokens: tokens(total(1234, 567, 89, 1011, 1)) });
+    expect(line(d)?.textContent).toBe('Tokens: 1,234 input, 567 output, 89 cache write, 1,011 cache read. 1 step did not report its counts.');
+  });
+
+  it('says that two steps did not report their counts', async () => {
+    const d = await open('a2', { tokens: tokens(total(1234, 567, 89, 1011, 2)) });
+    expect(line(d)?.textContent).toBe('Tokens: 1,234 input, 567 output, 89 cache write, 1,011 cache read. 2 steps did not report their counts.');
+  });
+
+  it('shows the zeros and the sentence about the steps when only unknown steps are recorded', async () => {
+    const d = await open('a2', { tokens: tokens(total(0, 0, 0, 0, 2)) });
+    expect(line(d)?.textContent).toBe('Tokens: 0 input, 0 output, 0 cache write, 0 cache read. 2 steps did not report their counts.');
+  });
+
+  it('says that no tokens are recorded for an item with no step', async () => {
+    const d = await open('a2', { tokens: tokens(NONE) });
+    expect(line(d)?.textContent).toBe('No tokens are recorded.');
+  });
+
+  it('says that no tokens are recorded for a story with no step', async () => {
+    const d = await open('a1', { tokens: tokens(NONE, NONE) });
+    expect(line(d)?.textContent).toBe('No tokens are recorded.');
+  });
+
+  it('shows no line for an open decision whose answer holds tokens', async () => {
+    const d = await open('d1', { tokens: tokens(total(1234, 567, 89, 1011)) });
+    await waitFor(() => expect(d.querySelector('[data-slot="decision-card"]')).not.toBeNull());
+    expect(line(d)).toBeNull();
+  });
+
+  it('shows no line for a closed decision whose answer holds tokens', async () => {
+    const d = await open('d2', { tokens: tokens(total(1234, 567, 89, 1011)) });
+    await waitFor(() => expect(d.querySelector('[data-slot="decision-card"]')).not.toBeNull());
+    expect(line(d)).toBeNull();
+  });
+
+  it('shows no line for an answer without the field', async () => {
+    const d = await open('a2', {});
+    expect(within(d).getByRole('region', { name: 'Description' })).toBeInTheDocument();
+    expect(line(d)).toBeNull();
+  });
+
+  it('listedOf leaves tokens out, as it does the single read\'s other fields', () => {
+    const detail = {
+      ...ITEMS[1],
+      ...READ_KEYS,
+      description: null,
+      comments: [],
+      decision: null,
+      commentable: true,
+      tokens: tokens(total(1, 2, 3, 4)),
+    } as WorkItemDetail;
+    const listed = listedOf(detail);
+    expect(listed).not.toHaveProperty('tokens');
+    expect(listed).toEqual(ITEMS[1]);
   });
 });

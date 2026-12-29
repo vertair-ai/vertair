@@ -35,7 +35,7 @@ export interface MockOptions {
    * is a plain item, commentable, with no comments, the null that Core sends for no description, `DEFAULT_UPDATED_AT`, no story
    * detail, no links, no history and `choices` null, so that no change control shows unless a test gives its own lists.
    */
-  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview' | 'updated_at' | 'storyDetail' | 'links' | 'history' | 'choices'>>>;
+  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview' | 'tokens' | 'updated_at' | 'storyDetail' | 'links' | 'history' | 'choices'>>>;
   unmerged?: Record<string, number>;
   /**
    * What `GET /api/work-items/<id>/acceptance` answers (Story Acceptance REQ-07), by id; an item with none answers 404, as one that
