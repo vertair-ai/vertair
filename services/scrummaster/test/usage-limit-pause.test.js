@@ -368,5 +368,70 @@ test('QAD REQ-05, REQ-06 [failed-verification]: a failed-verification dispatch d
   assert.ok(reworkKeyOf(w.sentTo('A').at(-1).prompt), 'the prompt of a rework');
 });
 
-test.todo('QAD REQ-05: with project P paused, project Q still dispatches (the world configures one project)');
-test.todo('QAD REQ-06: a marked repair is stopped at the limit, and an arrival with a higher priority is held during the pause and stays held behind the repair at the reset');
+// ---------------------------------------------------------------------------
+// REQ-05: the pause belongs to its own project
+// ---------------------------------------------------------------------------
+
+test('QAD REQ-05: with project P paused, project Q still dispatches through the real gate, and Q has no pause record', async t => {
+  const clock = await pathWorld(t);
+  const resetAt = await pauseByZ();
+  w.add('B', { status: 'ready' });
+  w.add('Q1', { status: 'ready', project: SECOND });
+  await settleAll();
+  await offerHeldWork(SECOND);
+  await settleAll();
+  assert.equal(sentCount('B'), 0, 'P\'s arrival is held');
+  assert.equal(sentCount('Q1'), 1, 'Q\'s arrival is dispatched');
+  assert.equal(w.redis.get(pause.pauseKey(SECOND)), undefined, 'Q has no pause record');
+  assert.deepEqual(JSON.parse(w.redis.get(admission.recordsKey('holds', SECOND)) || '{}'), {}, 'Q holds nothing');
+  assert.equal(w.comments('Q1').filter(body => body.includes(resetAt)).length, 0);
+  await pastReset(clock, resetAt);
+  await offerHeldWork(SECOND);
+  await settleAll();
+  assert.equal(sentCount('B'), 1);
+  assert.equal(sentCount('Q1'), 1, 'Q\'s arrival is not dispatched again');
+});
+
+// ---------------------------------------------------------------------------
+// REQ-06: a marked repair stopped only by the pause keeps its mark's effect
+// ---------------------------------------------------------------------------
+
+test('QAD REQ-06: a marked repair is stopped at the limit, an arrival with a higher priority is held during the pause, and at the reset the repair is dispatched and the arrival stays held behind it', async t => {
+  const clock = await pathWorld(t);
+  const BUILD = 'https://ci.acme.test/job/dev/41/';
+  // R in review, and the failed integration build's retry dispatching it as the build's repair.
+  await building('R');
+  w.records_pr('R', 1);
+  w.pull(1);
+  w.endTurn('R');
+  w.move('R', 'in-review');
+  await w.settle();
+  await handlePipelineRetry({
+    type: 'pipeline_retry', workItemId: 'R', build_url: BUILD, build_number: 41,
+    failed_stage: 'Integration', failure_log: 'expected 404, got 500',
+  }, { messageId: 'retry-R', project: PROJECT }, PROJECT);
+  await settleAll();
+  assert.equal(sentCount('R'), 2, 'the repair is out');
+  assert.equal(JSON.parse(w.redis.get(admission.recordsKey('repairs', PROJECT))).R.buildUrl, BUILD, 'R carries the mark');
+  // The repair's turn stops at the limit.
+  w.startTurn('R');
+  const resetAt = iso(Date.now() + 30 * MINUTE);
+  w.endTurn('R', 'limited', { resetAt });
+  await limit('R', resetAt);
+  assert.equal(pauseOf().resetAt, resetAt);
+  assert.deepEqual(holdOf('R').reasons.map(reason => reason.kind), ['usage-limit'], 'only the pause holds the repair');
+  // An arrival with a higher priority than the repair's.
+  w.add('B', { status: 'ready', priority: 1 });
+  await settleAll();
+  assert.equal(sentCount('B'), 0);
+  // REQ-05: a repair is named only when neither a blocker nor the pause holds the item.
+  assert.deepEqual(holdOf('B').reasons.map(reason => reason.kind), ['usage-limit']);
+  assert.equal(namesReset('B', resetAt), 1);
+
+  await pastReset(clock, resetAt);
+  assert.equal(sentCount('R'), 3, 'the repair is dispatched once at the reset');
+  assert.equal(holdOf('R'), undefined);
+  assert.equal(sentCount('B'), 0, 'the arrival is not dispatched ahead of the repair');
+  assert.deepEqual(holdOf('B').reasons.map(reason => reason.kind), ['repair'], 'the arrival stays held behind the repair');
+  assert.equal(namesReset('B', resetAt), 1);
+});
