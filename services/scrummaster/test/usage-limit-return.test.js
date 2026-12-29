@@ -561,3 +561,22 @@ each('Q4.12 a dispatch attempted again after ScrumMaster stopped between the rec
   assert.ok(w.holds().A);
   await resumesOnce('A', 1);
 });
+
+each('Q4.7 the event of the limit\'s move, handled after the resume while Core still shows ready, gives one dispatch in all', async () => {
+  await building('A');
+  await w.deliver(w.limitReport('A'), { settle: false });
+  const late = w.events.filter(e => e.id === 'A');
+  w.events = w.events.filter(e => e.id !== 'A');
+  // Core applies nothing more once the resume has gone out, so A still shows `ready`.
+  w.onSend = sent => { if (sent.id === 'A') { w.onSend = null; w.coreLags = true; } };
+  await w.endPause();
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.items.A.status, 'ready');
+  w.events.push(...late);
+  await w.settle();
+  assert.equal(w.sentTo('A').length, 2, 'the stale arrival dispatches nothing');
+  w.applyCommands();
+  await w.quiet();
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.items.A.status, 'in-progress');
+});
