@@ -1307,7 +1307,7 @@ class PassRecord(models.Model):
 # the request. Written by `store.py`'s thread functions only; the checkout
 # lock is also removed through the admin (REQ-13).
 
-THREAD_STEP_OUTCOMES = ('completed', 'failed', 'cancelled')
+THREAD_STEP_OUTCOMES = ('completed', 'failed', 'cancelled', 'limited')
 
 
 class ProjectToken(models.Model):
