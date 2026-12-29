@@ -13,11 +13,14 @@ The library's git portion — Agent Document Access REQ-02, REQ-13, REQ-16.
 
 ``git branch`` lists ``main`` and ``work`` and nothing else.
 
-**One git operation at a time** (REQ-16). Saves, merges, the import and the
-reconcile pass take ``git_lock``, a PostgreSQL session-level advisory lock
-(``pg_advisory_lock``) on one fixed key. Django gives every thread its own
-database connection, so the lock excludes two threads of one ``gunicorn``
-worker as well as two workers, ``library_import`` and ``library_reconcile``.
+**One git operation at a time** (REQ-16). Saves, merges and the import take
+``git_lock``, a PostgreSQL session-level advisory lock (``pg_advisory_lock``)
+on one fixed key. Django gives every thread its own database connection, so
+the lock excludes two threads of one ``gunicorn`` worker as well as two
+workers, ``library_import`` and ``library_reconcile``. The reconcile pass
+(REQ-19) reads ``main`` without the lock, so it delays no save and no merge;
+it takes the lock only for a document whose commit differs, one document at
+a time, to read the record and the commit again before it announces.
 
 **Which repository git reads** (REQ-02, REQ-16). Core never lets git find
 the repository from a directory: every call names the git directory and the
@@ -293,8 +296,9 @@ def commit_message(subject: str, actor: str, *, on_behalf_of: str | None = None)
 
 @contextlib.contextmanager
 def git_lock():
-    """The one lock saves, merges, the import and the reconcile pass take in
-    turn (REQ-16). See the module docstring."""
+    """The one lock saves, merges and the import take in turn (REQ-16); the
+    reconcile pass takes it only to announce one document whose commit
+    differs. See the module docstring."""
     with connection.cursor() as cursor:
         cursor.execute('SELECT pg_advisory_lock(%s)', [LOCK_KEY])
     try:

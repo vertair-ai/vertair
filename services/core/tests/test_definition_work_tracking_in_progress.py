@@ -348,7 +348,7 @@ def test_the_in_progress_pass_runs_every_iteration_and_the_git_pass_only_when_it
             raise StopLoop
 
     monkeypatch.setattr(library_reconcile, 'time', SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
-    monkeypatch.setattr(library_reconcile, 'reconcile_pass', lambda: git_passes.append(1) or (0, 0))
+    monkeypatch.setattr(library_reconcile, 'reconcile_pass', lambda seen=None: git_passes.append(1) or (0, 0))
     real = in_progress.reconcile_pass
     monkeypatch.setattr(in_progress, 'reconcile_pass', lambda: progress_passes.append(1) or real())
 
