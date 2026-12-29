@@ -253,8 +253,13 @@ export interface TurnSpec {
 }
 
 export interface TurnResult {
-  outcome: 'completed' | 'failed' | 'cancelled';
+  // `limited` (Quota-Aware Dispatch REQ-02): the harness stopped at a usage
+  // limit that the binding's entry recognises.
+  outcome: 'completed' | 'failed' | 'cancelled' | 'limited';
   reason?: string;
+  // A limited turn's reset time, UTC in ISO 8601: absent when the harness gave
+  // none that is a whole number of seconds and can be a date.
+  resetAt?: string;
   diagnostic?: string;
   // The agent's final text, read from the structured output by the
   // binding's entry (Quota-Aware Dispatch REQ-01), within the record's limit.
@@ -310,6 +315,31 @@ function messageOf(reading: OutputReading, stderr: string): string {
     return text === reading.tail ? trimmed.slice(-DIAGNOSTIC_LIMIT) : trimmed.slice(0, DIAGNOSTIC_LIMIT);
   }
   return '';
+}
+
+// The reset time of a limit stop (Quota-Aware Dispatch REQ-03), as UTC in
+// ISO 8601, from whole seconds since the epoch: null when it is not a whole
+// number or cannot be a date. It is not compared with the present, and no
+// default applies here.
+function resetTime(value: unknown): string | null {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return null;
+  const date = new Date(value * 1000);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+// The result of a turn that the harness ended by itself, or that was killed,
+// once its output says whether it stopped at a limit (REQ-02): `limited` when
+// the binding's four conditions hold, whatever the exit status; `failed` with
+// `limit_unrecognised` when the main agent's last message has the limit's
+// error and the information does not prove the limit, even at exit 0. The
+// runtime's own cancel and a failed write never come here.
+function judged(r: TurnResult, reading: OutputReading, stderr: string): TurnResult {
+  if (!reading.limit.stop) return r;
+  if (reading.limit.recognised) {
+    const resetAt = resetTime(reading.limit.reset);
+    return { outcome: 'limited', output: '', pid: r.pid, ...(resetAt === null ? {} : { resetAt }) };
+  }
+  return { ...r, outcome: 'failed', reason: 'limit_unrecognised', diagnostic: r.diagnostic ?? (messageOf(reading, stderr) || undefined) };
 }
 
 // The exit status the init program gives for a harness that SIGKILL ended.
@@ -469,7 +499,15 @@ export function runTurn(spec: TurnSpec): Turn {
               if (dropped) note(`${dropped} bytes of output after the turn was ended were not kept`);
               try { fs.closeSync(out); } catch { /* closed */ }
             }
-            const { text, answer, events } = read();
+            const reading = read();
+            const { text, answer, events } = reading;
+            // REQ-02: a failed turn's raw lines go to this process's log,
+            // never to the step, its diagnostic or a comment.
+            if (r.outcome === 'failed' && pid !== undefined) {
+              for (const line of reading.raw) {
+                console.error(`[runtime] The failed turn on ${spec.threadId} (harness version ${reading.version ?? 'unknown'}) printed: ${line}`);
+              }
+            }
             resolve({
               result: { ...r, output: withinRecord(text), textUnread: text === '', answer, events },
               left: unconfirmed,
@@ -579,18 +617,18 @@ export function runTurn(spec: TurnSpec): Turn {
             endWith('killed', () => {
               const said = lastWords();
               const killed = signal === null || signal === 'SIGKILL';
-              return {
+              return judged({
                 outcome: 'failed', reason: `exit_code_${code ?? signal}`, output: '', pid,
                 diagnostic: (killed ? 'the session was killed (SIGKILL); exhausted memory is the usual cause' : `the session was ended by ${signal}`)
                   + (said ? `. It last wrote: ${said}` : ''),
-              };
+              }, read(), stderr);
             });
           });
           child.on('close', (code: number | null) => {
             markClosed();
             if (cancelled || ending) return; // the process walk ends the turn
-            if (code === 0) finish({ outcome: 'completed', output: '', pid });
-            else finish({ outcome: 'failed', reason: `exit_code_${code ?? 'unknown'}`, diagnostic: lastWords(), output: '', pid });
+            if (code === 0) finish(judged({ outcome: 'completed', output: '', pid }, read(), stderr));
+            else finish(judged({ outcome: 'failed', reason: `exit_code_${code ?? 'unknown'}`, diagnostic: lastWords(), output: '', pid }, read(), stderr));
           });
           onCancel = () => {
             note(`Cancelled (${cancelled}); output after this point is not kept`);
