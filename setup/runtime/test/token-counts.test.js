@@ -29,8 +29,6 @@ delete process.env.VERTAIR_SESSION_LAUNCHER;
 
 const harness = harnessHome();
 assert.ok(fs.existsSync(path.join(harness.bin, HARNESS_COMMAND)));
-process.env.PATH = `${harness.bin}:${process.env.PATH}`;
-process.env.TEST_RECORD = harness.record;
 const home = tempDir('token-counts-');
 after(() => {
   fs.rmSync(home, { recursive: true, force: true });
@@ -70,7 +68,11 @@ async function turnOf(body, { entry = ENTRY, tools = ['read-file'], env = {}, la
   turns += 1;
   const threadId = `TOKENS-${process.pid}-${turns}`;
   const saved = {};
-  for (const [key, value] of Object.entries(env)) { saved[key] = process.env[key]; process.env[key] = value; }
+  // This file's stand-in is on PATH only while its own turn runs: index.js
+  // imports every test file into one process, and limit-turn.test.js has
+  // another stand-in for the same command.
+  const own = { PATH: `${harness.bin}:${process.env.PATH}`, TEST_RECORD: harness.record, ...env };
+  for (const [key, value] of Object.entries(own)) { saved[key] = process.env[key]; process.env[key] = value; }
   const error = console.error;
   console.error = () => {};
   try {
