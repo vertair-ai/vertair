@@ -138,3 +138,174 @@ each('Q4.2 the item\'s history shows no failed, its dependents do not move, and 
   assert.equal(w.sentTo('C').length, 0);
   assert.equal(w.sentTo('B').length, 0);
 });
+
+// ---------------------------------------------------------------------------
+// 3. Each kind of stopped dispatch goes out again with the right prompt
+// ---------------------------------------------------------------------------
+
+const isTaskPrompt = prompt => prompt.includes('### Acceptance Criteria') && !prompt.includes('## RESUME POINT');
+const isResumePrompt = prompt => prompt.includes('This ticket was parked, and a person resumed it.');
+const latestDispatch = id => w.flights()[id].latestDispatch;
+
+// The item goes out again after the reset, moves to `in-progress`, and the
+// resume has a dispatch id of its own.
+async function resumesOnce(id, before) {
+  await w.endPause();
+  await w.quiet();
+  assert.equal(w.sentTo(id).length, before + 1);
+  assert.equal(w.items[id].status, 'in-progress');
+  const latest = latestDispatch(id);
+  assert.notEqual(latest.dispatchId, latest.limitedDispatch);
+  assert.equal(w.holds()[id], undefined);
+  return w.sentTo(id).at(-1).prompt;
+}
+
+each('Q4.3 a stopped first arrival gets the task prompt, moves to in-progress, and has a dispatch id of its own', async () => {
+  await stopped();
+  const prompt = await resumesOnce('A', 1);
+  assert.ok(isTaskPrompt(prompt), prompt);
+  assert.ok(!prompt.includes('BLOCKED marker'), 'not the prompt for a cleared block');
+  assert.deepEqual(refused(), []);
+});
+
+// Item A, which has a Task, parked and resumed by a person, and dispatched by that Resume.
+async function resumedByAPerson() {
+  await building('A');
+  w.move('A', 'needs-clarification', 'system');
+  w.parking.A = { parked: { cause: 'no-verdict-pr', causeKey: 'k-1', reason: 'r', parkedAt: new Date().toISOString(), pullRequest: 'https://github.com/acme/app/pull/1' }, lastCleared: null, keys: ['k-1'], moved: true };
+  await w.settle();
+  w.resume('A');
+  await w.settle();
+  assert.equal(w.sentTo('A').length, 2);
+  assert.ok(isResumePrompt(w.sentTo('A').at(-1).prompt));
+  w.startTurn('A');
+}
+
+each('Q4.3 a stopped Resume gets the prompt of a Resume', async () => {
+  await resumedByAPerson();
+  await w.limited('A');
+  const prompt = await resumesOnce('A', 2);
+  assert.ok(isResumePrompt(prompt), prompt);
+});
+
+// ---------------------------------------------------------------------------
+// 4. Two limits in a row keep the first prompt
+// ---------------------------------------------------------------------------
+
+each('Q4.4 a resume that stops at the limit twice still gets the first dispatch\'s prompt', async () => {
+  await resumedByAPerson();
+  const first = latestDispatch('A').dispatchId;
+  await w.limited('A');
+  await resumesOnce('A', 2);
+  w.startTurn('A');
+  await w.limited('A');
+  assert.equal(w.holds().A.resumes, first);
+  const prompt = await resumesOnce('A', 3);
+  assert.ok(isResumePrompt(prompt), prompt);
+  assert.equal(latestDispatch('A').resumes, first);
+});
+
+// ---------------------------------------------------------------------------
+// 7. The event of the limit's move gives one dispatch in all
+// ---------------------------------------------------------------------------
+
+each('Q4.7 the event of the limit\'s move, handled before the resume, gives one dispatch in all', async () => {
+  await stopped();
+  await resumesOnce('A', 1);
+  await w.quiet();
+  assert.equal(w.sentTo('A').length, 2);
+});
+
+each('Q4.7 the event of the limit\'s move, handled after the resume, gives one dispatch in all', async () => {
+  await building('A');
+  await w.deliver(w.limitReport('A'), { settle: false });
+  const late = w.events.splice(0);
+  assert.ok(late.length > 0, 'the move has its event');
+  await w.endPause();
+  assert.equal(w.sentTo('A').length, 2);
+  w.events.push(...late);
+  await w.quiet();
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.items.A.status, 'in-progress');
+});
+
+// ---------------------------------------------------------------------------
+// 9. A person's move to `in-progress` ends the hold
+// ---------------------------------------------------------------------------
+
+each('Q4.9 a person who moves the item to in-progress during the pause, after the limit\'s move to ready, ends the hold, and the item is not moved back', async () => {
+  await stopped();
+  assert.equal(w.items.A.status, 'ready');
+  w.move('A', 'in-progress', 'a-person');
+  await w.quiet();
+  assert.equal(w.holds().A, undefined);
+  await w.endPause();
+  await w.quiet();
+  assert.equal(w.items.A.status, 'in-progress');
+  assert.equal(w.statuses('A').at(-1), 'in-progress');
+  assert.equal(w.statuses('A').filter(s => s === 'ready').length, 2);
+  assert.equal(w.sentTo('A').length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// 13. A `done` item or an older dispatch only pauses the project
+// ---------------------------------------------------------------------------
+
+each('Q4.13 a limit report for a done item changes no status and pauses the project', async () => {
+  await building('A');
+  w.move('A', 'done');
+  await w.settle();
+  const rows = w.statuses('A').length;
+  await w.limited('A');
+  await w.quiet();
+  assert.equal(w.items.A.status, 'done');
+  assert.equal(w.statuses('A').length, rows);
+  assert.ok(w.pause(), 'the project pauses');
+  assert.equal(w.holds().A, undefined);
+  assert.equal(limitComments('A').length, 0);
+});
+
+each('Q4.13 a limit report for a dispatch that is not the latest changes no status and pauses the project', async () => {
+  await building('A');
+  const old = w.sentTo('A')[0].envelopeId;
+  w.move('A', 'ready');
+  await w.settle();
+  assert.equal(w.sentTo('A').length, 2);
+  const rows = w.statuses('A').length;
+  await w.limited('A', { correlationId: old });
+  await w.quiet();
+  assert.equal(w.items.A.status, 'in-progress');
+  assert.equal(w.statuses('A').length, rows);
+  assert.ok(w.pause(), 'the project pauses');
+  assert.equal(w.holds().A, undefined);
+  assert.equal(limitComments('A').length, 0);
+  assert.equal(w.sentTo('A').length, 2);
+});
+
+// ---------------------------------------------------------------------------
+// 14. An open blocker gives one hold with both reasons
+// ---------------------------------------------------------------------------
+
+each('Q4.14 an item with a new open blocker keeps its status, has one hold with both reasons, and is dispatched once after the reset and after its blocker is done', async () => {
+  await building('A');
+  w.add('X', { status: 'in-progress', assignee_agent_id: 'a-person-agent' });
+  const link = { link_type: 'blocks', from_work_item_id: 'X', to_work_item_id: 'A' };
+  w.items.A.links.push(link);
+  w.items.X.links.push(link);
+  await w.settle();
+  await w.limited('A');
+  await w.quiet();
+  assert.equal(w.items.A.status, 'in-progress');
+  const holds = w.holds();
+  assert.deepEqual(Object.keys(holds), ['A']);
+  assert.deepEqual(holds.A.reasons.map(r => r.kind).sort(), ['blocker', 'usage-limit']);
+  assert.equal(limitComments('A').length, 1);
+  await w.endPause();
+  await w.quiet();
+  assert.equal(w.sentTo('A').length, 1, 'still blocked after the reset');
+  w.move('X', 'done');
+  await w.quiet();
+  assert.equal(w.sentTo('A').length, 2);
+  await w.quiet();
+  assert.equal(w.sentTo('A').length, 2);
+});

@@ -372,9 +372,9 @@ function world(t) {
     correlationId: correlationId || w.sentTo(id).at(-1).envelopeId,
     payload: { status: 'limited', resetAt, ticket_key: id, agent_name: agent },
   });
-  w.deliver = async report => {
+  w.deliver = async (report, { settle = true } = {}) => {
     const answer = await dispatchGatewayOperation(structuredClone(report), PROJECT);
-    if (!w.stopped) await w.settle();
+    if (settle && !w.stopped) await w.settle();
     return answer;
   };
   w.limited = (id, options) => {
