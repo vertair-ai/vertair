@@ -280,6 +280,10 @@ function world(t) {
     const message = envelope.payload;
     w.sent.push({ id: message.taskId, prompt: message.parts[0].text, envelopeId: envelope.messageId });
     (w.archive[message.taskId] = w.archive[message.taskId] || []).push({ messageId: message.messageId, direction: 'dispatch', timestamp: now(), metadata: message.metadata, message, envelope });
+    // `w.onSend(sent)` runs as the dispatch reaches the agent, and ScrumMaster
+    // goes on only after what it answers has settled: a session that reports
+    // at once, before the dispatch's own move.
+    return w.onSend ? w.onSend(w.sent.at(-1)) : undefined;
   };
   const client = {
     async set(key, value, opts = {}) {
@@ -301,7 +305,7 @@ function world(t) {
       if (w.redis.has(idemKey)) return null;
       w.redis.set(idemKey, messageId);
       w.expiry.set(idemKey, Date.now() + Number(ttlSeconds) * 1000);
-      publish(fromStreamFields({ [pairs[0]]: pairs[1] }));
+      await publish(fromStreamFields({ [pairs[0]]: pairs[1] }));
       return '1-0';
     },
   };
@@ -335,6 +339,7 @@ function world(t) {
     w.stopped = false;
     w.stopAfter = null;
     w.stopAfterWrite = null;
+    w.onSend = null;
     admission._reset();
     taskStore._reset();
     _resetOffers();

@@ -9,7 +9,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { w, world, building, PROJECT } = require('./support/verificationWorld');
+const { w, world, building } = require('./support/verificationWorld');
+const { handleBlockedClearedSideEffect } = require('../src/dispatchConsumer');
 
 // The two write modes that Core reports for a project. In the second, a move
 // comes back with the tracker's event as its actor, so ScrumMaster must know
@@ -18,7 +19,7 @@ const MODES = [
   { name: 'local', set: () => { w.mode = 'local'; } },
   { name: 'jira', set: () => { w.mode = 'jira'; w.trackerActor = payload => `tracker-webhook:${payload.workItemId}`; } },
 ];
-function each(title, fn, options = {}) {
+function each(title, fn, options = { timeout: 20000 }) {
   for (const mode of MODES) {
     test(`${title} [${mode.name}]`, options, async t => {
       world(t);
@@ -308,4 +309,155 @@ each('Q4.14 an item with a new open blocker keeps its status, has one hold with 
   assert.equal(w.sentTo('A').length, 2);
   await w.quiet();
   assert.equal(w.sentTo('A').length, 2);
+});
+
+// ---------------------------------------------------------------------------
+// 3 and 5. Re-prompts: a stopped re-prompt, and a silent resume
+// ---------------------------------------------------------------------------
+
+const LAST_SESSION = '## YOUR LAST SESSION DID NOT REPORT';
+// The session of the item's newest dispatch ends `completed` with nothing submitted.
+async function silent(id = 'A') {
+  w.endTurn(id);
+  await w.report(id, 'completed');
+  await w.quiet();
+}
+
+each('Q4.3 a stopped re-prompt goes out again with the section about the last session, and moves to in-progress', async () => {
+  await building('A');
+  await silent();
+  assert.equal(w.sentTo('A').length, 2, 'the silent session is re-prompted');
+  assert.ok(w.sentTo('A')[1].prompt.includes(LAST_SESSION));
+  w.startTurn('A');
+  await w.limited('A');
+  const prompt = await resumesOnce('A', 2);
+  assert.ok(prompt.includes(LAST_SESSION), prompt);
+  assert.ok(prompt.includes('### Acceptance Criteria'), 'the prompt of the ended first arrival');
+});
+
+each('Q4.5 a resume whose session is silent is re-prompted once, with the first dispatch\'s prompt and the section about the last session', async () => {
+  await stopped();
+  await resumesOnce('A', 1);
+  w.startTurn('A');
+  await silent();
+  assert.equal(w.sentTo('A').length, 3);
+  const prompt = w.sentTo('A')[2].prompt;
+  assert.ok(prompt.includes(LAST_SESSION), prompt);
+  assert.ok(prompt.includes('### Acceptance Criteria'), 'the first dispatch\'s prompt');
+  w.startTurn('A');
+  await silent();
+  assert.equal(w.sentTo('A').length, 3, 're-prompted once');
+});
+
+each('Q4.5 when the silent resume was of a re-prompt, a person is asked instead', async () => {
+  await building('A');
+  await silent();
+  w.startTurn('A');
+  await w.limited('A');
+  await resumesOnce('A', 2);
+  w.startTurn('A');
+  await silent();
+  assert.equal(w.sentTo('A').length, 3, 'no second re-prompt');
+  assert.ok(w.parked('A') || w.items.A.status === 'needs-clarification', `a person is asked: ${w.items.A.status}`);
+});
+
+// ---------------------------------------------------------------------------
+// 6. A report before the dispatch's own move to `in-progress`
+// ---------------------------------------------------------------------------
+
+// The next dispatch of `id` is refused at once: its limit report is handed in
+// as the dispatch reaches the agent. Answers the report's handling.
+function refusedAtOnce(id) {
+  let handled = null;
+  w.onSend = sent => {
+    if (sent.id !== id) return;
+    w.onSend = null;
+    handled = w.deliver(w.limitReport(id, { correlationId: sent.envelopeId }), { settle: false });
+    return handled;
+  };
+  return () => handled;
+}
+
+each('Q4.6 a report handled before a first dispatch\'s own move to in-progress leaves the item at ready with its hold', async () => {
+  const handled = refusedAtOnce('A');
+  w.add('A', { status: 'ready' });
+  await w.settle();
+  assert.ok(handled(), 'the report was handed in');
+  await handled();
+  await w.settle();
+  assert.equal(w.items.A.status, 'ready');
+  assert.ok(!w.statuses('A').includes('in-progress'), w.statuses('A').join(' '));
+  assert.ok(w.holds().A, 'the hold stands');
+  await resumesOnce('A', 1);
+});
+
+each('Q4.6 a report handled before a resume\'s own move to in-progress leaves the item at ready with its hold', async () => {
+  await stopped();
+  const handled = refusedAtOnce('A');
+  await w.endPause();
+  assert.ok(handled(), 'the report was handed in');
+  await handled();
+  await w.quiet();
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.items.A.status, 'ready');
+  assert.equal(w.statuses('A').at(-1), 'ready');
+  assert.ok(w.holds().A, 'the hold stands');
+  await resumesOnce('A', 2);
+});
+
+// ---------------------------------------------------------------------------
+// 8. A stop between the resume's move and the hold's removal
+// ---------------------------------------------------------------------------
+
+each('Q4.8 ScrumMaster stopped after the resume\'s move to in-progress and before the removal of its hold leaves the item, after a restart, at in-progress with no hold and one dispatch in all', async () => {
+  await stopped();
+  w.stopAfter = p => p.command === 'transitionStatus' && p.workItemId === 'A' && p.status === 'in-progress';
+  await w.endPause().catch(() => {});
+  assert.ok(w.stopped, 'the stop was reached');
+  assert.equal(w.items.A.status, 'in-progress');
+  w.restart();
+  await w.quiet();
+  await w.quiet();
+  assert.equal(w.items.A.status, 'in-progress');
+  assert.equal(w.holds().A, undefined);
+  assert.equal(w.sentTo('A').length, 2, 'the stopped dispatch and one resume');
+});
+
+// ---------------------------------------------------------------------------
+// 10. A later dispatch already held goes out once
+// ---------------------------------------------------------------------------
+
+each('Q4.10 an item with a later cleared-block dispatch already held returns to ready, and that dispatch goes out once after the reset with its own evidence', async () => {
+  await building('A');
+  // Z's limit pauses the project while A's turn runs.
+  await building('Z');
+  await w.limited('Z');
+  // A's blocker is cleared: a later dispatch, held by the pause.
+  await handleBlockedClearedSideEffect('A', { messageId: 'unblock-A' });
+  await w.settle();
+  assert.equal(w.sentTo('A').length, 1, 'held by the pause');
+  const later = w.holds().A;
+  assert.ok(later, 'the later dispatch is held');
+  assert.equal(later.path, 'cleared-block');
+  // A's first turn then stops at the limit too, and its event is handled after the resume.
+  await w.deliver(w.limitReport('A', { correlationId: w.sentTo('A')[0].envelopeId }), { settle: false });
+  const late = w.events.filter(e => e.id === 'A');
+  w.events = w.events.filter(e => e.id !== 'A');
+  await w.settle();
+  const hold = w.holds().A;
+  assert.equal(w.items.A.status, 'ready');
+  assert.equal(hold.dispatchId, later.dispatchId);
+  assert.equal(hold.path, later.path);
+  assert.deepEqual(hold.evidence, later.evidence);
+  assert.equal(hold.limitedDispatch, w.flights().A.latestDispatch.dispatchId);
+  assert.equal(hold.resumes, undefined);
+  await w.endPause();
+  await w.quiet();
+  assert.equal(w.sentTo('A').length, 2, 'the later dispatch goes out once');
+  assert.ok(w.sentTo('A')[1].prompt.includes('BLOCKED marker'), 'with its own prompt, for a cleared block');
+  assert.equal(w.items.A.status, 'in-progress');
+  w.events.push(...late);
+  await w.quiet();
+  assert.equal(w.sentTo('A').length, 2, 'the late event adds none');
+  assert.equal(w.items.A.status, 'in-progress');
 });
