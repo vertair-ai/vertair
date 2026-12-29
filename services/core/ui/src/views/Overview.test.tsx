@@ -23,6 +23,15 @@ function stubActivity(api: MockApi, rows: Record<string, unknown[]> = {}, refusa
     const project = decodeURIComponent(m[1]);
     return refusals[project] ?? { status: 200, body: { activity: rows[project] ?? [] } };
   });
+  stubPause(api);
+}
+/** Answers each project's dispatch pause read (C2's contract) with `answers`' answer for that project, or with no pause and nothing held. */
+function stubPause(api: MockApi, answers: Record<string, { status: number; body: unknown }> = {}) {
+  api.on((req) => {
+    const m = /^\/api\/projects\/([^/]+)\/dispatch-pause$/.exec(req.path);
+    if (m === null || req.method !== 'GET') return undefined;
+    return answers[decodeURIComponent(m[1])] ?? { status: 200, body: { pause: null, held: 0 } };
+  });
 }
 const st = (status: string | null): DocumentStatus => ({ id: '', documentType: 'PRD', status, statusHistory: [], contentHint: null });
 
@@ -188,9 +197,10 @@ test('a null branch and a null stage leave them out, and a null or partial detai
 });
 
 test('a kind the view does not know shows its name and time, and nothing of its detail', async () => {
-  const { card } = await activityOf({ alpha: [row('k1', { reference: 'https://git.example/pull/15', note: 'secret words' }, 'dispatch-paused')] });
+  // Quota-Aware Dispatch REQ-07 gives dispatch-paused a sentence, so the unknown kind is another one.
+  const { card } = await activityOf({ alpha: [row('k1', { reference: 'https://git.example/pull/15', note: 'secret words' }, 'something-new')] });
   const [k] = entries(await card('alpha'));
-  expect(k).toHaveTextContent('dispatch-paused');
+  expect(k).toHaveTextContent('something-new');
   expect(k.querySelector('time')).toHaveAttribute('dateTime', '2026-12-25T10:00:00Z');
   expect(k).not.toHaveTextContent('secret words');
   expect(k).not.toHaveTextContent('pull/15');
@@ -240,4 +250,110 @@ test("each project's activity is read once, by its encoded name", async () => {
   await card('beta');
   const reads = api.requests.filter((r) => r.path.includes('/activity')).map((r) => r.path).sort();
   expect(reads).toEqual(['/api/projects/alpha/activity', '/api/projects/beta/activity']);
+});
+
+// Quota-Aware Dispatch REQ-07, the overview: each project's dispatch pause, with C2's answer as the fixture, and the two activity rows.
+
+const RESET = '2026-12-29T15:30:00Z';
+const STARTED = '2026-12-29T10:00:00Z';
+const ok = (body: unknown) => ({ status: 200, body });
+
+/** Opens the overview with each project's pause answered as given; resolves the project's card once its activity has settled. */
+async function pauseOf(answers: Record<string, { status: number; body: unknown }>) {
+  const api = mockApi({ username: 'alice', workItems: ITEMS });
+  stubPause(api, answers); // before stubActivity's own pause answer, which is the default
+  stubActivity(api);
+  renderApp('#/overview');
+  const card = async (project: string) => {
+    const scope = await screen.findByRole('article', { name: `Project ${project}` });
+    await waitFor(() => expect(within(scope).queryByText('Loading…')).not.toBeInTheDocument());
+    return scope;
+  };
+  return { api, card };
+}
+
+test('a pause shows on its card with the reset time in the reader\'s zone and the held count, and not on the other card', async () => {
+  const { card } = await pauseOf({ alpha: ok({ pause: { startedAt: STARTED, resetAt: RESET }, held: 3 }) });
+  const alpha = await card('alpha');
+  const pause = await waitFor(() => {
+    const p = alpha.querySelector('[data-pause]');
+    expect(p).not.toBeNull();
+    return p as HTMLElement;
+  });
+  expect(pause).toHaveTextContent(`Dispatch is paused until ${new Date(RESET).toLocaleString()}. 3 items are held.`);
+  expect(pause.querySelector('time')).toHaveAttribute('dateTime', RESET);
+  expect(within(alpha).queryByRole('alert')).not.toBeInTheDocument();
+  const beta = await card('beta');
+  expect(beta.querySelector('[data-pause]')).toBeNull();
+  expect(beta).not.toHaveTextContent('paused');
+});
+
+test('one held item is said in the singular', async () => {
+  const { card } = await pauseOf({ alpha: ok({ pause: { startedAt: STARTED, resetAt: RESET }, held: 1 }) });
+  const alpha = await card('alpha');
+  await waitFor(() => expect(alpha.querySelector('[data-held]')).toHaveTextContent('1 item is held.'));
+});
+
+test('no pause shows nothing about one', async () => {
+  const { api, card } = await pauseOf({ alpha: ok({ pause: null, held: 2 }) });
+  const alpha = await card('alpha');
+  await waitFor(() => expect(api.requests.some((r) => r.path === '/api/projects/alpha/dispatch-pause')).toBe(true));
+  expect(alpha.querySelector('[data-pause]')).toBeNull();
+  expect(alpha).not.toHaveTextContent('paused');
+  expect(alpha).not.toHaveTextContent('held');
+  expect(within(alpha).queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test("a failed pause read shows Core's words in that card as an error, never as no pause, and keeps the counts and the activity", async () => {
+  const { card } = await pauseOf({ alpha: { status: 503, body: { error: 'pause records unreadable' } } });
+  const alpha = await card('alpha');
+  expect(await within(alpha).findByRole('alert')).toHaveTextContent('pause records unreadable');
+  expect(alpha.querySelector('[data-pause]')).toBeNull();
+  expect(within(alpha).getByText('No recent activity.')).toBeInTheDocument();
+  expect(countOf(within(alpha).getByRole('list', { name: 'alpha by status' }), 'ready')).toBe('2');
+  const beta = await card('beta');
+  expect(within(beta).queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('an answer without a held count is shown as an error, not as no pause', async () => {
+  const { card } = await pauseOf({ alpha: ok({ pause: null }) });
+  const alpha = await card('alpha');
+  expect(await within(alpha).findByRole('alert')).toHaveTextContent('held count');
+});
+
+test("each project's pause is read once, by its encoded name", async () => {
+  const { api, card } = await pauseOf({});
+  await card('alpha');
+  await card('beta');
+  await waitFor(() => expect(api.requests.filter((r) => r.path.endsWith('/dispatch-pause'))).toHaveLength(2));
+  const reads = api.requests.filter((r) => r.path.endsWith('/dispatch-pause')).map((r) => r.path).sort();
+  expect(reads).toEqual(['/api/projects/alpha/dispatch-pause', '/api/projects/beta/dispatch-pause']);
+});
+
+test('a dispatch-paused row says dispatch paused until the reset time, and a dispatch-resumed row says it resumed', async () => {
+  const { card } = await activityOf({
+    alpha: [
+      row('p2', { startedAt: STARTED, resetAt: RESET, endedAt: '2026-12-29T15:31:00Z' }, 'dispatch-resumed', '2026-12-29T15:31:00Z'),
+      row('p1', { startedAt: STARTED, resetAt: RESET }, 'dispatch-paused', STARTED),
+    ],
+  });
+  const [resumed, paused] = entries(await card('alpha'));
+  expect(paused).toHaveTextContent(`Dispatch paused until ${new Date(RESET).toLocaleString()}.`);
+  expect(paused.querySelector(`time[datetime="${RESET}"]`)).not.toBeNull();
+  expect(paused.querySelector(`time[datetime="${STARTED}"]`)).not.toBeNull();
+  expect(paused).not.toHaveTextContent('dispatch-paused');
+  expect(resumed).toHaveTextContent('Dispatch resumed.');
+  expect(resumed.querySelector('time')).toHaveAttribute('dateTime', '2026-12-29T15:31:00Z');
+  expect(resumed).not.toHaveTextContent('dispatch-resumed');
+});
+
+test('a pause row whose detail lacks a time still says a sentence and does not break the card', async () => {
+  const { card } = await activityOf({ alpha: [row('q1', {}, 'dispatch-paused'), row('q2', null, 'dispatch-resumed'), row('q3', { resetAt: 7 }, 'dispatch-paused'), deployment] });
+  const alpha = await card('alpha');
+  const [q1, q2, q3, d] = entries(alpha);
+  expect(q1).toHaveTextContent('Dispatch paused.');
+  expect(q2).toHaveTextContent('Dispatch resumed.');
+  expect(q3).toHaveTextContent('Dispatch paused.');
+  expect(d).toHaveTextContent('A deployment was made');
+  expect(within(alpha).queryByRole('alert')).not.toBeInTheDocument();
 });
