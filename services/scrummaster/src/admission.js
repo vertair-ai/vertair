@@ -755,15 +755,16 @@ function admit(requested, grantedTools, attempt) {
       const reasons = await overlappingFlights(full, flights);
       if (reasons.length > 0) return { held: await hold(full, attempt, reasons) };
     }
+    const admittedAt = new Date().toISOString();
     flights[id] = {
       workItemId: id,
       dispatchId: attempt.dispatchId,
-      admittedAt: new Date().toISOString(),
+      admittedAt,
       publishedAt: null,
       writer,
       fromReview: !isRePrompt && baselineStatus(full) === 'in-review',
       statusRowId: newestStatusRowId(full),
-      latestDispatch: await latestDispatchOf(own, attempt, holds[id]),
+      latestDispatch: await latestDispatchOf(own, attempt, holds[id], admittedAt),
       // What a session submitted, and which reports were judged, belong to the
       // item's sessions and not to one flight.
       ...(own && own.submitted ? { submitted: true } : {}),
@@ -781,12 +782,12 @@ function admit(requested, grantedTools, attempt) {
 // newer dispatch is still the item's latest.
 // `limitedDispatch` and `resumes` are the hold's (Quota-Aware Dispatch REQ-04),
 // read before startAdmitted takes it over, and absent when it has none.
-async function latestDispatchOf(flight, { dispatchId, path, evidence }, held) {
+async function latestDispatchOf(flight, { dispatchId, path, evidence }, held, at = new Date().toISOString()) {
   const latest = flight && flight.latestDispatch;
   if (latest && (latest.dispatchId === dispatchId || await wasSent(dispatchId))) return latest;
   const own = held && held.dispatchId === dispatchId ? held : null;
   return {
-    dispatchId, at: new Date().toISOString(), path, evidence: evidence || null,
+    dispatchId, at, path, evidence: evidence || null,
     ...(held && held.limitedDispatch ? { limitedDispatch: held.limitedDispatch } : {}),
     ...(own && own.resumes ? { resumes: own.resumes } : {}),
   };
