@@ -38,6 +38,7 @@ const dispatchContext = require('./dispatchContext');
 const lifecycle = require('./lifecycle');
 const { resolveDispatch } = require('./dispatchResolver');
 const admission = require('./admission');
+const pause = require('./pause');
 const rework = require('./rework');
 const storyChecks = require('./storyChecks');
 const releaseChecks = require('./releaseChecks');
@@ -683,6 +684,10 @@ async function maybeDispatch(workItemId, envelope) {
   if (!full.assignee_agent_id) return;
   if (full.status !== 'ready') return;
 
+  if (await isStaleArrival(full)) {
+    console.log(`[dispatch] ${workItemId}'s arrival at ready is older than its resume after a usage limit — not dispatching`);
+    return;
+  }
   const arrivalId = readyArrivalId(full, envelope);
   if (!(await claimArrival(arrivalId, envelope))) {
     console.log(`[dispatch] ${workItemId}'s arrival at ready (${arrivalId}) is already claimed by another event — not dispatching again`);
@@ -691,11 +696,48 @@ async function maybeDispatch(workItemId, envelope) {
   await dispatchArrival(full, arrivalId);
 }
 
+// Whether an arrival is the event of a limit's own move to `ready`, handled
+// after the resume went out (Quota-Aware Dispatch REQ-04): its status row is
+// older than the item's latest dispatch, and that dispatch came from the hold
+// of a limit stop. Known by the rows' times and the latest dispatch, never by
+// the row's actor. A person's later move to `ready` is newer, and dispatches.
+async function isStaleArrival(full) {
+  const row = statusRowsOf(full).filter(h => h.new_value === 'ready').pop();
+  const flight = (await admission.readFlights(full.project))[String(full.id)];
+  const latest = flight && flight.latestDispatch;
+  return Boolean(row && latest && latest.limitedDispatch && Date.parse(row.occurred_at) < Date.parse(latest.at));
+}
+
+function statusRowsOf(full) {
+  return (full.history || []).filter(h => h.field === 'status');
+}
+
+// The latest dispatch of the item when it is this dispatch and a resume after
+// a usage limit (Quota-Aware Dispatch REQ-04), or null. The gate wrote it
+// before the send, with the hold's `resumes`, path and evidence.
+async function resumeOf(full, dispatchId) {
+  const flight = (await admission.readFlights(full.project))[String(full.id)];
+  const latest = flight && flight.latestDispatch;
+  return latest && latest.dispatchId === dispatchId && latest.resumes ? latest : null;
+}
+
+// The arrival that a limit's move causes, handled before the resume, finds the
+// hold and is held with it, even when the pause has ended and nothing else
+// holds the item. Then the project's held work is offered now, so that the
+// resume does not wait for the timer. The pass is not awaited: the handler of
+// an arrival must not wait for a pass of offers.
+async function offerAfterLimitMove(full, arrivalId, held) {
+  if (!held || !held.limitedDispatch || held.dispatchId === arrivalId) return;
+  if (await pause.readPause(full.project)) return;
+  offerHeldWork(full.project);
+}
+
 // The dispatch of an arrival, for its event and for the offer of its hold.
 async function dispatchArrival(full, arrivalId) {
   // The assignee is looked up after the arrival is claimed, so an absent
   // agent's refusal is keyed by the arrival (Agent Discovery REQ-07).
   const prepared = await prepareDispatch(full, arrivalId, { path: admission.PATHS.ARRIVAL, dispatchId: arrivalId });
+  if (prepared && prepared.held) await offerAfterLimitMove(full, arrivalId, prepared.held);
   if (!prepared || prepared.held) return;
   const { agent, effectiveConfiguration } = prepared;
   await admission.dispatchAdmitted(full, prepared.admission, async () => {
@@ -705,11 +747,20 @@ async function dispatchArrival(full, arrivalId) {
     // Task and dispatchTask registering or reopening it, or two consumers
     // dispatching one work item could both read it as new (I-07).
     const { retrieved, record: memoryRecord } = await dispatchContext.retrieveForDispatch(issueLike);
-    const resumed = await rework.resumedBy(full);
+    // A resume after a usage limit repeats the stopped dispatch's prompt,
+    // chosen from the dispatch whose work it continues (Quota-Aware Dispatch
+    // REQ-04), and built again so that it carries new comments.
+    const resume = await resumeOf(full, arrivalId);
+    const buildResumePrompt = resume
+      ? await endedPrompt(full, issueLike, agent, { endedDispatchId: resume.resumes, path: resume.path, evidence: resume.evidence })
+      : null;
+    const resumed = resume ? null : await rework.resumedBy(full);
     const existingTask = taskStore.getTaskById(issueLike.key);
 
     let promptFactory;
-    if (needsTaskPrompt(full)) {
+    if (buildResumePrompt) {
+      promptFactory = (task, message) => buildResumePrompt(task, message, retrieved);
+    } else if (needsTaskPrompt(full)) {
       // Never the bare unblock prompt, whether this is the story's first
       // dispatch or a later one, such as a redispatch after the Refinement
       // Agent's required fields were filled in.
@@ -863,7 +914,11 @@ async function dispatchRePrompt(full, dispatchId, evidence) {
   const { agent, effectiveConfiguration } = prepared;
   await admission.dispatchAdmitted(full, prepared.admission, async () => {
     const issueLike = await preparedIssueLike(full, prepared);
-    const buildEndedPrompt = await endedPrompt(full, issueLike, agent, evidence);
+    // When the ended dispatch was itself a resume after a usage limit, its
+    // prompt is chosen from the dispatch whose work it continues.
+    const buildEndedPrompt = await endedPrompt(full, issueLike, agent, {
+      ...evidence, endedDispatchId: evidence.resumes || evidence.endedDispatchId,
+    });
     const { retrieved, record: memoryRecord } = await dispatchContext.retrieveForDispatch(issueLike);
     await handlers.dispatchTask(issueLike, agent, {
       dispatchId,
@@ -875,10 +930,12 @@ async function dispatchRePrompt(full, dispatchId, evidence) {
 }
 
 // The prompt that the ended dispatch's path and evidence give, chosen as each
-// path above chooses it.
+// path above chooses it. A person's Resume is read from the status row that the
+// ended arrival's id names, not from the newest row at `ready`, which after a
+// usage limit is the limit's own move (Quota-Aware Dispatch REQ-04).
 async function endedPrompt(full, issueLike, agent, { endedDispatchId, path: endedPath, evidence }) {
   const { ARRIVAL, REWORK, CLEARED_BLOCK } = admission.PATHS;
-  if (endedPath === ARRIVAL && !needsTaskPrompt(full) && await rework.resumedBy(full)) {
+  if (endedPath === ARRIVAL && !needsTaskPrompt(full) && await rework.resumedBy(full, arrivalRowId(full, endedDispatchId))) {
     return (task, message, retrieved) => buildResumedPrompt(issueLike, agent, task, message, { criteria: criteriaOf(full), retrieved });
   }
   if (isVerifyItem(full) || (needsTaskPrompt(full) && [ARRIVAL, REWORK].includes(endedPath)) || (endedPath === ARRIVAL && await startedTask(full, endedDispatchId))) {
@@ -891,6 +948,13 @@ async function endedPrompt(full, issueLike, agent, { endedDispatchId, path: ende
   }
   const retry = endedPath === REWORK ? await returnedWorkEvidence(full) : evidence;
   return (task, message, retrieved) => buildRetryPrompt(issueLike, agent, retry, task, message, retrieved);
+}
+
+// The id of the status row that an arrival's dispatch id names
+// (recordedArrivalId's form), or undefined for an id of another form.
+function arrivalRowId(full, dispatchId) {
+  const prefix = `ready:${full.id}:`;
+  return typeof dispatchId === 'string' && dispatchId.startsWith(prefix) ? dispatchId.slice(prefix.length) : undefined;
 }
 
 // Whether an arrival's dispatch started its item's Task, and so had the full
