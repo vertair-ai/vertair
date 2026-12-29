@@ -9,11 +9,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { w, world, nextId, PROJECT, MINUTE } = require('./support/verificationWorld');
+const { w, world, nextId, building, reports, PROJECT, SECOND, MINUTE } = require('./support/verificationWorld');
 const admission = require('../src/admission');
 const pause = require('../src/pause');
-const { offerHeldWork } = require('../src/dispatchConsumer');
-const { _handleTaskStatus: handleTaskStatus } = require('../src/gateway');
+const { reworkKeyOf } = require('../src/prompt');
+const { offerHeldWork, handleBlockedClearedSideEffect } = require('../src/dispatchConsumer');
+const { _handleTaskStatus: handleTaskStatus, _handlePipelineRetry: handlePipelineRetry } = require('../src/gateway');
 
 // The pause's timers, fired when the clock passes them.
 function timers(t) {
@@ -211,6 +212,226 @@ test('QAD REQ-06: a limit report after the resume starts a new pause, and the it
   assert.ok(!w.items.A.history.some(row => row.field === 'status' && row.new_value === 'failed'));
 });
 
-test.todo('QAD REQ-05: during a pause a rework, a cleared block, a pipeline retry, a conflict redispatch, a re-prompt and a failed-verification dispatch are each held once with one comment naming the reset');
-test.todo('QAD REQ-05: with project P paused, project Q still dispatches (the world configures one project)');
-test.todo('QAD REQ-06: a marked repair is stopped at the limit, and an arrival with a higher priority is held during the pause and stays held behind the repair at the reset');
+// ---------------------------------------------------------------------------
+// REQ-05 and REQ-06 on the six other dispatch paths
+// ---------------------------------------------------------------------------
+
+// Z dispatched, and a usage limit stopping its turn with a reset 30 minutes
+// ahead, so the project pauses while A waits on its path.
+async function pauseByZ() {
+  await building('Z');
+  const resetAt = iso(Date.now() + 30 * MINUTE);
+  w.endTurn('Z', 'limited', { resetAt });
+  await limit('Z', resetAt);
+  assert.equal(pauseOf().resetAt, resetAt);
+  return resetAt;
+}
+
+// The quiet end of a test: no event left, and one more pass of offers.
+async function quiet() {
+  await settleAll();
+  await offerHeldWork(PROJECT);
+  await settleAll();
+}
+
+const namesReset = (id, resetAt) => w.comments(id).filter(body => body.includes(resetAt)).length;
+
+// The attempt on `path` is held by the pause: nothing sent, one hold of that
+// path naming the pause, and one hold comment naming the reset.
+function heldByPause(id, path, resetAt, sent) {
+  assert.equal(sentCount(id), sent, `${path}: not dispatched during the pause`);
+  const hold = holdOf(id);
+  assert.ok(hold, `${path}: held`);
+  assert.equal(hold.path, path);
+  assert.ok(hold.reasons.some(reason => reason.kind === 'usage-limit' && reason.resetAt === resetAt), JSON.stringify(hold.reasons));
+  assert.equal(namesReset(id, resetAt), 1, `${path}: one hold comment that names the reset`);
+}
+
+// The clock past the reset, the pause's own timer firing, and the quiet end.
+async function pastReset(clock, resetAt) {
+  await clock.advance(Date.parse(resetAt) - Date.now() + MINUTE);
+  assert.equal(pauseOf(), null);
+  await quiet();
+}
+
+// After the reset, the attempt went out exactly once and nothing more holds or names it.
+function dispatchedOnce(id, path, resetAt, sent) {
+  assert.equal(sentCount(id), sent + 1, `${path}: dispatched exactly once at the reset`);
+  assert.equal(holdOf(id), undefined, `${path}: no hold is left`);
+  assert.equal(namesReset(id, resetAt), 1, `${path}: no further comment names the reset`);
+}
+
+// A in review with pull request 1, its builder's turn over.
+async function inReview(pullOver) {
+  await building('A');
+  w.records_pr('A', 1);
+  w.pull(1, undefined, pullOver);
+  w.endTurn('A');
+  w.move('A', 'in-review');
+  await w.settle();
+}
+
+async function pathWorld(t) {
+  world(t);
+  const clock = timers(t);
+  await clock.start();
+  return clock;
+}
+
+test('QAD REQ-05, REQ-06 [rework]: a person\'s rework during a pause is held once with one comment naming the reset, and at the reset is dispatched once', async t => {
+  const clock = await pathWorld(t);
+  await inReview();
+  const resetAt = await pauseByZ();
+  w.move('A', 'in-progress');
+  await settleAll();
+  heldByPause('A', 'rework', resetAt, 1);
+  await pastReset(clock, resetAt);
+  dispatchedOnce('A', 'rework', resetAt, 1);
+});
+
+test('QAD REQ-05, REQ-06 [cleared-block]: a cleared block during a pause is held once with one comment naming the reset, and at the reset is dispatched once', async t => {
+  const clock = await pathWorld(t);
+  await building('A');
+  const resetAt = await pauseByZ();
+  await handleBlockedClearedSideEffect('A', { messageId: 'unblock-A' });
+  await settleAll();
+  heldByPause('A', 'cleared-block', resetAt, 1);
+  await pastReset(clock, resetAt);
+  dispatchedOnce('A', 'cleared-block', resetAt, 1);
+  assert.ok(w.sentTo('A').at(-1).prompt.includes('BLOCKED marker'), 'the prompt of a cleared block');
+});
+
+test('QAD REQ-05, REQ-06 [pipeline-retry]: a pipeline retry during a pause is held once with one comment naming the reset, and at the reset is dispatched once', async t => {
+  const clock = await pathWorld(t);
+  await inReview();
+  const resetAt = await pauseByZ();
+  await handlePipelineRetry({
+    type: 'pipeline_retry', workItemId: 'A', build_url: 'https://ci.acme.test/job/PR-1/7/', build_number: 7,
+    failed_stage: 'Unit tests', failure_log: 'expected 404, got 500',
+  }, { messageId: 'retry-1', project: PROJECT }, PROJECT);
+  await settleAll();
+  heldByPause('A', 'pipeline-retry', resetAt, 1);
+  await pastReset(clock, resetAt);
+  dispatchedOnce('A', 'pipeline-retry', resetAt, 1);
+  assert.ok(w.sentTo('A').at(-1).prompt.includes('Failed stage: Unit tests'), 'the prompt of the retry');
+});
+
+test('QAD REQ-05, REQ-06 [conflict]: a conflict redispatch during a pause is held once with one comment naming the reset, and at the reset is dispatched once', async t => {
+  const clock = await pathWorld(t);
+  await inReview({ mergeable: 'CONFLICTING' });
+  const resetAt = await pauseByZ();
+  // The conflict check, past the conflict's grace, finds the pull request conflicting.
+  await w.check(10 * MINUTE);
+  await settleAll();
+  heldByPause('A', 'conflict', resetAt, 1);
+  await pastReset(clock, resetAt);
+  dispatchedOnce('A', 'conflict', resetAt, 1);
+  assert.match(w.sentTo('A').at(-1).prompt, /pull\/1/);
+});
+
+test('QAD REQ-05, REQ-06 [re-prompt]: a re-prompt during a pause is held once with one comment naming the reset, and at the reset is dispatched once', async t => {
+  const clock = await pathWorld(t);
+  await building('A');
+  const resetAt = await pauseByZ();
+  // A's session ends `completed` with nothing submitted.
+  w.endTurn('A');
+  await w.report('A', 'completed');
+  await settleAll();
+  heldByPause('A', 're-prompt', resetAt, 1);
+  await pastReset(clock, resetAt);
+  dispatchedOnce('A', 're-prompt', resetAt, 1);
+  assert.ok(w.sentTo('A').at(-1).prompt.includes('## YOUR LAST SESSION DID NOT REPORT'), 'the prompt of a re-prompt');
+});
+
+test('QAD REQ-05, REQ-06 [failed-verification]: a failed-verification dispatch during a pause is held once with one comment naming the reset, and at the reset is dispatched once', async t => {
+  const clock = await pathWorld(t);
+  await building('A');
+  w.pull(1);
+  await reports();
+  w.endTurn('A');
+  const [verification] = w.verifications();
+  assert.equal(verification.status, 'in-progress');
+  const resetAt = await pauseByZ();
+  // The verifier's turn, long enough after the builder's that its grace is over, fails a criterion.
+  w.offset += 3 * MINUTE;
+  await w.turn(verification.id, 'fail', [
+    { criterion: 'An unknown id answers 404.', verdict: 'fail', proof: 'GET /orders/9 answered 500' },
+    { criterion: 'The list is sorted.', verdict: 'pass', proof: 'sorted output' },
+  ]);
+  await w.checks(2);
+  await settleAll();
+  heldByPause('A', 'failed-verification', resetAt, 1);
+  await pastReset(clock, resetAt);
+  await w.checks(2);
+  await quiet();
+  dispatchedOnce('A', 'failed-verification', resetAt, 1);
+  assert.ok(reworkKeyOf(w.sentTo('A').at(-1).prompt), 'the prompt of a rework');
+});
+
+// ---------------------------------------------------------------------------
+// REQ-05: the pause belongs to its own project
+// ---------------------------------------------------------------------------
+
+test('QAD REQ-05: with project P paused, project Q still dispatches through the real gate, and Q has no pause record', async t => {
+  const clock = await pathWorld(t);
+  const resetAt = await pauseByZ();
+  w.add('B', { status: 'ready' });
+  w.add('Q1', { status: 'ready', project: SECOND });
+  await settleAll();
+  await offerHeldWork(SECOND);
+  await settleAll();
+  assert.equal(sentCount('B'), 0, 'P\'s arrival is held');
+  assert.equal(sentCount('Q1'), 1, 'Q\'s arrival is dispatched');
+  assert.equal(w.redis.get(pause.pauseKey(SECOND)), undefined, 'Q has no pause record');
+  assert.deepEqual(JSON.parse(w.redis.get(admission.recordsKey('holds', SECOND)) || '{}'), {}, 'Q holds nothing');
+  assert.equal(w.comments('Q1').filter(body => body.includes(resetAt)).length, 0);
+  await pastReset(clock, resetAt);
+  await offerHeldWork(SECOND);
+  await settleAll();
+  assert.equal(sentCount('B'), 1);
+  assert.equal(sentCount('Q1'), 1, 'Q\'s arrival is not dispatched again');
+});
+
+// ---------------------------------------------------------------------------
+// REQ-06: a marked repair stopped only by the pause keeps its mark's effect
+// ---------------------------------------------------------------------------
+
+test('QAD REQ-06: a marked repair is stopped at the limit, an arrival with a higher priority is held during the pause, and at the reset the repair is dispatched and the arrival stays held behind it', async t => {
+  const clock = await pathWorld(t);
+  const BUILD = 'https://ci.acme.test/job/dev/41/';
+  // R in review, and the failed integration build's retry dispatching it as the build's repair.
+  await building('R');
+  w.records_pr('R', 1);
+  w.pull(1);
+  w.endTurn('R');
+  w.move('R', 'in-review');
+  await w.settle();
+  await handlePipelineRetry({
+    type: 'pipeline_retry', workItemId: 'R', build_url: BUILD, build_number: 41,
+    failed_stage: 'Integration', failure_log: 'expected 404, got 500',
+  }, { messageId: 'retry-R', project: PROJECT }, PROJECT);
+  await settleAll();
+  assert.equal(sentCount('R'), 2, 'the repair is out');
+  assert.equal(JSON.parse(w.redis.get(admission.recordsKey('repairs', PROJECT))).R.buildUrl, BUILD, 'R carries the mark');
+  // The repair's turn stops at the limit.
+  w.startTurn('R');
+  const resetAt = iso(Date.now() + 30 * MINUTE);
+  w.endTurn('R', 'limited', { resetAt });
+  await limit('R', resetAt);
+  assert.equal(pauseOf().resetAt, resetAt);
+  assert.deepEqual(holdOf('R').reasons.map(reason => reason.kind), ['usage-limit'], 'only the pause holds the repair');
+  // An arrival with a higher priority than the repair's.
+  w.add('B', { status: 'ready', priority: 1 });
+  await settleAll();
+  assert.equal(sentCount('B'), 0);
+  // REQ-05: a repair is named only when neither a blocker nor the pause holds the item.
+  assert.deepEqual(holdOf('B').reasons.map(reason => reason.kind), ['usage-limit']);
+  assert.equal(namesReset('B', resetAt), 1);
+
+  await pastReset(clock, resetAt);
+  assert.equal(sentCount('R'), 3, 'the repair is dispatched once at the reset');
+  assert.equal(holdOf('R'), undefined);
+  assert.equal(sentCount('B'), 0, 'the arrival is not dispatched ahead of the repair');
+  assert.deepEqual(holdOf('B').reasons.map(reason => reason.kind), ['repair'], 'the arrival stays held behind the repair');
+  assert.equal(namesReset('B', resetAt), 1);
+});
