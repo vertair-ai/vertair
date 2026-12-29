@@ -33,6 +33,10 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
   GET  /api/projects/<project>/activity  a project's latest activity, newest
                                       first (Quota-Aware Dispatch REQ-07;
                                       ``library.activity``)
+  GET  /api/projects/<project>/dispatch-pause  a project's present dispatch
+                                      pause and its number of held items
+                                      (Quota-Aware Dispatch REQ-07;
+                                      ``library.dispatch_pause``)
   GET  /api/prototypes                a project's recorded beta and preview URLs
                                       (Prototype View REQ-01; ``library.prototypes``)
   GET  /api/work-items                work items, filtered by ``project``, ``type``,
