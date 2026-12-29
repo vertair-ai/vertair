@@ -27,6 +27,16 @@
 // condition holds and gives the reset time as the harness wrote it; what
 // they mean for the turn is decided in setup/runtime/turn.ts.
 //
+// The counts (Build Cost Telemetry REQ-01), only when the entry has `tokens`:
+// the last closing event's totals for each model, each of the four counts
+// summed over the models. The totals are running totals, so an earlier closing
+// event never counts, and no other event's counts are read. They are unknown,
+// null, when there is no closing event, when its totals are missing, are not
+// an object or name no model, when a model lacks one of the four or has one
+// that is not a whole number of zero or more, and when all four sums are zero:
+// a harness that stops before its first answer prints zeros. An unread count
+// throws nothing and changes no other part of the result.
+//
 // The raw lines: each line that holds a message with an error field, and each
 // that holds limit information whose status is not the entry's `allowed`
 // value, cut to the line limit; with neither, the output's last line. They
@@ -41,6 +51,26 @@ export interface OutputEntry {
   closing: { kind: string; text: Path; isError: Path; answer: Path };
   message: MessageEntry;
   limit?: LimitEntry;
+  tokens?: TokensEntry;
+}
+
+/** Where the closing event holds a turn's counts (Build Cost Telemetry REQ-01). */
+export interface TokensEntry {
+  /** The path in the closing event to its totals: an object with one key for each model. */
+  models: Path;
+  /** These paths start at one model's totals. */
+  input: Path;
+  output: Path;
+  cacheWrite: Path;
+  cacheRead: Path;
+}
+
+/** A turn's four counts, each summed over the models. */
+export interface TokenCounts {
+  input: number;
+  output: number;
+  cacheWrite: number;
+  cacheRead: number;
 }
 
 /** Where the binding says a limit stop and its information are (REQ-02). */
@@ -99,6 +129,8 @@ export interface OutputReading {
   limit: LimitReading;
   /** The raw lines for the runtime's log, each cut to the line limit. Never a diagnostic. */
   raw: string[];
+  /** The last closing event's four counts, summed over its models; null when unknown. */
+  tokens: TokenCounts | null;
 }
 
 export interface OutputReader {
@@ -160,11 +192,31 @@ function messageText(event: Record<string, unknown>, message: MessageEntry): str
   return parts.join('\n');
 }
 
+const COUNTS = ['input', 'output', 'cacheWrite', 'cacheRead'] as const;
+
+/** The four counts of `totals`, the closing event's totals for each model, as `entry` reads them; null when unknown. */
+function tokenCounts(totals: unknown, entry: TokensEntry): TokenCounts | null {
+  if (totals === null || typeof totals !== 'object' || Array.isArray(totals)) return null;
+  const models = Object.values(totals as Record<string, unknown>);
+  if (models.length === 0) return null;
+  const sums: TokenCounts = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
+  for (const model of models) {
+    for (const count of COUNTS) {
+      const value = at(model, entry[count]);
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return null;
+      sums[count] += value;
+    }
+  }
+  if (COUNTS.every(count => sums[count] === 0)) return null;
+  if (!COUNTS.every(count => Number.isSafeInteger(sums[count]))) return null;
+  return sums;
+}
+
 /** A reader that applies `entry` to a turn's output, one line at a time. */
 export function outputReader(entry: OutputEntry, { tailLimit = TAIL_LIMIT }: { tailLimit?: number } = {}): OutputReader {
   let events = 0;
   let version: string | null = null;
-  let closing: { text: string; isError: boolean; answer: unknown } | null = null;
+  let closing: { text: string; isError: boolean; answer: unknown; tokens: TokenCounts | null } | null = null;
   // The main agent's last message, kept only as far as the result needs it:
   // its text when it carries an error, null when it carries none.
   let lastMessageError: string | null = null;
@@ -226,6 +278,7 @@ export function outputReader(entry: OutputEntry, { tailLimit = TAIL_LIMIT }: { t
           text: typeof text === 'string' ? text : '',
           isError: at(event, entry.closing.isError) === true,
           answer: answer === undefined ? null : answer,
+          tokens: entry.tokens === undefined ? null : tokenCounts(at(event, entry.tokens.models), entry.tokens),
         };
       } else if (kind === entry.message.kind) {
         const error = at(event, entry.message.error);
@@ -256,6 +309,7 @@ export function outputReader(entry: OutputEntry, { tailLimit = TAIL_LIMIT }: { t
         events,
         limit: limitReading(),
         raw: raw.length ? [...raw] : (lastLine === '' ? [] : [lastLine]),
+        tokens: closing === null || closing.tokens === null ? null : { ...closing.tokens },
       };
     },
   };

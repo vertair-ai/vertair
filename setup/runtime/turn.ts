@@ -47,7 +47,7 @@ import type { Tree } from './trees.ts';
 import { launchWithSkills, readOutputEntry, sessionCommand } from './launch.ts';
 import type { Launch } from './launch.ts';
 import { outputReader } from './output.ts';
-import type { OutputReading } from './output.ts';
+import type { OutputReading, TokenCounts } from './output.ts';
 import {
   checkVerifierUser, closeWriterTranscripts, commandEnv, removeLeftTurnFiles, shareDispatch, VERIFIER_USER, verifierPrefix, VerifierUserUnavailable,
 } from './verifier-user.ts';
@@ -274,7 +274,16 @@ export interface TurnResult {
   // How many lines of the output were events. Absent when no harness ran.
   events?: number;
   pid?: number;
+  // The turn's four counts (Build Cost Telemetry REQ-01): the reader's, from
+  // the last closing event, once the turn's root process has started, null
+  // when unknown; four zeros when the turn ended before that. Every result
+  // runTurn returns has it; it is optional because other modules build
+  // results of their own.
+  tokens?: TokenCounts | null;
 }
+
+// The counts of a turn that ended before the harness started: it used nothing.
+const noTokens = (): TokenCounts => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
 
 export interface Turn {
   result: Promise<TurnResult>;
@@ -352,6 +361,9 @@ export function runTurn(spec: TurnSpec): Turn {
   // Set once the runtime has begun to end the turn's processes, for whatever
   // reason: that reason decides the result.
   let ending = false;
+  // Set once the turn's root process has started: from then on the harness
+  // counts as started, and the turn's counts are the reader's.
+  let started = false;
   // Set once the turn's root is started: begins the cancel's process walk.
   let onCancel: (() => void) | null = null;
 
@@ -509,7 +521,7 @@ export function runTurn(spec: TurnSpec): Turn {
               }
             }
             resolve({
-              result: { ...r, output: withinRecord(text), textUnread: text === '', answer, events },
+              result: { ...r, output: withinRecord(text), textUnread: text === '', answer, events, tokens: started ? reading.tokens : noTokens() },
               left: unconfirmed,
             });
           };
@@ -596,6 +608,7 @@ export function runTurn(spec: TurnSpec): Turn {
           // A process that could not be started has no id, and no streams
           // either when open files ran out: its `error` event ends the turn.
           if (pid === undefined) return;
+          started = true;
           try {
             workTree?.started(pid);
           } catch (err: any) {
@@ -676,12 +689,16 @@ export function runTurn(spec: TurnSpec): Turn {
         else await workTree.release();
       }
     }
-  })().catch((err: any): TurnResult => {
+  })().then((r: TurnResult): TurnResult => (
+    // A result that finish() did not build ended before the harness started.
+    r.tokens === undefined ? { ...r, tokens: noTokens() } : r
+  ), (err: any): TurnResult => {
     // Concurrent Sessions REQ-06: whatever else goes wrong in a turn is that
-    // turn's failure, reported at once.
+    // turn's failure, reported at once. Its counts are unknown once the
+    // harness has started.
     ended = true;
     console.error(`[runtime] The turn on ${spec.threadId} failed: ${err.message}`);
-    return { outcome: 'failed', reason: 'turn_error', diagnostic: err.message, output: '' };
+    return { outcome: 'failed', reason: 'turn_error', diagnostic: err.message, output: '', tokens: started ? null : noTokens() };
   });
 
   return { result, cancel };

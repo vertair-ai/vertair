@@ -83,18 +83,52 @@ export const HARNESS_COMMAND = /return \{ file: '([^']+)', args: launch\.args \}
 // The events a stand-in prints for an ordinary answer, shared by the
 // conformance stand-in (setup/runtime/conformance/support.js): the harness's
 // structured format, one event per line. `answer`, when given, is a decision
-// turn's answer on the closing event.
+// turn's answer on the closing event. A `STUB tokens <base64>` directive in
+// the stand-in's prompt (Build Cost Telemetry REQ-01), which tokensDirective()
+// below builds, gives the closing event its totals for each model: the decoded
+// text is printed unchanged. Without it the closing event holds no totals.
+// The stand-in defines `prompt` before these lines.
 export const STAND_IN_EVENTS = `
-function answerEvents(text, answer) {
+function stubTotals() {
+  const found = /STUB tokens ([A-Za-z0-9+/=]+)/.exec(prompt);
+  return found ? JSON.parse(Buffer.from(found[1], 'base64').toString('utf8')) : undefined;
+}
+function answerEvents(text, answer, totals = stubTotals()) {
   const events = [
     { type: 'system', subtype: 'init', claude_code_version: '0.0.0-stand-in' },
     { type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text }] } },
     { type: 'result', subtype: 'success', is_error: false, result: text,
-      ...(answer === undefined ? {} : { structured_output: answer }) },
+      ...(answer === undefined ? {} : { structured_output: answer }),
+      ...(totals === undefined ? {} : { modelUsage: totals }) },
   ];
   return events.map(event => JSON.stringify(event) + '\\n').join('');
 }
 `;
+
+// The closing event's totals for each model in the harness's own format
+// (Build Cost Telemetry REQ-01), from plain numbers: `models` holds one or two
+// models, each `{ input, output, cacheWrite, cacheRead }`. A count left out is
+// left out, and one that is not a number is printed as it is given. This file
+// is the only one outside setup/binding/ that spells the harness's count
+// fields.
+export function harnessTotals(models) {
+  const fields = { input: 'inputTokens', output: 'outputTokens', cacheWrite: 'cacheCreationInputTokens', cacheRead: 'cacheReadInputTokens' };
+  const totals = {};
+  for (const [model, counts] of Object.entries(models)) {
+    // Fields the reader does not read, as the harness prints them beside the counts.
+    totals[model] = { webSearchRequests: 0, costUSD: 0 };
+    for (const [count, field] of Object.entries(fields)) {
+      if (count in counts) totals[model][field] = counts[count];
+    }
+  }
+  return totals;
+}
+
+// The `STUB tokens <base64>` directive that sets the stand-in's closing totals:
+// `models` as harnessTotals() takes it, or totals already in the harness's
+// format when `raw` is true.
+export const tokensDirective = (models, { raw = false } = {}) =>
+  `STUB tokens ${Buffer.from(JSON.stringify(raw ? models : harnessTotals(models))).toString('base64')}`;
 
 // The lines given, one per line, as a `STUB events` (or `DO events`)
 // directive's value.
@@ -128,6 +162,8 @@ export const RECORDED_FAILURE = {
 //   STUB events <b64> print the decoded lines as they are, in place of its
 //                     ordinary output
 //   STUB stderr <b64> print the decoded text on standard error
+//   STUB tokens <b64> give the closing event of its ordinary output the
+//                     decoded totals for each model (tokensDirective())
 // Its ordinary output is the harness's structured format (Quota-Aware
 // Dispatch REQ-01): a first event naming a version, the agent's message, and
 // a closing event whose text is "stub output for <task id>".
