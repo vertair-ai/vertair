@@ -114,6 +114,14 @@ def comments(item_id):
     return list(WorkItemComment.objects.filter(work_item_id=item_id).order_by('created_at'))
 
 
+def comments_but_the_run_report(item_id):
+    """The item's comments without the run report (Build Cost Telemetry
+    REQ-05), which a story whose subtasks have all ended gets too. It is told
+    by its source message id."""
+    return [comment for comment in comments(item_id)
+            if not (comment.source_message_id or '').startswith('run-report:')]
+
+
 def failures(item_id):
     return WebhookFailure.objects.filter(work_item_id=item_id).count()
 
@@ -434,7 +442,8 @@ def test_req05_a_decision_task_counts_like_any_other_child(clean_db):
 
     move(decision, 'done')
     assert status(story) == 'in-progress'
-    assert 'The work of this story is done' in comments(story)[0].body, 'the decision was the last child'
+    assert 'The work of this story is done' in comments_but_the_run_report(story)[0].body, \
+        'the decision was the last child'
 
 
 @pytest.mark.parametrize('closed', ['cancelled', 'failed'])
@@ -647,7 +656,7 @@ def test_req09_an_upgrade_changes_no_status_and_a_persons_move_then_applies_the_
 
     move(waiting, 'done')
     assert status(story) == 'in-progress'
-    assert 'The work of this story is done' in comments(story)[0].body
+    assert 'The work of this story is done' in comments_but_the_run_report(story)[0].body
     assert status(accepted) == 'done'
 
 

@@ -195,30 +195,53 @@ def test_req08_the_database_allows_one_open_marker_for_an_item_and_one_row_for_a
 
 # --------------------------------------------------------------- both or neither
 
-@pytest.mark.parametrize('stop', ['before the comment', 'after the comment'])
+@pytest.mark.parametrize('stop', ['before the comment', 'after the comment', 'after the status'])
 def test_req08_core_stopped_during_the_write_leaves_neither_and_the_redelivery_writes_both(
         transactional_db, monkeypatch, stop):
     item = new_item(status='in-progress')
     envelope = command('park', item, cause='rework-exhausted', causeKey='v1', reason='r', comment='c',
                        newStatus='needs-clarification')
-    real = store.append_comment
+    # The comment comes before the status, so the third case proves that the
+    # status rolls back with the comment and the marker.
+    name = 'transition_status' if stop == 'after the status' else 'append_comment'
+    real = getattr(store, name)
 
     class Stopped(BaseException):
         pass
 
     def stopping(*args, **kwargs):
-        if stop == 'after the comment':
+        if stop != 'before the comment':
             real(*args, **kwargs)
         raise Stopped
 
     with monkeypatch.context() as patched:
-        patched.setattr(store, 'append_comment', stopping)
+        patched.setattr(store, name, stopping)
         with pytest.raises(Stopped):
             handle_command(envelope)
     assert marker(item) is None and comments(item) == [] and status_of(item) == 'in-progress'
 
     handle_command(envelope)
     assert marker(item) is not None and len(comments(item)) == 1 and status_of(item) == 'needs-clarification'
+
+
+# --------------------------------------------------------------- the run report
+
+def test_req08_a_parked_last_subtask_gives_its_story_one_report_with_the_parking_comment_as_its_reason(db):
+    # Build Cost Telemetry REQ-05: the parking comment is written before the
+    # status, so the report that the status change writes holds it.
+    story = new_story()
+    new_item(type='subtask', status='done', parentId=story)
+    last = new_item(type='subtask', status='in-progress', parentId=story)
+
+    park(last, newStatus='needs-clarification')
+
+    [report] = WorkItemComment.objects.filter(work_item_id=story, source_message_id__startswith='run-report:')
+    assert report.author == 'system'
+    assert 'needs-clarification: Parked: v1.' in report.body
+    [parking_comment] = WorkItemComment.objects.filter(work_item_id=last)
+    status_row = WorkItemHistory.objects.get(work_item_id=last, field='status', new_value='needs-clarification')
+    assert parking_comment.body == 'Parked: v1.'
+    assert parking_comment.created_at < status_row.occurred_at
 
 
 # --------------------------------------------------------------- refusals
