@@ -33,6 +33,7 @@ const handlers = require('../../src/handlers');
 const taskStore = require('../../src/a2a/taskStore');
 const admission = require('../../src/admission');
 const conflictRecovery = require('../../src/conflictRecovery');
+const pause = require('../../src/pause');
 const { handleWorkItemEventEnvelope, handleBlockedClearedSideEffect, offerHeldWork, _resetOffers } = require('../../src/dispatchConsumer');
 const { buildArtifact, buildMessage, buildTextPart } = require('../../src/a2a/parts');
 const { _dispatchGatewayOperation: dispatchGatewayOperation, _handleA2ASubmission: handleA2ASubmission } = require('../../src/gateway');
@@ -249,7 +250,9 @@ function world(t) {
     if (!item) return refuse('no such item');
     if (payload.command === 'transitionStatus') {
       if (payload.expectedStatus && payload.expectedStatus !== item.status) return refuse(`expected ${payload.expectedStatus}, is ${item.status}`);
-      return w.move(item.id, payload.status, payload.actor);
+      // In the second write mode a test may have the move come back with the
+      // tracker's event as its actor, as an external tracker returns it.
+      return w.move(item.id, payload.status, w.trackerActor ? w.trackerActor(payload) : payload.actor);
     }
     if (payload.command === 'park') return park(item, payload);
     if (payload.command === 'unpark') return unpark(item, payload);
@@ -283,6 +286,8 @@ function world(t) {
       alive();
       if (opts.NX && w.redis.has(key)) return null;
       w.redis.set(key, value);
+      // A stop right after this write, when `w.stopAfterWrite` names it.
+      if (w.stopAfterWrite && w.stopAfterWrite(key, value)) w.stopped = true;
       return 'OK';
     },
     async get(key) { alive(); return w.redis.has(key) ? w.redis.get(key) : null; },
@@ -329,6 +334,7 @@ function world(t) {
   w.restart = () => {
     w.stopped = false;
     w.stopAfter = null;
+    w.stopAfterWrite = null;
     admission._reset();
     taskStore._reset();
     _resetOffers();
@@ -341,7 +347,11 @@ function world(t) {
     const { messageId } = w.archive[id].at(-1).envelope;
     (w.steps[id] = w.steps[id] || []).push({ id: nextId('step'), session: messageId, messageId, startedAt: now(), endedAt: null });
   };
-  w.endTurn = id => { w.steps[id].at(-1).endedAt = now(); };
+  // `outcome` and `detail` are the step's, as the runtime ends it: `limited`
+  // with `{ resetAt }` for a turn that a usage limit stopped.
+  w.endTurn = (id, outcome, detail) => {
+    Object.assign(w.steps[id].at(-1), { endedAt: now() }, outcome ? { outcome } : {}, detail ? { detail } : {});
+  };
   w.verdict = (id, value = 'pass', report = null) => {
     w.values[id] = { 'qe-verdict': { value, recordedAt: now() }, ...(report ? { 'qe-report': { value: report, recordedAt: now() } } : {}) };
   };
@@ -354,6 +364,42 @@ function world(t) {
     await w.settle();
     return report;
   };
+  // The report of a session that a usage limit stopped (Quota-Aware Dispatch
+  // REQ-04), as the runtime sends it: the dispatch's envelope id is its
+  // correlationId. `w.deliver(report)` hands the same report in again.
+  w.limitReport = (id, { resetAt = new Date(Date.now() + 5 * 60 * MINUTE).toISOString(), correlationId, agent = w.items[id].assignee_agent_id } = {}) => ({
+    kind: 'task_status', project: PROJECT, messageId: nextId('report'), taskId: id, contextId: 'ctx',
+    correlationId: correlationId || w.sentTo(id).at(-1).envelopeId,
+    payload: { status: 'limited', resetAt, ticket_key: id, agent_name: agent },
+  });
+  w.deliver = async report => {
+    const answer = await dispatchGatewayOperation(structuredClone(report), PROJECT);
+    if (!w.stopped) await w.settle();
+    return answer;
+  };
+  w.limited = (id, options) => {
+    const report = w.limitReport(id, options);
+    return w.deliver(report).then(() => report);
+  };
+  w.pause = () => (w.redis.has(pause.pauseKey(PROJECT)) ? JSON.parse(w.redis.get(pause.pauseKey(PROJECT))) : null);
+  w.holds = () => JSON.parse(w.redis.get(admission.recordsKey('holds', PROJECT)) || '{}');
+  w.flights = () => JSON.parse(w.redis.get(admission.recordsKey('flights', PROJECT)) || '{}');
+  // The end of the pause: the clock past its reset, the pause ended inside the
+  // project's queue, then the pass of offers that follows, and Core's events.
+  w.endPause = async () => {
+    const present = w.pause();
+    if (present) w.offset += Math.max(0, Date.parse(present.resetAt) - Date.now()) + MINUTE;
+    await admission.inProjectQueue(PROJECT, () => pause.endPause(PROJECT, new Date()));
+    await offerHeldWork(PROJECT);
+    await w.settle();
+  };
+  // The quiet end of a test: no event left, and one more pass of offers.
+  w.quiet = async () => {
+    await w.settle();
+    await offerHeldWork(PROJECT);
+    await w.settle();
+  };
+  w.statuses = id => w.items[id].history.filter(row => row.field === 'status').map(row => row.new_value);
   // A verifier's turn that ends with this verdict, or fails with none.
   w.turn = async (id, value, report) => {
     w.startTurn(id);
