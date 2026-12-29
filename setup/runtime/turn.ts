@@ -35,6 +35,7 @@ import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
+import { StringDecoder } from 'node:string_decoder';
 import { killTree } from './cancel.ts';
 import type { KillResult, SignalName } from './cancel.ts';
 import { checkoutRole, makeSnapshot, verifierEnv } from './checkout.ts';
@@ -43,8 +44,10 @@ import { openEngine, withoutEngine } from './engine.ts';
 import type { Engine } from './engine.ts';
 import { openTree, ports, TreeHeld, turnStarted } from './trees.ts';
 import type { Tree } from './trees.ts';
-import { launchWithSkills, sessionCommand } from './launch.ts';
+import { launchWithSkills, readOutputEntry, sessionCommand } from './launch.ts';
 import type { Launch } from './launch.ts';
+import { outputReader } from './output.ts';
+import type { OutputReading } from './output.ts';
 import {
   checkVerifierUser, closeWriterTranscripts, commandEnv, removeLeftTurnFiles, shareDispatch, VERIFIER_USER, verifierPrefix, VerifierUserUnavailable,
 } from './verifier-user.ts';
@@ -253,7 +256,18 @@ export interface TurnResult {
   outcome: 'completed' | 'failed' | 'cancelled';
   reason?: string;
   diagnostic?: string;
+  // The agent's final text, read from the structured output by the
+  // binding's entry (Quota-Aware Dispatch REQ-01), within the record's limit.
+  // Never the output itself.
   output: string;
+  // Set when the harness ran and no final text could be read from what it
+  // printed.
+  textUnread?: boolean;
+  // A decision turn's answer, as the closing event carries it: null when the
+  // output had none. Absent when no harness ran.
+  answer?: unknown;
+  // How many lines of the output were events. Absent when no harness ran.
+  events?: number;
   pid?: number;
 }
 
@@ -262,12 +276,34 @@ export interface Turn {
   cancel(reason: string): void;
 }
 
-// The part of a turn's output kept on its step's record; the whole of it is
-// in the thread directory's file.
+// The part of the agent's final text kept on its step's record; the whole
+// output, as the harness printed it, is in the thread directory's file.
 const RECORD_OUTPUT_LIMIT = 64 * 1024;
 
-// The part of a failed turn's output that becomes its diagnostic.
+// The part of a failed turn's message that becomes its diagnostic.
 const DIAGNOSTIC_LIMIT = 500;
+
+// A last line that the end of the process cut off in the middle of an event:
+// it opens as an event does, but is not one whole. Given to the reader, it
+// would be kept as plain text, and structured output would reach a diagnostic.
+function cutEvent(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('{')) return false;
+  try { JSON.parse(trimmed); return false; } catch { return true; }
+}
+
+// The message of a failed or killed turn (Quota-Aware Dispatch REQ-01): the
+// first that is not empty of the harness's readable error, its standard
+// error, and the end of the lines of standard output that were not events,
+// cut to the diagnostic's limit.
+function messageOf(reading: OutputReading, stderr: string): string {
+  for (const text of [reading.error, stderr, reading.tail]) {
+    const trimmed = text.trim();
+    if (trimmed === '') continue;
+    return text === reading.tail ? trimmed.slice(-DIAGNOSTIC_LIMIT) : trimmed.slice(0, DIAGNOSTIC_LIMIT);
+  }
+  return '';
+}
 
 // The exit status the init program gives for a harness that SIGKILL ended.
 const KILLED = 137;
@@ -396,7 +432,21 @@ export function runTurn(spec: TurnSpec): Turn {
           + (launcher ? `, as that agent's own user through ${launcher}` : ''),
         );
         const ran = await new Promise<{ result: TurnResult; left: Left | null }>(resolve => {
-          let output = '';
+          // Quota-Aware Dispatch REQ-01: the reader is given each line of
+          // standard output as it arrives, so it sees the whole output; only
+          // what it reads is kept.
+          const reader = outputReader(spec.launch.output ?? readOutputEntry());
+          const decoder = new StringDecoder('utf8');
+          let pending = '';
+          let reading: OutputReading | null = null;
+          const read = (): OutputReading => {
+            if (reading) return reading;
+            pending += decoder.end();
+            if (pending !== '' && !cutEvent(pending)) reader.line(pending);
+            pending = '';
+            reading = reader.end();
+            return reading;
+          };
           let stderr = '';
           let dropped = 0;
           let outputError: any = null;
@@ -412,17 +462,21 @@ export function runTurn(spec: TurnSpec): Turn {
               if (dropped) note(`${dropped} bytes of output after the turn was ended were not kept`);
               try { fs.closeSync(out); } catch { /* closed */ }
             }
-            resolve({ result: r, left: unconfirmed });
+            const { text, answer, events } = read();
+            resolve({
+              result: { ...r, output: text.slice(-RECORD_OUTPUT_LIMIT), textUnread: text === '', answer, events },
+              left: unconfirmed,
+            });
           };
           const note = (line: string) => {
             try { fs.writeFileSync(out as number, `[runtime] ${line}\n`); } catch { /* the file refuses writes */ }
           };
           const outputFailed = (err: any): TurnResult => ({
             outcome: 'failed', reason: 'output_write_failed',
-            diagnostic: `the turn's output file ${spec.outputFile} cannot be written: ${err.message}`, output, pid,
+            diagnostic: `the turn's output file ${spec.outputFile} cannot be written: ${err.message}`, output: '', pid,
           });
           const startFailed = (err: any): TurnResult => (
-            { outcome: 'failed', reason: `exit_code_${err.code ?? 'unknown'}`, diagnostic: err.message, output, pid }
+            { outcome: 'failed', reason: `exit_code_${err.code ?? 'unknown'}`, diagnostic: err.message, output: '', pid }
           );
           let pid: number | undefined;
 
@@ -454,7 +508,11 @@ export function runTurn(spec: TurnSpec): Turn {
             if (ended) return;
             if (cancelled || outputError) { dropped += chunk.length; return; }
             if (isErr) { if (stderr.length < DIAGNOSTIC_LIMIT) stderr += chunk.toString(); }
-            else output = (output + chunk.toString()).slice(-RECORD_OUTPUT_LIMIT);
+            else {
+              const lines = (pending + decoder.write(chunk)).split('\n');
+              pending = lines.pop() as string;
+              for (const line of lines) reader.line(line);
+            }
             try {
               fs.writeFileSync(out as number, chunk);
             } catch (err: any) {
@@ -463,9 +521,9 @@ export function runTurn(spec: TurnSpec): Turn {
               endWith('unwritable', () => outputFailed(err));
             }
           };
-          // The harness's own message: its standard error, or the end of its
-          // standard output when it wrote none.
-          const lastWords = () => (stderr ? stderr.slice(0, DIAGNOSTIC_LIMIT) : output.slice(-DIAGNOSTIC_LIMIT)) || undefined;
+          // The harness's own message, in the order of Quota-Aware Dispatch
+          // REQ-01, and never a line of its structured output.
+          const lastWords = () => messageOf(read(), stderr) || undefined;
 
           try {
             out = fs.openSync(spec.outputFile, 'a', 0o640);
@@ -501,7 +559,7 @@ export function runTurn(spec: TurnSpec): Turn {
             console.error(`[runtime] Ending the turn on ${spec.threadId}: its working tree's record cannot be written: ${err.message}`);
             endWith('unrecorded', () => ({
               outcome: 'failed', reason: 'working_tree_failed',
-              diagnostic: `the working tree's record cannot be written: ${err.message}`, output, pid,
+              diagnostic: `the working tree's record cannot be written: ${err.message}`, output: '', pid,
             }));
           }
           child.stdout!.on('data', (chunk: Buffer) => keep(chunk, false));
@@ -515,7 +573,7 @@ export function runTurn(spec: TurnSpec): Turn {
               const said = lastWords();
               const killed = signal === null || signal === 'SIGKILL';
               return {
-                outcome: 'failed', reason: `exit_code_${code ?? signal}`, output, pid,
+                outcome: 'failed', reason: `exit_code_${code ?? signal}`, output: '', pid,
                 diagnostic: (killed ? 'the session was killed (SIGKILL); exhausted memory is the usual cause' : `the session was ended by ${signal}`)
                   + (said ? `. It last wrote: ${said}` : ''),
               };
@@ -524,13 +582,13 @@ export function runTurn(spec: TurnSpec): Turn {
           child.on('close', (code: number | null) => {
             markClosed();
             if (cancelled || ending) return; // the process walk ends the turn
-            if (code === 0) finish({ outcome: 'completed', output, pid });
-            else finish({ outcome: 'failed', reason: `exit_code_${code ?? 'unknown'}`, diagnostic: lastWords(), output, pid });
+            if (code === 0) finish({ outcome: 'completed', output: '', pid });
+            else finish({ outcome: 'failed', reason: `exit_code_${code ?? 'unknown'}`, diagnostic: lastWords(), output: '', pid });
           });
           onCancel = () => {
             note(`Cancelled (${cancelled}); output after this point is not kept`);
             endWith('cancelled', () => (
-              { outcome: 'cancelled', reason: cancelled as string, diagnostic: stderr ? stderr.slice(0, DIAGNOSTIC_LIMIT) : undefined, output, pid }
+              { outcome: 'cancelled', reason: cancelled as string, diagnostic: stderr ? stderr.slice(0, DIAGNOSTIC_LIMIT) : undefined, output: '', pid }
             ));
           };
           // A cancel that arrived while the turn was being prepared.

@@ -4,9 +4,9 @@
 //
 // The structured turn. The model runs as one harness turn with every harness
 // tool removed, given the assembled context as its prompt, on standard
-// input, and a schema for its answer, which is read from the
-// `structured_output` field of the turn's JSON output (Decision 1, answered;
-// the spike's S3). It is launched as every turn is (setup/runtime/turn.ts):
+// input, and a schema for its answer, which is read from the turn's closing
+// event, where the binding's output entry says it is (Decision 1, answered;
+// the spike's S3; Quota-Aware Dispatch REQ-01). It is launched as every turn is (setup/runtime/turn.ts):
 // the binding's command, from a snapshot, under the wall-clock cap.
 //
 // A step of a prompt-backed side runs in the runtime page's order (§3,
@@ -83,16 +83,27 @@ export async function runStructuredTurn(env: TurnEnv, spec: StructuredTurn): Pro
   spec.onStart?.(turn);
   const result = await turn.result;
   if (result.outcome !== 'completed') return { ok: false, result };
-  let parsed: any;
-  try {
-    parsed = JSON.parse(result.output.trim());
-  } catch {
-    return { ok: false, result: { ...result, outcome: 'failed', reason: 'structured_output_unreadable', diagnostic: result.output.slice(0, 500) } };
+  // Quota-Aware Dispatch REQ-01: the answer is the closing event's, as the
+  // turn read it. Neither diagnostic copies any of the output.
+  if (!result.events) {
+    return {
+      ok: false,
+      result: {
+        ...result, outcome: 'failed', reason: 'structured_output_unreadable',
+        diagnostic: 'the decision turn printed no line that could be read as an event, so it has no answer',
+      },
+    };
   }
-  if (!parsed || typeof parsed !== 'object' || !('structured_output' in parsed)) {
-    return { ok: false, result: { ...result, outcome: 'failed', reason: 'structured_output_missing', diagnostic: result.output.slice(0, 500) } };
+  if (result.answer === undefined || result.answer === null) {
+    return {
+      ok: false,
+      result: {
+        ...result, outcome: 'failed', reason: 'structured_output_missing',
+        diagnostic: 'the decision turn\'s output has no closing event that carries an answer',
+      },
+    };
   }
-  return { ok: true, answer: parsed.structured_output, result };
+  return { ok: true, answer: result.answer, result };
 }
 
 // ---------------------------------------------------------------------------
