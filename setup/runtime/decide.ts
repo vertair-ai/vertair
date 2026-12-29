@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import { BINDING_TABLES } from './launch.ts';
 import type { Launch } from './launch.ts';
 import { runStructuredTurn } from './prompt-side.ts';
-import { limitDetail } from './prompt-side.ts';
+import { limitDetail, stepTokens } from './prompt-side.ts';
 import type { TurnEnv } from './prompt-side.ts';
 import type { TurnResult } from './turn.ts';
 
@@ -69,7 +69,7 @@ export function decider(ctx: DecideContext) {
       // with its reset time.
       const limit = limitDetail(ran.result, Date.now(), ctx.env.timings.limitWaitMs);
       await ctx.env.core.endStep(ctx.threadId, record.id, {
-        outcome: 'limited', detail: { kind: 'decision', request: recorded, ...limit },
+        outcome: 'limited', detail: { kind: 'decision', request: recorded, ...limit }, tokens: stepTokens([ran.result.tokens]),
       });
       ctx.onLimited?.(ran.result);
       throw new Error('decide() failed: limited');
@@ -77,11 +77,12 @@ export function decider(ctx: DecideContext) {
     if (!ran.ok) {
       await ctx.env.core.endStep(ctx.threadId, record.id, {
         outcome: 'failed', detail: { kind: 'decision', request: recorded, reason: ran.result.reason, diagnostic: ran.result.diagnostic },
+        tokens: stepTokens([ran.result.tokens]),
       });
       throw new Error(`decide() failed: ${ran.result.reason || ran.result.outcome}`);
     }
     await ctx.env.core.endStep(ctx.threadId, record.id, {
-      outcome: 'completed', detail: { kind: 'decision', request: recorded, result: ran.answer },
+      outcome: 'completed', detail: { kind: 'decision', request: recorded, result: ran.answer }, tokens: stepTokens([ran.result.tokens]),
     });
     return ran.answer;
   };
