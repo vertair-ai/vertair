@@ -65,8 +65,8 @@ from django.utils import timezone
 from artifacts.models import Artifact
 
 from . import (
-    assignment, audit_story, delivery_check, jira_writer, parking, prd_review, project_config, status_vocabulary,
-    story_gate, write_gate,
+    assignment, audit_story, delivery_check, jira_writer, parking, prd_review, project_config, run_report_check,
+    status_vocabulary, story_gate, write_gate,
 )
 from .envelope import validate_envelope
 from .models import (
@@ -771,6 +771,9 @@ def _apply_status_change(item: WorkItem, new_status: str, actor: Optional[str],
     prd_review.after_status_change(item, old_status, new_status)
     # Verdict Check and Rework REQ-08: some changes clear the parked marker.
     parking.after_status_change(item, old_status, actor, origin)
+    # Build Cost Telemetry REQ-05: after all four, because the audit story's
+    # call can add a further subtask. In its own savepoint; never raises.
+    run_report_check.check(item.id)
     return {'id': item.id, 'status': new_status, 'previous': old_status}
 
 
@@ -2657,6 +2660,10 @@ def end_thread_step(task_id: str, step_id, project: str, body: dict) -> dict:
             setattr(step, column, value)
         step.ended_at = timezone.now()
         step.save()
+        # Build Cost Telemetry REQ-05: a step's end on a work item's thread can
+        # complete its story's run. A child thread has no work item.
+        if thread.work_item_id is not None:
+            run_report_check.check(thread.work_item_id)
     return thread_step_view(step)
 
 
