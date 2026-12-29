@@ -7,16 +7,21 @@
 // (every harness tool removed, a schema for its answer) is a structured
 // turn: the stub takes the first unused entry of the script (STUB_ANSWERS)
 // whose `match` is part of its prompt, or else the first unused entry with no
-// `match`, waits its `sleepMs`, and prints the entry's `answer` in the
-// `structured_output` field of a JSON result, the form the spike's S3 read.
-// An entry with `exit` ends the turn with that status instead. Any other
-// turn is a handler's harness turn: `STUB sleep <ms>` in its prompt makes it
-// wait. Every start and end is recorded as a JSON line in TEST_RECORD, with
+// `match`, waits its `sleepMs`, and prints the entry's `answer` on the
+// closing event of the harness's structured format, one event per line
+// (Quota-Aware Dispatch REQ-01). An entry with `events`, a list of lines,
+// prints them as they are in place of an answer, then ends with the entry's
+// `exit`, or with 0. An entry with `exit` and no `events` ends the turn with
+// that status instead. Any other turn is a handler's harness turn: `STUB
+// sleep <ms>` in its prompt makes it wait, it prints events whose final text
+// is "stub output for <thread id>", and it obeys `STUB events <base64>` and
+// `STUB exit <n>` as the runtime suite's stand-in does
+// (setup/runtime/test/support.js). Every start and end is recorded as a JSON line in TEST_RECORD, with
 // the thread's steps as Core answers them at the start.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { GLOBAL_MODULES, HARNESS_COMMAND, SETUP_DIR, TEST_MODULES, tempDir } from '../test/support.js';
+import { GLOBAL_MODULES, HARNESS_COMMAND, SETUP_DIR, STAND_IN_EVENTS, TEST_MODULES, tempDir } from '../test/support.js';
 
 const STUB = `#!/usr/bin/env node
 const fs = require('fs');
@@ -25,6 +30,8 @@ const prompt = fs.readFileSync(0, 'utf8');
 const record = entry => fs.appendFileSync(process.env.TEST_RECORD, JSON.stringify(entry) + '\\n');
 const structured = argv.includes('--json-schema');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+${STAND_IN_EVENTS}
+const lines = list => list.map(line => line + '\\n').join('');
 function take() {
   const file = process.env.STUB_ANSWERS;
   const entries = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
@@ -50,15 +57,21 @@ function take() {
     if (!entry) { process.stderr.write('the script has no answer for this turn'); process.exit(9); }
     if (entry.sleepMs) await sleep(entry.sleepMs);
     record({ kind: 'end', at: Date.now(), structured });
+    if (Array.isArray(entry.events)) {
+      process.stdout.write(lines(entry.events));
+      process.exit(entry.exit ?? 0);
+    }
     if (entry.exit !== undefined) process.exit(entry.exit);
-    process.stdout.write(JSON.stringify({ type: 'result', is_error: false, structured_output: entry.answer }));
+    process.stdout.write(answerEvents(typeof entry.answer?.text === 'string' ? entry.answer.text : '', entry.answer));
     process.exit(0);
   }
   const wait = /STUB sleep (\\d+)/.exec(prompt);
   if (wait) await sleep(Number(wait[1]));
   record({ kind: 'end', at: Date.now(), structured });
-  process.stdout.write('stub output for ' + process.env.VERTAIR_THREAD_ID + '\\n');
-  process.exit(0);
+  const events = /STUB events ([A-Za-z0-9+/=]+)/.exec(prompt);
+  process.stdout.write(events ? Buffer.from(events[1], 'base64').toString('utf8') : answerEvents('stub output for ' + process.env.VERTAIR_THREAD_ID));
+  const exit = /STUB exit (\\d+)/.exec(prompt);
+  process.exit(exit ? Number(exit[1]) : 0);
 })();
 `;
 

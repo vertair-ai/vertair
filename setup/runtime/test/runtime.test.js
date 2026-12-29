@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { startFakeCore } from './fake-core.js';
 import {
-  addEntry, alive, cleanupRedis, dispatchPrompt, harnessHome, newProject, redisClient, removeScratch, sleep,
+  addEntry, alive, cleanupRedis, dispatchPrompt, eventLines, harnessHome, MODEL_SENTENCE, newProject, RECORDED_FAILURE, redisClient, removeScratch, sleep,
   startRuntime, statuses, streamName, taskEnvelope, waitFor,
 } from './support.js';
 import { sessionLaunch } from '../launch.ts';
@@ -71,7 +71,9 @@ test('REQ-03, REQ-06: a thread of three steps runs three harness turns, each ste
     assert.equal(step.outcome, 'completed');
     assert.equal(step.messageId, envelopes[n].messageId);
     assert.equal(step.session, envelopes[n].messageId);
-    assert.deepEqual(step.messages[0].text, `stub output for ${ctx.taskId}\n`, 'the turn\'s output is on its record');
+    // Quota-Aware Dispatch REQ-01: the record holds the agent's final text,
+    // read from the closing event, and no line of the output.
+    assert.deepEqual(step.messages[0].text, `stub output for ${ctx.taskId}`, 'the turn\'s final text is on its record');
     assert.equal(step.detail.handler, 'harness_turn');
     assert.ok(starts[n].prompt.endsWith(`step ${n + 1}`));
     // Core answered the thread's steps to the turn as it started: every
@@ -357,4 +359,44 @@ test('an entry naming another project is dead-lettered and nothing runs', async 
   await waitFor(async () => (await redis.xLen(`${streamName(ctx.project)}:dead`)) === 1, 30000, 'the dead letter', runtime.log);
   assert.equal(ctx.home.starts().length, 0);
   assert.equal(core.thread(ctx.taskId).steps.length, 0);
+});
+
+// Quota-Aware Dispatch REQ-01: the diagnostic of a failed turn. The two other
+// places of the stand-in's message, a structured error event and plain text
+// on standard output, run through the conformance driver (sides.test.js).
+test('Quota-Aware Dispatch REQ-01: STUB exit 1 reports failed with exit_code_1 and the message the stand-in printed on standard error alone', async () => {
+  const ctx = setup('qadstderr');
+  const runtime = await runtimeFor(ctx);
+  const message = 'Something went wrong, said on standard error.';
+  const body = `STUB events ${eventLines([{ type: 'system', subtype: 'init', claude_code_version: '9.9.9' }])}\n`
+    + `STUB stderr ${Buffer.from(`${message}\n`).toString('base64')}\nSTUB exit 1`;
+  const envelope = taskEnvelope(ctx.project, ctx.taskId, dispatchPrompt(body));
+  await addEntry(redis, ctx.project, envelope);
+  const status = await waitFor(statusOf(ctx, envelope), 30000, 'the failed report', runtime.log);
+  assert.deepEqual([status.payload.status, status.payload.reason, status.payload.diagnostic], ['failed', 'exit_code_1', message]);
+  await waitFor(() => core.thread(ctx.taskId).steps[0]?.endedAt, 10000, 'the step to end', runtime.log);
+  const [step] = core.thread(ctx.taskId).steps;
+  assert.deepEqual([step.outcome, step.detail.reason, step.detail.diagnostic], ['failed', 'exit_code_1', message]);
+  assert.equal(step.messages[0].text, '');
+});
+
+test('Quota-Aware Dispatch REQ-01: the recorded failure of §4 played back fails with exit_code_1, its diagnostic the sentence about the model, with no line of standard error and no event, and an empty agent text', async () => {
+  const ctx = setup('qadrecorded');
+  const runtime = await runtimeFor(ctx);
+  const body = `STUB events ${eventLines(RECORDED_FAILURE.events)}\n`
+    + `STUB stderr ${Buffer.from(RECORDED_FAILURE.stderr).toString('base64')}\nSTUB exit ${RECORDED_FAILURE.exit}`;
+  const envelope = taskEnvelope(ctx.project, ctx.taskId, dispatchPrompt(body));
+  await addEntry(redis, ctx.project, envelope);
+  const status = await waitFor(statusOf(ctx, envelope), 30000, 'the failed report', runtime.log);
+  await waitFor(() => core.thread(ctx.taskId).steps[0]?.endedAt, 10000, 'the step to end', runtime.log);
+  const [step] = core.thread(ctx.taskId).steps;
+  assert.equal(step.outcome, 'failed');
+  assert.equal(step.detail.reason, 'exit_code_1');
+  assert.equal(step.detail.diagnostic, MODEL_SENTENCE);
+  assert.deepEqual([status.payload.status, status.payload.reason, status.payload.diagnostic], ['failed', 'exit_code_1', MODEL_SENTENCE]);
+  for (const diagnostic of [step.detail.diagnostic, status.payload.diagnostic]) {
+    assert.doesNotMatch(diagnostic, /unrecognized_model/, 'no line of standard error');
+    assert.doesNotMatch(diagnostic, /\{"|"type"/, 'no structured event');
+  }
+  assert.equal(step.messages[0].text, '', 'the harness\'s error is not the agent\'s text');
 });

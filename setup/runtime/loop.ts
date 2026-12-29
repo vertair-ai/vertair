@@ -77,6 +77,8 @@ interface Session {
 
 const STOP_TURN_CAP = 'turn-cap';
 const STOP_WALL_CAP = 'wall-clock-cap';
+// The note of a step whose turn ended with no final text that could be read.
+const NO_FINAL_TEXT = 'the turn ended without a final text that could be read from its output, so its step records an empty text';
 
 // The time between two tries to record a step's end.
 const STEP_END_PAUSE_MS = 1000;
@@ -291,6 +293,8 @@ export function createLoop(options: LoopOptions) {
         } else if (result.outcome === 'cancelled' && result.reason === 'timeout') {
           stop = STOP_WALL_CAP;
         }
+        // The agent's text is its final text, read from the structured
+        // output (Quota-Aware Dispatch REQ-01): no event reaches the step.
         const end: Record<string, unknown> = {
           outcome: result.outcome,
           messages: [...answering, { role: 'agent', text: result.output }],
@@ -301,6 +305,9 @@ export function createLoop(options: LoopOptions) {
             args: launch.args,
             ...(result.reason ? { reason: result.reason } : {}),
             ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
+            // Quota-Aware Dispatch REQ-01: an output with no readable final
+            // text changes no outcome; the step says so.
+            ...(result.outcome === 'completed' && result.textUnread ? { note: NO_FINAL_TEXT } : {}),
             ...(stop === STOP_TURN_CAP ? { pending: state.inbox.length } : {}),
           },
         };
