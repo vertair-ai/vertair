@@ -57,8 +57,9 @@
 //                    reported nothing and holds its path and evidence; or null
 //     firstHeldAt    the time of the first hold
 //     reasons        every current reason, a non-empty list. Each has `kind`,
-//                    `workItemId` (the item waited for) and `text` (one
-//                    sentence part, as the item's comment says it), and:
+//                    `workItemId` (the item waited for, or null for a reason
+//                    that waits for no item) and `text` (one sentence part,
+//                    as the item's comment says it), and:
 //                      kind 'blocker'  status: the blocker's status, or null
 //                                      when Core has no such item
 //                      kind 'overlap'  files: [{ held, inFlight }], the
@@ -70,7 +71,16 @@
 //                                      files and services are empty and `text`
 //                                      says "no declared files"
 //                      kind 'repair'   buildUrl: the failed build's URL
-//     commentedFor   the ids of the items a comment has already named
+//                      kind 'usage-limit'  the project's pause after a usage
+//                                      limit (Quota-Aware Dispatch REQ-05,
+//                                      pause.js): pauseId, the pause's id;
+//                                      resetAt, its reset time. workItemId
+//                                      is null: it waits for no item
+//     commentedFor   the ids that a comment has already named: the waited-for
+//                    item's id for each reason, and the pause's id in its
+//                    place for a 'usage-limit' reason. The comment's
+//                    sourceMessageId is made of the same ids, so one pause
+//                    gives one comment, however often its reset moves
 //     repairBuildUrl the build URL of the held item's own repair mark, or null
 //                  A hold is deleted after its dispatch has gone out and the
 //                  item has moved. A stop before that leaves the hold, and its
@@ -96,6 +106,7 @@ const registry = require('./registry');
 const canonicalWorkItems = require('./canonicalWorkItems');
 const { resolveDispatch } = require('./dispatchResolver');
 const { overlapOf } = require('./writeSets');
+const pause = require('./pause');
 
 const PATHS = Object.freeze({
   ARRIVAL: 'arrival',
@@ -471,11 +482,27 @@ async function itemStillWanting(full, attempt) {
   return null;
 }
 
-// REQ-05 step 2: hold the item while a blocker is not `done`. The status is
-// read literally, as Core's own `ready` gate reads it. Returns `{ held }`,
-// `{ clarified: true }` for an item at `ready` that goes to a person instead
-// (REQ-09), `{ unwanted: true }` for a re-prompt that its item no longer needs,
-// or null when nothing blocks.
+// The reason that a project's pause gives (Quota-Aware Dispatch REQ-05). The
+// kind is stallChecks.js's PAUSE_REASON.
+function pauseReason(present) {
+  return {
+    kind: 'usage-limit',
+    text: `the project is paused after a usage limit (pause \`${present.id}\`) until ${present.resetAt} (UTC)`,
+    resetAt: present.resetAt,
+    workItemId: null,
+    pauseId: present.id,
+  };
+}
+
+// REQ-05 step 2: hold the item while a blocker is not `done`, or while its
+// project is paused (Quota-Aware Dispatch REQ-05), on every path and for every
+// agent. One hold names the pause with the blockers. The status is read
+// literally, as Core's own `ready` gate reads it. The pause is read again
+// inside the queue section, just before the hold: a pause that ended after the
+// first read has had its end's offer already, and a hold written then would
+// wait for nothing. Returns `{ held }`, `{ clarified: true }` for an item at
+// `ready` that goes to a person instead (REQ-09), `{ unwanted: true }` for a
+// re-prompt that its item no longer needs, or null when nothing holds it.
 async function holdForBlockers(full, attempt) {
   const blockers = await readBlockers(full);
   const reasons = [];
@@ -487,12 +514,15 @@ async function holdForBlockers(full, attempt) {
       text: `it is blocked by ${nameOf(blocker, id)}, ${status ? `which is \`${status}\`` : 'which Core does not hold'}`,
     });
   }
-  if (reasons.length === 0) return null;
+  if (reasons.length === 0 && !(await pause.readPause(full.project))) return null;
   return inProjectQueue(full.project, async () => {
     const item = await itemStillWanting(full, attempt);
     if (!item) return { unwanted: true };
     if (item.status === 'ready' && await clarify(item, blockers)) return { clarified: true };
-    return { held: await hold(item, attempt, reasons) };
+    const present = await pause.readPause(full.project);
+    const all = present ? [pauseReason(present), ...reasons] : reasons;
+    if (all.length === 0) return null;
+    return { held: await hold(item, attempt, all) };
   });
 }
 
@@ -726,6 +756,10 @@ function heldStatus(full, before) {
     : { status: full.status, statusRowId: newestStatusRowId(full) };
 }
 
+// What `commentedFor` holds for a reason: the pause's id for a pause, the
+// waited-for item's id for every other kind.
+const namedId = reason => (reason.kind === 'usage-limit' ? reason.pauseId : reason.workItemId);
+
 // Write the hold record, then the comment that shows it (REQ-07). Runs inside
 // the project's queue. The record comes first, so a stop between the two
 // leaves a hold whose next offer posts the comment. The comment is posted only
@@ -751,7 +785,7 @@ async function hold(full, attempt, reasons) {
   holds[id] = record;
   await writeRecords('holds', full.project, holds);
 
-  const unnamed = [...new Set(reasons.map(reason => reason.workItemId))]
+  const unnamed = [...new Set(reasons.map(namedId))]
     .filter(other => !record.commentedFor.includes(other)).sort();
   if (unnamed.length === 0) return record;
   console.log(`[admission] ${id} held (${attempt.path}): ${reasons.map(reason => reason.text).join('; ')}`);
