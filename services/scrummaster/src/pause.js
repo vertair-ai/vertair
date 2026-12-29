@@ -31,6 +31,23 @@
 // the project's admission queue: the caller already runs inside its
 // `inProjectQueue` section, and the queue is not re-entrant, so entering it
 // here would wait for ever.
+//
+// THE TIMERS (REQ-06). Each project with a pause has at most one timer, for
+// its reset time. reportLimit sets it when it starts a pause or moves its
+// reset; startPauseTimers sets it at start-up for each configured project
+// that has a record; endPause clears it. Setting a timer never enters the
+// queue. When one fires, one section of the queue reads the record again: with
+// no record nothing happens; with a reset still ahead by the present clock
+// the timer is set again; otherwise endPause runs, its row first and then the
+// removal. The offer of the project's held work starts after that section,
+// once, and only when that section ended the pause. A section that fails is
+// logged and its timer is set again a minute later. A delay is cut to the
+// largest that setTimeout keeps, and a timer that fires early is set again.
+// startPauseTimers receives the queue and the offer as `inQueue` and `offer`
+// (admission.js's queue and dispatchConsumer.js's offerHeldWork), because
+// admission.js requires this module, and a require back would be circular.
+// Before startPauseTimers and after stopPauseTimers no timer is set, and a
+// section that is still running then sets none and starts no offer.
 
 const redis = require('./redis');
 const registry = require('./registry');
@@ -98,6 +115,7 @@ async function reportLimit(project, { reportId, resetAt }, now) {
   if (!present) {
     const pause = { id: pauseIdOf(reportId), startedAt: at, resetAt: reset };
     await writePause(project, pause);
+    setPauseTimer(project, pause.resetAt);
     await publishPaused(project, pause);
     return { pause, started: true, moved: false };
   }
@@ -108,6 +126,7 @@ async function reportLimit(project, { reportId, resetAt }, now) {
     pause = { ...present, resetAt: reset };
     await writePause(project, pause);
   }
+  if (moved) setPauseTimer(project, pause.resetAt);
   if (present.id === pauseIdOf(reportId)) {
     await publishPaused(project, present);
   }
@@ -123,7 +142,118 @@ async function endPause(project, now) {
   await publishRow(project, pause, KIND.RESUMED, at,
     { startedAt: pause.startedAt, resetAt: pause.resetAt, endedAt: at });
   await redis.getClient().del(pauseKey(project));
+  clearPauseTimer(project);
   return pause;
 }
 
-module.exports = { KIND, pauseKey, readPause, reportLimit, endPause };
+// ---------------------------------------------------------------------------
+// The timers (REQ-06)
+// ---------------------------------------------------------------------------
+
+// setTimeout fires at once for a delay above this.
+const MAX_DELAY_MS = 2147483647;
+// How long a section that failed waits before it is tried again.
+const RETRY_MS = 60 * 1000;
+
+// The present run: { inQueue, offer, now, setTimer, clearTimer }, or null
+// before startPauseTimers and after stopPauseTimers.
+let run = null;
+// Each project's timer, by its normalized name.
+const timers = new Map();
+
+function clearPauseTimer(project) {
+  const name = registry.normalizeProjectName(project);
+  if (!timers.has(name)) return;
+  const { timer, owner } = timers.get(name);
+  timers.delete(name);
+  owner.clearTimer(timer);
+}
+
+// Sets the project's one timer to fire `delay` ms from now, in place of any
+// it has. Does nothing while no run is present.
+function scheduleCheck(project, delay, owner = run) {
+  if (!owner || owner !== run) return;
+  clearPauseTimer(project);
+  const name = registry.normalizeProjectName(project);
+  const timer = owner.setTimer(() => {
+    if (timers.has(name) && timers.get(name).timer === timer) timers.delete(name);
+    checkPause(project, owner);
+  }, Math.min(Math.max(delay, 0), MAX_DELAY_MS));
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  timers.set(name, { timer, owner });
+}
+
+function setPauseTimer(project, resetAt, owner = run) {
+  if (!owner) return;
+  scheduleCheck(project, Date.parse(resetAt) - owner.now(), owner);
+}
+
+// The section of a timer that fired: answers whether it ended the pause.
+function endIfDue(project, owner) {
+  return owner.inQueue(project, async () => {
+    const present = await readPause(project);
+    if (!present) return false;
+    if (Date.parse(present.resetAt) > owner.now()) {
+      setPauseTimer(project, present.resetAt, owner);
+      return false;
+    }
+    return !!(await endPause(project, owner.now()));
+  });
+}
+
+// What a timer does when it fires. Never rejects.
+async function checkPause(project, owner, { offer = true } = {}) {
+  if (owner !== run) return false;
+  let ended;
+  try {
+    ended = await endIfDue(project, owner);
+  } catch (err) {
+    console.error(`[pause] ${project}: the pause could not be ended (${err.message}) — tried again in a minute`);
+    scheduleCheck(project, RETRY_MS, owner);
+    return false;
+  }
+  if (ended && offer && owner === run) {
+    try {
+      await owner.offer(project);
+    } catch (err) {
+      console.error(`[pause] ${project}: the offer after the pause failed (${err.message})`);
+    }
+  }
+  return ended;
+}
+
+// Starts the timers: for each configured project that has a record, a timer
+// for its reset, or, when the reset has passed, the end of the pause now,
+// with no offer, because the start-up offer comes after. `now`, `setTimer`
+// and `clearTimer` default to the present clock and the global timers.
+async function startPauseTimers({
+  inQueue, offer, now = () => Date.now(),
+  setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = timer => clearTimeout(timer),
+} = {}) {
+  if (typeof inQueue !== 'function' || typeof offer !== 'function') {
+    throw new Error('pause: startPauseTimers needs inQueue and offer');
+  }
+  stopPauseTimers();
+  const owner = { inQueue, offer, now, setTimer, clearTimer };
+  run = owner;
+  for (const project of registry.getProjectNames()) {
+    try {
+      const present = await readPause(project);
+      if (!present) continue;
+      if (Date.parse(present.resetAt) > owner.now()) setPauseTimer(project, present.resetAt, owner);
+      else await checkPause(project, owner, { offer: false });
+    } catch (err) {
+      console.error(`[pause] ${project}: the pause could not be read at start-up (${err.message}) — tried again in a minute`);
+      scheduleCheck(project, RETRY_MS, owner);
+    }
+  }
+}
+
+// Clears every timer. A section that is running may finish, but sets no timer
+// and starts no offer.
+function stopPauseTimers() {
+  run = null;
+  for (const name of [...timers.keys()]) clearPauseTimer(name);
+}
+
+module.exports = { KIND, pauseKey, readPause, reportLimit, endPause, startPauseTimers, stopPauseTimers };
