@@ -106,6 +106,7 @@ function world(t) {
     },
     async get(key) { alive(); return w.redis.has(key) ? w.redis.get(key) : null; },
     async sMembers() { alive(); return []; },
+    async del(key) { alive(); return w.redis.delete(key) ? 1 : 0; },
     async eval(script, { keys: [, idemKey], arguments: [messageId, , ...pairs] }) {
       alive();
       if (w.failSend) throw new Error('Redis went away');
@@ -1160,4 +1161,102 @@ test('Delivery Monitoring REQ-01: the stall checks run when Conflict Recovery fa
   w.checkedAfter = 2 * HOURS;
   await assert.rejects(w.check(), /conflict records unreadable/);
   assert.deepEqual(w.reported(), [1, 1]);
+});
+
+// ---------------------------------------------------------------------------
+// Quota-Aware Dispatch REQ-04 — a conflict turn that a usage limit stopped
+// ---------------------------------------------------------------------------
+
+const pause = require('./pause');
+const RESET = '2999-01-01T00:00:00.000Z';
+
+// A limit report as track S4 handles it: one queue section, with the pause, the
+// hold and its comment, then the move to `ready`.
+const limitStop = (w, id, reportId = 'limit-1') => admission.inProjectQueue(PROJECT, async () => {
+  const { pause: present } = await pause.reportLimit(PROJECT, { reportId, resetAt: RESET }, new Date().toISOString());
+  const full = structuredClone(w.items[id]);
+  await admission.holdLimitStop(full, present, reportId);
+  await admission.publishLimitMove(full);
+});
+const endPause = () => admission.inProjectQueue(PROJECT, () => pause.endPause(PROJECT, new Date().toISOString()));
+// The newest turn, whose last step ends `limited`.
+function limitedTurn(w, id) {
+  w.startTurn(id);
+  w.steps[id].at(-1).outcome = 'limited';
+  w.endTurn(id);
+}
+const isOpen = (w, id, n) => conflictRecovery.turnIsOpen(
+  { full: structuredClone(w.items[id]), flight: w.records('flights')[id] || null }, w.record(n) || null, () => Date.now() + 10 * 60 * 1000,
+);
+
+test('Quota-Aware Dispatch REQ-04: a conflict turn stopped at the limit is queued, gets no stop comment, and its resume leaves the count unchanged', async t => {
+  const w = await conflicting(t);
+  await w.check();
+  assert.deepEqual(w.got('A'), [1, 1]);
+  limitedTurn(w, 'A');
+  // Before its report is handled, the turn is still queued.
+  assert.equal(await isOpen(w, 'A', 1), true);
+  await w.checks(2);
+  assert.equal(w.stops('A'), 0);
+
+  await limitStop(w, 'A');
+  assert.equal(await isOpen(w, 'A', 1), true, 'the hold of the stop is the queued turn');
+  await w.check();
+  assert.deepEqual([w.stops('A'), w.record(1).dispatches], [0, 1]);
+
+  await endPause();
+  w.archiveLags = true;
+  await offerHeldWork(PROJECT);
+  assert.deepEqual(w.got('A'), [2, 1]);
+  assert.equal(w.hold('A'), undefined);
+  assert.match(w.sent.at(-1).prompt, /pull\/1/);
+  // Sent, and not archived by Core yet: the resume is the queued turn.
+  assert.equal(await isOpen(w, 'A', 1), true);
+  await w.check();
+  assert.deepEqual([w.stops('A'), w.record(1).dispatches, w.got('A')], [0, 1, [2, 1]]);
+
+  w.archiveLags = false;
+  w.archiveNow();
+  w.turn('A');
+  assert.equal(await isOpen(w, 'A', 1), false);
+  assert.equal(w.record(1).dispatches, 1, 'no new attempt is counted');
+});
+
+test('Quota-Aware Dispatch REQ-04: when a person moves the stopped conflict item to in-review during the pause, its hold ends and the turn is not queued', async t => {
+  const w = await conflicting(t);
+  await w.check();
+  limitedTurn(w, 'A');
+  await limitStop(w, 'A');
+  assert.equal(await isOpen(w, 'A', 1), true);
+  w.move('A', 'in-review');
+  await offerHeldWork(PROJECT);
+  assert.equal(w.hold('A'), undefined);
+  assert.equal(await isOpen(w, 'A', 1), false);
+  // A turn that ended `limited` has not had its turn: it is not "nothing
+  // changed". The conflict is still there, so the same attempt waits for the
+  // reset, goes out once and is counted once.
+  await w.checks(2);
+  assert.equal(w.stops('A'), 0);
+  assert.equal(w.got('A')[0], 1, 'nothing goes out during the pause');
+  assert.equal(w.hold('A').path, admission.PATHS.CONFLICT);
+  await endPause();
+  await offerHeldWork(PROJECT);
+  await w.checks(2);
+  assert.deepEqual([w.stops('A'), w.record(1).dispatches, w.got('A')[0]], [0, 1, 2]);
+  assert.match(w.sent.at(-1).prompt, /pull\/1/);
+  // Its turn ends and the head commit has not changed: now a person decides.
+  w.turn('A');
+  await w.checks(2);
+  assert.equal(w.stops('A'), 1);
+});
+
+test('Quota-Aware Dispatch REQ-04: with exceptLimit, the stopped turn counts as ended', async t => {
+  const w = await conflicting(t);
+  await w.check();
+  limitedTurn(w, 'A');
+  await limitStop(w, 'A');
+  const item = { full: structuredClone(w.items.A), flight: w.records('flights').A };
+  const later = () => Date.now() + 10 * 60 * 1000;
+  assert.equal(await conflictRecovery.turnIsOpen(item, w.record(1), later, { exceptLimit: true }), false);
+  assert.equal(await conflictRecovery.turnIsOpen(item, w.record(1), later), true);
 });
