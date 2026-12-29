@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 
 const { w, world, building, reports, MINUTE } = require('./support/verificationWorld');
 const { reworkKeyOf } = require('../src/prompt');
+const { _handlePipelineRetry: handlePipelineRetry } = require('../src/gateway');
 const admission = require('../src/admission');
 const { handleBlockedClearedSideEffect } = require('../src/dispatchConsumer');
 
@@ -668,4 +669,92 @@ each('Q4.10 an item with a later failed-verification dispatch already held retur
   await w.checks(2);
   assert.equal(reworks().length, 1, 'the limit move\'s event adds none');
   assert.equal(w.items.A.status, 'in-progress');
+});
+
+// ---------------------------------------------------------------------------
+// 3 and 15. Conflict turns
+// ---------------------------------------------------------------------------
+
+const conflictRecovery = require('../src/conflictRecovery');
+const PULL = 'https://github.com/acme/app/pull/1';
+const STOPS = /makes no further attempt/;
+const conflicts = () => JSON.parse(w.redis.get(admission.recordsKey('conflicts', 'acme')) || '{}');
+const isQueued = id => conflictRecovery.turnIsOpen(
+  { full: structuredClone(w.items[id]), flight: w.flights()[id] || null }, conflicts()[PULL] || null, () => Date.now() + 10 * 60 * 1000,
+);
+
+// Item A in review with pull request 1, which conflicts, so its repair is out.
+async function repairing() {
+  await building('A');
+  w.records_pr('A', 1);
+  w.pull(1, undefined, { mergeable: 'CONFLICTING' });
+  w.endTurn('A');
+  w.move('A', 'in-review');
+  await w.settle();
+  w.offset += 10 * MINUTE;
+  await w.check();
+  assert.equal(w.sentTo('A').length, 2, 'the repair is out');
+  assert.match(w.sentTo('A')[1].prompt, /pull\/1/);
+}
+
+each('Q4.3 a stopped conflict repair is dispatched again with its pull request, moves to in-progress, and has a dispatch id of its own', async () => {
+  await repairing();
+  w.startTurn('A');
+  w.endTurn('A', 'limited');
+  await w.limited('A');
+  const prompt = await resumesOnce('A', 2);
+  assert.match(prompt, /pull\/1/);
+});
+
+each('Q4.15 a conflict turn stopped at the limit causes no stop comment, and its resume leaves the count unchanged; the check runs once before the resume and once after it', async () => {
+  await repairing();
+  const { dispatches } = conflicts()[PULL];
+  w.startTurn('A');
+  w.endTurn('A', 'limited');
+  assert.equal(await isQueued('A'), true, 'before its report, the stopped turn is queued');
+  await w.limited('A');
+  assert.equal(await isQueued('A'), true, 'the hold of the stop is the queued turn');
+  await w.check(10 * MINUTE);
+  assert.equal(w.comments('A', STOPS).length, 0);
+  assert.equal(conflicts()[PULL].dispatches, dispatches);
+  await resumesOnce('A', 2);
+  await w.check(MINUTE);
+  assert.equal(w.comments('A', STOPS).length, 0);
+  assert.equal(conflicts()[PULL].dispatches, dispatches, 'no new attempt is counted');
+  assert.equal(w.sentTo('A').length, 3);
+});
+
+each('Q4.15 when a person moves the stopped conflict item to in-review during the pause, the hold ends and the turn no longer counts as queued', async () => {
+  await repairing();
+  w.startTurn('A');
+  w.endTurn('A', 'limited');
+  await w.limited('A');
+  assert.equal(await isQueued('A'), true);
+  w.move('A', 'in-review');
+  await w.quiet();
+  assert.equal(w.holds().A, undefined, 'the hold of the stop ends');
+  assert.equal(await isQueued('A'), false);
+  assert.equal(w.comments('A', STOPS).length, 0);
+});
+
+each('Q4.3 a stopped pipeline retry is dispatched again with its failing stage and log tail, moves to in-progress, and has a dispatch id of its own', async () => {
+  await building('A');
+  w.records_pr('A', 1);
+  w.pull(1);
+  w.endTurn('A');
+  w.move('A', 'in-review');
+  await w.settle();
+  await handlePipelineRetry({
+    type: 'pipeline_retry', workItemId: 'A', build_url: 'https://ci.acme.test/job/7', build_number: 7,
+    failed_stage: 'Unit tests', failure_log: 'expected 404, got 500',
+  }, { messageId: 'retry-1', project: 'acme' }, 'acme');
+  await w.settle();
+  assert.equal(w.sentTo('A').length, 2, 'the retry is out');
+  assert.ok(w.sentTo('A')[1].prompt.includes('Failed stage: Unit tests'));
+  w.startTurn('A');
+  w.endTurn('A', 'limited');
+  await w.limited('A');
+  const prompt = await resumesOnce('A', 2);
+  assert.ok(prompt.includes('Failed stage: Unit tests'), prompt);
+  assert.ok(prompt.includes('expected 404, got 500'), 'with the log tail');
 });

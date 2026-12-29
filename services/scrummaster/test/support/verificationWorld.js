@@ -114,7 +114,8 @@ function source(address, body) {
     const answer = [200, { data: { repository: {
       pullRequests: {
         pageInfo: { hasNextPage: false, endCursor: null },
-        nodes: shown.map(([n, pull]) => ({ url: url(n), headRefOid: pull.head, mergeable: 'MERGEABLE' })),
+        // A pull may name its own state, `CONFLICTING` for one with a conflict.
+        nodes: shown.map(([n, pull]) => ({ url: url(n), headRefOid: pull.head, mergeable: pull.mergeable || 'MERGEABLE' })),
       },
       ref: { target: { oid: sha('d') } },
     } } }];
