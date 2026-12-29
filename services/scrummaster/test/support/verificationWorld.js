@@ -17,13 +17,19 @@ const { FIXTURE_TABLES, useAgentDocs } = require('./agentDocs');
 const AGENT_DOCS = useAgentDocs({ tables: { ...FIXTURE_TABLES, tools: { ...FIXTURE_TABLES.tools, 'qe-report': [] } } });
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'scrummaster-verifications-'));
 const PROJECT = 'acme';
+// An optional second project. It is configured, but holds nothing until a test
+// adds an item to it with `w.add(id, { project: SECOND })`.
+const SECOND = 'acme-two';
 const QE = 'quality-engineer-agent';
 process.env.PROJECTS_CONFIG_PATH = path.join(ROOT, 'projects.json');
 process.env.PROJECTS_BASE_PATH = ROOT;
 process.env.MEMORY_API_URL = '';
-fs.writeFileSync(process.env.PROJECTS_CONFIG_PATH, JSON.stringify({ projects: [{ name: PROJECT, agents: ['backend-agent', QE] }] }));
-fs.mkdirSync(path.join(ROOT, PROJECT, 'src', '.git'), { recursive: true });
-fs.writeFileSync(path.join(ROOT, PROJECT, 'src', '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/Acme/App.git\n');
+fs.writeFileSync(process.env.PROJECTS_CONFIG_PATH, JSON.stringify({ projects: [{ name: PROJECT, agents: ['backend-agent', QE] }, { name: SECOND, agents: ['backend-agent', QE] }] }));
+for (const [name, repo] of [[PROJECT, 'App'], [SECOND, 'Two']]) {
+  fs.mkdirSync(path.join(ROOT, name, 'src', '.git'), { recursive: true });
+  fs.writeFileSync(path.join(ROOT, name, 'src', '.git', 'config'), `[remote "origin"]\n\turl = https://github.com/Acme/${repo}.git\n`);
+}
+fs.writeFileSync(path.join(ROOT, SECOND, '.env'), 'GH_TOKEN=stand-in-second\n');
 
 const axios = require('axios');
 const redis = require('../../src/redis');
@@ -87,7 +93,7 @@ function core(address) {
     return [200, Object.entries(w.parking).map(([workItemId, { parked, lastCleared }]) => ({ workItemId, parked, lastCleared }))];
   }
   if (parts[2] === 'newest-beta-deployment') return w.beta === undefined ? [404, {}] : [200, w.beta];
-  if (parts[0] === 'projects') return [200, { project: PROJECT, mode: w.mode, jiraProjectKey: null }];
+  if (parts[0] === 'projects') return [200, { project: parts[1] || PROJECT, mode: w.mode, jiraProjectKey: null }];
   if (parts[0] === 'a2a') {
     const id = parts[2];
     if (w.unreadableTasks.has(id)) return [500, {}];
@@ -96,6 +102,10 @@ function core(address) {
   if (parts[1]) return w.items[parts[1]] ? [200, w.items[parts[1]]] : [404, {}];
   const row = ({ history, links, comments, artifacts, storyDetail, ...plain }) => plain;
   let items = Object.values(w.items);
+  // A list for one project shows only its items. The second project's items
+  // are left out of every other list.
+  const listed = address.searchParams.get('project');
+  items = items.filter(item => (item.project === SECOND) === (listed === SECOND));
   if (address.searchParams.has('parentId')) items = items.filter(item => item.parent_id === address.searchParams.get('parentId'));
   const reference = address.searchParams.get('pullRequest');
   if (reference) {
@@ -146,7 +156,7 @@ test.after(() => {
 // ---------------------------------------------------------------------------
 
 // The project's enabled agents, as a restart after a change would load them.
-const enable = agents => { registry.getProject(PROJECT).agents = agents; };
+const enable = (agents, project = PROJECT) => { registry.getProject(project).agents = agents; };
 
 let ids = 0;
 const nextId = kind => { ids += 1; return `${kind}-${ids}`; };
@@ -154,6 +164,7 @@ const nextId = kind => { ids += 1; return `${kind}-${ids}`; };
 function world(t) {
   t.mock.reset();
   enable(['backend-agent', QE]);
+  enable(['backend-agent', QE], SECOND);
   // One token for each world: a rate limit is remembered by token.
   fs.writeFileSync(path.join(ROOT, PROJECT, '.env'), `GH_TOKEN=${nextId('stand-in')}\n`);
   w = {
@@ -316,11 +327,13 @@ function world(t) {
   t.mock.method(handlers, 'findBlockedMarker', async () => null);
   for (const level of ['log', 'warn', 'error']) t.mock.method(console, level, (...args) => { w.logs.push(args.join(' ')); });
 
-  // Core's events reach the dispatch consumer, until none is left.
+  // Core's events reach the dispatch consumer, until none is left, each on
+  // the stream of its item's project.
   w.settle = async () => {
     while (w.events.length > 0) {
       const { eventType, id, data = { id }, messageId = nextId('event'), createdAt } = w.events.shift();
-      await handleWorkItemEventEnvelope({ messageId, createdAt, payload: { eventType, workItemId: id, data } }, PROJECT);
+      const project = (w.items[id] && w.items[id].project) || PROJECT;
+      await handleWorkItemEventEnvelope({ messageId, createdAt, payload: { eventType, workItemId: id, data } }, project);
     }
   };
   w.check = async (after = 0) => {
@@ -345,6 +358,7 @@ function world(t) {
     taskStore._reset();
     _resetOffers();
     admission.requireRebuild(PROJECT);
+    admission.requireRebuild(SECOND);
   };
   w.restart();
 
@@ -474,5 +488,5 @@ const pinOf = prompt => (/^Pin: (.*)$/m.exec(prompt) || [])[1];
 
 module.exports = {
   w: current, world, enable, nextId, submission, building, reports, again, verifying, accepted, pinOf,
-  PROJECT, QE, ROOT, MINUTE, CRITERIA, FULL_DETAIL, url, sha,
+  PROJECT, SECOND, QE, ROOT, MINUTE, CRITERIA, FULL_DETAIL, url, sha,
 };
