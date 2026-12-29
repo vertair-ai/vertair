@@ -150,14 +150,24 @@ function firstRecorder(items, url) {
 // An item that is not in flight has a null `flight`. Its newest dispatch alone
 // is judged, and one that was never dispatched has no turn (Pull Request
 // Verification REQ-04).
-async function turnIsOpen({ full, flight }, record, now) {
+//
+// A turn whose last step ended `limited` has not had its turn (Quota-Aware
+// Dispatch REQ-04): it is queued until its report has been handled, and then
+// while the item has a hold of the limit stop, or a latest dispatch from one
+// that Core has not archived. `exceptLimit` is for the check of that hold's own
+// dispatch, which must not wait for itself: the stopped turn then counts as
+// ended, as any ended turn does.
+async function turnIsOpen({ full, flight }, record, now, { exceptLimit = false } = {}) {
   const task = await canonicalWorkItems.getA2ATask(String(full.id));
   const steps = (task && task.steps) || [];
-  if (steps.some(step => !step.endedAt || now() - Date.parse(step.endedAt) < REPORT_GRACE_MS)) return true;
+  const isOpenStep = step => !step.endedAt
+    || (now() - Date.parse(step.endedAt) < REPORT_GRACE_MS && !(exceptLimit && step.outcome === LIMITED));
+  if (steps.some(isOpenStep)) return true;
 
   const dispatches = ((task && task.messages) || []).filter(message => message.direction === 'dispatch');
   const newest = dispatches.reduce((a, b) => (a && Date.parse(a.timestamp) > Date.parse(b.timestamp) ? a : b), null);
   if (!newest) return Boolean(flight);
+  if (!exceptLimit && await isQueuedAfterLimit(full, flight, dispatches, stepsOf(newest, steps))) return true;
   if (flight && Date.parse(newest.timestamp) < Date.parse(flight.admittedAt)) return true;
   if (record && record.dispatched) {
     const sent = await sentEnvelopeId(record);
@@ -167,10 +177,59 @@ async function turnIsOpen({ full, flight }, record, now) {
     if (!archived) return true;
   }
 
-  // A session's steps name the envelope that carried its dispatch.
-  const ids = [newest.messageId, newest.envelope && newest.envelope.messageId].filter(Boolean);
-  const hasStep = steps.some(step => ids.includes(step.messageId) || ids.includes(step.session));
+  const hasStep = stepsOf(newest, steps).length > 0;
   return !hasStep && !enteredSince(full, 'failed', newest.timestamp);
+}
+
+const LIMITED = 'limited';
+
+// The steps of one dispatch's session, oldest first. A session's steps name the
+// envelope that carried its dispatch.
+function stepsOf(dispatch, steps) {
+  const ids = [dispatch.messageId, dispatch.envelope && dispatch.envelope.messageId].filter(Boolean);
+  return steps.filter(step => ids.includes(step.messageId) || ids.includes(step.session))
+    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+}
+
+// Whether the newest dispatch's last step ended `limited`.
+function endedLimited(newestSteps) {
+  const last = newestSteps.at(-1);
+  return Boolean(last && last.endedAt && last.outcome === LIMITED);
+}
+
+// Whether a turn that ended `limited` still counts as queued. Until its report
+// is handled, nothing has moved the item since the step ended but, at most, the
+// stopped dispatch's own move to `in-progress`; known by the rows' values and
+// times, never by their actor. Once it is handled, the hold of the stop, or a
+// latest dispatch from one that Core has not archived, is the queued turn. A
+// person who moved the item on, after its hold ended, leaves nothing queued.
+async function isQueuedAfterLimit(full, flight, dispatches, newestSteps) {
+  if (!endedLimited(newestSteps)) return false;
+  if (['done', 'cancelled'].includes(baselineStatus(full))) return false;
+  const held = (await admission.readHolds(full.project))[String(full.id)];
+  if (held && held.limitedDispatch) return true;
+  const latest = flight && flight.latestDispatch;
+  if (latest && latest.limitedDispatch && !(await isArchived(latest.dispatchId, dispatches))) return true;
+  const endedAt = Date.parse(newestSteps.at(-1).endedAt);
+  return !statusRows(full).some(row => row.at > endedAt && !row.values.includes('in-progress'));
+}
+
+// Whether Core has archived the dispatch: the envelope that its publish record
+// names is among the task's dispatch messages. One with no publish record has
+// not gone out, so Core cannot have it.
+async function isArchived(dispatchId, dispatches) {
+  const sent = await redis.getClient().get(admission.publishClaim(dispatchId));
+  return Boolean(sent) && dispatches.some(message => message.envelope && message.envelope.messageId === sent);
+}
+
+// Whether the newest turn on the item ended `limited`. Such a turn has not had
+// its turn, so an unchanged head after it is not "nothing changed" (REQ-08).
+async function lastTurnLimited(full) {
+  const task = await canonicalWorkItems.getA2ATask(String(full.id));
+  const steps = (task && task.steps) || [];
+  const dispatches = ((task && task.messages) || []).filter(message => message.direction === 'dispatch');
+  const newest = dispatches.reduce((a, b) => (a && Date.parse(a.timestamp) > Date.parse(b.timestamp) ? a : b), null);
+  return Boolean(newest) && endedLimited(stepsOf(newest, steps));
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +351,9 @@ async function recover(project, url, request, item, integrationHead, now) {
   const write = next => updateRecord('conflicts', project, url, () => next);
   if (record && record.stopped) return stopRecovery(full, record);
   if (record && record.headCommit === request.headCommit) {
+    // A turn stopped by a usage limit has not had its turn: its hold resumes it,
+    // and no stop and no new attempt follow (Quota-Aware Dispatch REQ-04).
+    if (record.dispatched && await lastTurnLimited(full)) return false;
     if (record.dispatched) return stopRecovery(full, await write({ ...record, stopped: true }));
     return sendBack(full, record, integrationHead);
   }
