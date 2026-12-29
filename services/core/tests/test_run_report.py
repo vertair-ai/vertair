@@ -234,6 +234,18 @@ def no_report_on(story) -> bool:
     return not WorkItemComment.objects.filter(work_item_id=story, source_message_id__startswith='run-report:').exists()
 
 
+def test_an_audit_story_whose_tasks_have_all_ended_gets_no_report(audit_env):
+    story = audit_story(audit_env)
+    task = first_pass_task(story)
+    WorkItem.objects.filter(parent_id=story).exclude(id=task).update(status='done')
+    WorkItem.objects.filter(id=task).update(status='done')
+
+    run_report_check.check(task)
+    run_report_check.check(story)
+
+    assert no_report_on(story)
+
+
 def test_an_audit_story_whose_pass_is_abandoned_gets_no_report_and_has_one_open_pass_task(audit_env):
     story = audit_story(audit_env)
     task = first_pass_task(story)
@@ -273,6 +285,26 @@ def test_a_report_that_raises_leaves_the_status_change_and_the_next_check_writes
     assert status(last) == 'done' and ending_of(last, 'done') is not None
     assert reports(story) == []
     assert any(str(story) in record.getMessage() for record in caplog.records
+               if record.name == 'workitems.run_report_check')
+
+    run_report_check.check(last)
+    assert len(reports(story)) == 1
+
+
+def test_a_database_error_while_the_story_is_looked_up_leaves_the_status_change(clean_db, monkeypatch, caplog):
+    story = make_story()
+    last = subtask(story)
+
+    def broken_lookup(work_item_id):
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT no_such_column FROM work_item')
+
+    with monkeypatch.context() as patched, caplog.at_level(logging.ERROR, logger='workitems.run_report_check'):
+        patched.setattr(run_report_check, '_story_id_of', broken_lookup)
+        move(last, 'done')
+    assert status(last) == 'done'
+    assert reports(story) == []
+    assert any(str(last) in record.getMessage() for record in caplog.records
                if record.name == 'workitems.run_report_check')
 
     run_report_check.check(last)

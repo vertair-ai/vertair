@@ -344,7 +344,8 @@ def test_req03_a_custom_status_counts_as_the_status_it_stands_for(clean_db, base
     open_story = make_story('Open story')
     move(make('Subtask', parent=open_story), 'shipped')
     assert status(open_story) == 'in-progress'
-    assert 'its story check cannot start' in comments(open_story)[0].body, 'every child counts as done'
+    assert 'its story check cannot start' in comments_but_the_run_report(open_story)[0].body, \
+        'every child counts as done'
 
 
 def test_req03_a_parent_that_is_not_a_story_still_rolls_up_to_done(clean_db):

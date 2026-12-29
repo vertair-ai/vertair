@@ -12,7 +12,8 @@ report when both of these are true:
    or of a subtask. A child thread is not looked at.
 
 The story is the item itself when its type is ``story``, or its direct parent
-when that is a story. For any other item the check does nothing.
+when that is a story. For any other item the check does nothing. An audit story
+has a type of its own, so it gets no report.
 
 **Order of locks.** The caller already holds the child's row. The check locks
 the story's row second, and reads the subtasks only after it holds it, so of
@@ -31,8 +32,9 @@ locked, not the time of the ending: a running step can delay the report, and
 the report shows the statuses as they are when it is written.
 
 **A failure does not reach the caller.** Everything runs in one savepoint. An
-``Exception`` rolls back the savepoint only, is logged with the story's id, and
-the next check of the story tries again. The status change or the step's end
+``Exception`` rolls back the savepoint only, is logged with the story's id (or
+the item's, when the story could not be read), and the next check of the story
+tries again. The status change or the step's end
 that caused the check stays recorded.
 """
 
@@ -63,14 +65,15 @@ def check(work_item_id) -> None:
     """Write the story's run report if its work has ended. Writes nothing for
     an item that is neither a story nor a story's direct subtask. Never raises
     an ``Exception``: a failure is logged with the story's id."""
-    story_id = _story_id_of(work_item_id)
-    if story_id is None:
-        return
+    story_id = None
     try:
         with transaction.atomic():
-            _check_story(story_id)
+            story_id = _story_id_of(work_item_id)
+            if story_id is not None:
+                _check_story(story_id)
     except Exception:  # noqa: BLE001 — REQ-05: a failed report MUST NOT undo the caller's write.
-        logger.exception('run report: the check of story %s failed; the next check tries again', story_id)
+        logger.exception('run report: the check of %s %s failed; the next check tries again',
+                         *(('item', work_item_id) if story_id is None else ('story', story_id)))
 
 
 def _story_id_of(work_item_id):
