@@ -28,7 +28,7 @@
 // inbox then (the turn cap reached, a failed or cancelled turn) is kept on
 // the thread as a queued record before the session's report.
 import type { CoreClient } from './core-client.ts';
-import { CoreError } from './core-client.ts';
+import { endStepRetrying } from './core-client.ts';
 import { extractPrompt, readToolTable, sessionLaunch } from './launch.ts';
 import type { Launch } from './launch.ts';
 import { takeThreadLease } from './lease.ts';
@@ -88,11 +88,6 @@ const STOP_TURN_CAP = 'turn-cap';
 const STOP_WALL_CAP = 'wall-clock-cap';
 // The note of a step whose turn ended with no final text that could be read.
 const NO_FINAL_TEXT = 'the turn ended without a final text that could be read from its output, so its step records an empty text';
-
-// The time between two tries to record a step's end.
-const STEP_END_PAUSE_MS = 1000;
-
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 // The report's messageId for a session: fixed, so a repeated report is one
 // the gateway has already applied.
@@ -177,34 +172,13 @@ export function createLoop(options: LoopOptions) {
     return { outcome: result.outcome, reason: result.reason, diagnostic: result.diagnostic };
   }
 
-  // Records a step's end. When Core cannot be reached or answers a 5xx, the
-  // end is sent again for a bounded time, so a short outage does not turn a
-  // finished turn into an interrupted one (Concurrent Sessions REQ-09). The
-  // caller still holds the thread's lease, whose renewals go on meanwhile.
-  async function endStep(threadId: string, stepId: string, record: Record<string, unknown>) {
-    const deadline = Date.now() + timings.stepEndRetryMs;
-    for (;;) {
-      try {
-        return await core.endStep(threadId, stepId, record);
-      } catch (err: any) {
-        // The step's end is already recorded: an earlier end stands, which may
-        // be this one, whose answer was lost.
-        if (err instanceof CoreError && err.status === 409 && err.code === 'step-ended') return err.body?.step;
-        if (err instanceof CoreError && err.status >= 400 && err.status < 500) throw err;
-        if (Date.now() + STEP_END_PAUSE_MS > deadline) throw err;
-        console.error(`[runtime] Could not record the end of step ${stepId} on ${threadId}, trying again: ${err.message}`);
-        await sleep(STEP_END_PAUSE_MS);
-      }
-    }
-  }
-
   // Ends every step of a thread that has no end, whatever its session
   // (Concurrent Sessions REQ-09). Called under the thread's lease and before
   // this dispatch runs anything, so the runtime that started them is gone.
   async function endOpenSteps(threadId: string, steps: any[], diagnostic: string) {
     for (const step of steps.filter(s => !s.endedAt)) {
       // Its counts are unknown: the turn it ran was cut off.
-      await endStep(threadId, step.id, { outcome: 'failed', detail: { ...(step.detail || {}), reason: 'interrupted', diagnostic }, tokens: null });
+      await endStepRetrying(core, threadId, step.id, { outcome: 'failed', detail: { ...(step.detail || {}), reason: 'interrupted', diagnostic }, tokens: null }, timings.stepEndRetryMs);
     }
   }
 
@@ -283,7 +257,7 @@ export function createLoop(options: LoopOptions) {
     } catch (err: any) {
       const reason = err.reason || 'invalid_message';
       console.error(`[runtime] Dispatch ${session} on ${threadId} is unusable: ${err.message}`);
-      await endStep(threadId, first.id, { outcome: 'failed', detail: { turn: 1, reason, diagnostic: err.message }, tokens: zeroTokens() });
+      await endStepRetrying(core, threadId, first.id, { outcome: 'failed', detail: { turn: 1, reason, diagnostic: err.message }, tokens: zeroTokens() }, timings.stepEndRetryMs);
       await publish(envelope, session, 'failed', reason, err.message);
       return;
     }
@@ -341,7 +315,7 @@ export function createLoop(options: LoopOptions) {
         // Build Cost Telemetry REQ-02: the step's counts, as its side gave them.
         end.tokens = result.tokens;
         // CP-02: the step's records are persisted before the session advances.
-        await endStep(threadId, step.id, end);
+        await endStepRetrying(core, threadId, step.id, end, timings.stepEndRetryMs);
 
         if (!next) {
           // The session ends: what its inbox holds now, including a message

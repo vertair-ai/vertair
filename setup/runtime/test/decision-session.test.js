@@ -38,8 +38,9 @@ const answerLines = (answer, counts) => [
 ].map(event => JSON.stringify(event));
 
 // One dispatch to `agent`, with `body` as its prompt's text; `twice`
-// delivers the same envelope again after it.
-async function dispatch(agent, body, { answers = [], tools = ['read-file'], twice = false } = {}) {
+// delivers the same envelope again after it. `timings` replace the driver's
+// own; `allEnded: false` leaves out the check that every step has ended.
+async function dispatch(agent, body, { answers = [], tools = ['read-file'], twice = false, timings, allEnded = true } = {}) {
   const project = `decision-${crypto.randomUUID().slice(0, 8)}`;
   const token = core.addProject(project);
   const taskId = crypto.randomUUID();
@@ -49,7 +50,7 @@ async function dispatch(agent, body, { answers = [], tools = ['read-file'], twic
   const dispatches = [{ envelope, inject: [] }, ...(twice ? [{ envelope, inject: [] }] : [])];
   const resultFile = path.join(home.dir, 'reports.json');
   const reports = await new Promise((resolve, reject) => {
-    const plan = { coreUrl: core.url, token, project, dispatches };
+    const plan = { coreUrl: core.url, token, project, dispatches, ...(timings ? { timings } : {}) };
     const child = spawn(process.execPath, ['-r', path.join(home.dir, 'preload.cjs'), DRIVER, JSON.stringify(plan), resultFile], {
       env: {
         ...process.env, VERTAIR_CHECKOUT_DIR: '/nonexistent-checkout', NODE_PATH: GLOBAL_MODULES, PATH: `${home.bin}:${process.env.PATH}`,
@@ -68,7 +69,7 @@ async function dispatch(agent, body, { answers = [], tools = ['read-file'], twic
     });
   });
   const steps = core.thread(taskId).steps;
-  assert.ok(steps.every(s => s.endedAt), 'every step has ended');
+  if (allEnded) assert.ok(steps.every(s => s.endedAt), 'every step has ended');
   return {
     envelope, reports, home, steps, thread: id => core.thread(id),
     turn: steps.find(s => s.session === envelope.messageId && s.detail?.turn === 1),
@@ -176,4 +177,73 @@ test('BCT REQ-02: a handler that returns while its decision is still open is rep
   const expected = [envelope.messageId, `${envelope.messageId}:status`, 'completed', undefined];
   assert.deepEqual(reports.map(report), [expected, expected]);
   assert.equal(home.starts().length, 2, 'one harness turn and one decision, and none for the redelivery');
+});
+
+// BCT REQ-05: a decision's step end that Core refuses with `status` is sent
+// again as the loop's own ends are (Concurrent Sessions REQ-09). The hook
+// refuses the first `times` ends of a decision and lets every other write
+// through.
+function refuseDecisionEnds(status, times) {
+  let refused = 0;
+  core.hooks.beforeWrite = ({ method, body }) => {
+    if (method !== 'PATCH' || body?.detail?.kind !== 'decision' || refused >= times) return null;
+    refused += 1;
+    return status;
+  };
+}
+// The tries to record the end of `step`, with the status each was answered.
+const endsSent = step => core.events.filter(e => e.method === 'PATCH' && e.path.endsWith(`/steps/${encodeURIComponent(step.id)}`)).map(e => e.status);
+// The driver's default of 1000 leaves no time for a second try.
+const RETRYING = { stepEndRetryMs: 10000 };
+
+test('BCT REQ-05: a handler\'s decision whose end Core refuses once with 503 is ended on the second try', async () => {
+  refuseDecisionEnds(503, 1);
+  try {
+    const { envelope, reports, turn, decisions } = await dispatch('listed-turns-agent', `${tokensDirective({ m: ONE })}\nRUN turn decide`, {
+      answers: [{ match: 'DECIDE listed', events: answerLines({ choice: 'a' }, TWO) }],
+      timings: RETRYING,
+    });
+    assert.equal(turn.outcome, 'completed');
+    assert.deepEqual(decided(decisions), [[envelope.messageId, null, 'completed', known(TWO)]]);
+    assert.deepEqual(reports.map(r => r.status), ['completed']);
+    assert.deepEqual(endsSent(decisions[0]), [503, 200], 'the end was sent exactly twice');
+  } finally {
+    core.hooks.beforeWrite = null;
+  }
+});
+
+test('BCT REQ-05: a decision in a tool of a prompt-backed session whose end Core refuses once with 503 is ended on the second try', async () => {
+  refuseDecisionEnds(503, 1);
+  try {
+    const { envelope, reports, turn, decisions } = await dispatch('prompt-agent', 'ask', {
+      tools: ['ask-decision'],
+      answers: [
+        { answer: { text: 'asking', toolCalls: [{ name: 'ask-decision', args: {} }] } },
+        { match: 'DECIDE tool', events: answerLines({ choice: 'b' }, TWO) },
+        { answer: { text: 'done' } },
+      ],
+      timings: RETRYING,
+    });
+    assert.equal(turn.outcome, 'completed');
+    assert.deepEqual(decided(decisions), [[envelope.messageId, null, 'completed', known(TWO)]]);
+    assert.deepEqual(reports.map(r => r.status), ['completed']);
+    assert.deepEqual(endsSent(decisions[0]), [503, 200], 'the end was sent exactly twice');
+  } finally {
+    core.hooks.beforeWrite = null;
+  }
+});
+
+test('BCT REQ-05: a decision\'s end that Core refuses with 400 is sent once', async () => {
+  refuseDecisionEnds(400, Infinity);
+  try {
+    const { decisions } = await dispatch('listed-turns-agent', `${tokensDirective({ m: ONE })}\nRUN turn decide`, {
+      answers: [{ match: 'DECIDE listed', events: answerLines({ choice: 'a' }, TWO) }],
+      timings: RETRYING,
+      allEnded: false,
+    });
+    assert.equal(decisions.length, 1);
+    assert.deepEqual(endsSent(decisions[0]), [400], 'the end was sent exactly once');
+  } finally {
+    core.hooks.beforeWrite = null;
+  }
 });

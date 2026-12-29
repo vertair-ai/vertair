@@ -48,8 +48,10 @@ export interface TurnEnv {
   redisHost: string;
   token: string;
   // `limitWaitMs`: the default wait after a limit stop that gave no usable
-  // reset time (Quota-Aware Dispatch REQ-03).
-  timings: { turnWallMs: number; cancelGraceMs: number; limitWaitMs?: number };
+  // reset time (Quota-Aware Dispatch REQ-03). `stepEndRetryMs`: how long
+  // after its first try a decision's step end is still sent again; absent,
+  // it is tried once.
+  timings: { turnWallMs: number; cancelGraceMs: number; limitWaitMs?: number; stepEndRetryMs?: number };
   // The binding's output entry. Absent, each launch reads tables.json; only
   // tests set it (test/loop-driver.ts).
   output?: OutputEntry;

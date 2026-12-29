@@ -10,7 +10,11 @@ export async function startFakeCore() {
   const tokens = new Map();     // token -> project
   const threads = new Map();    // id -> thread
   const events = [];            // { at, method, path, project, status }
-  const hooks = { afterWrite: null };
+  // `beforeWrite({ method, path, body })`, when set, is called for a write
+  // before its route runs; a status it returns is the write's answer, with a
+  // JSON body, and the route does not run. `afterWrite` sees every write's
+  // answer.
+  const hooks = { afterWrite: null, beforeWrite: null };
 
   const now = () => new Date().toISOString();
 
@@ -174,9 +178,12 @@ export async function startFakeCore() {
       let answer;
       try {
         if (!project) throw new Refused(401, 'unauthenticated', 'a per-project token is required');
+        const body = raw ? JSON.parse(raw) : (/\/values\//.test(path) ? null : {});
+        const refused = req.method !== 'GET' && hooks.beforeWrite ? await hooks.beforeWrite({ method: req.method, path, body }) : null;
+        if (refused) throw new Refused(refused, 'refused-by-test', `the test answered ${refused}`);
         // Core's views answer 201 to every POST that creates (a step, a lease, a
         // child thread).
-        answer = route(req.method, path, project, raw ? JSON.parse(raw) : (/\/values\//.test(path) ? null : {}));
+        answer = route(req.method, path, project, body);
         if (req.method === 'POST') status = 201;
       } catch (err) {
         if (!(err instanceof Refused)) throw err;

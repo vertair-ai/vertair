@@ -10,6 +10,7 @@
 // started before the turn with the request and ended with the result, so
 // both are readable through Core's API.
 import fs from 'node:fs';
+import { endStepRetrying } from './core-client.ts';
 import { BINDING_TABLES } from './launch.ts';
 import type { Launch } from './launch.ts';
 import { runStructuredTurn } from './prompt-side.ts';
@@ -78,22 +79,22 @@ export function decider(ctx: DecideContext) {
       // Quota-Aware Dispatch REQ-02: the decision's own step ends `limited`,
       // with its reset time.
       const limit = limitDetail(ran.result, Date.now(), ctx.env.timings.limitWaitMs);
-      await ctx.env.core.endStep(ctx.threadId, record.id, {
+      await endStepRetrying(ctx.env.core, ctx.threadId, record.id, {
         outcome: 'limited', detail: { kind: 'decision', request: recorded, ...limit }, tokens: stepTokens([ran.result.tokens]),
-      });
+      }, ctx.env.timings.stepEndRetryMs);
       ctx.onLimited?.(ran.result);
       throw new Error('decide() failed: limited');
     }
     if (!ran.ok) {
-      await ctx.env.core.endStep(ctx.threadId, record.id, {
+      await endStepRetrying(ctx.env.core, ctx.threadId, record.id, {
         outcome: 'failed', detail: { kind: 'decision', request: recorded, reason: ran.result.reason, diagnostic: ran.result.diagnostic },
         tokens: stepTokens([ran.result.tokens]),
-      });
+      }, ctx.env.timings.stepEndRetryMs);
       throw new Error(`decide() failed: ${ran.result.reason || ran.result.outcome}`);
     }
-    await ctx.env.core.endStep(ctx.threadId, record.id, {
+    await endStepRetrying(ctx.env.core, ctx.threadId, record.id, {
       outcome: 'completed', detail: { kind: 'decision', request: recorded, result: ran.answer }, tokens: stepTokens([ran.result.tokens]),
-    });
+    }, ctx.env.timings.stepEndRetryMs);
     return ran.answer;
   };
 }
