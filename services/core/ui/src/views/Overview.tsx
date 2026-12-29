@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { DELIVERY_UNATTRIBUTED, isWebAddress, readActivity, unattributedDelivery, type ActivityRow } from '../platform/activity';
+import { DELIVERY_UNATTRIBUTED, DISPATCH_PAUSED, DISPATCH_RESUMED, dispatchPauseActivity, isWebAddress, readActivity, unattributedDelivery, type ActivityRow } from '../platform/activity';
+import { readDispatchPause, type DispatchPauseState } from '../platform/dispatchPause';
 import { GateError } from '../platform/api';
 import { readListing, refusalText, type Listing } from '../platform/library';
 import { readWorkItems, type WorkItem } from '../platform/workItems';
@@ -11,6 +12,9 @@ const ACTIVITY_SHOWN = 5;
 
 /** A project's activity read: still loading, its rows, or the refusal's text. */
 type ActivityState = { rows: ActivityRow[] } | { error: string };
+
+/** A project's dispatch pause read: its answer, or the refusal's text. */
+type PauseState = DispatchPauseState | { error: string };
 
 function when(iso: string): string {
   const d = new Date(iso);
@@ -28,9 +32,28 @@ function Address({ address, children }: { address: string; children?: string }) 
   );
 }
 
-/** One activity row: a delivery or a late push no work item claims, in words; any other kind by its name and time alone. */
+/** One activity row: a delivery or a late push no work item claims, and a dispatch pause's start and end, in words; any other kind by its name and time alone. */
 function ActivityEntry({ row }: { row: ActivityRow }) {
   const time = <time dateTime={row.occurredAt}>{when(row.occurredAt)}</time>;
+  if (row.kind === DISPATCH_PAUSED || row.kind === DISPATCH_RESUMED) {
+    const { resetAt } = dispatchPauseActivity(row);
+    return (
+      <li data-kind={row.kind} className="score-ui">
+        <span data-field="what">
+          {row.kind === DISPATCH_RESUMED ? (
+            'Dispatch resumed.'
+          ) : resetAt === null ? (
+            'Dispatch paused.'
+          ) : (
+            <>
+              Dispatch paused until <time dateTime={resetAt}>{when(resetAt)}</time>.
+            </>
+          )}
+        </span>{' '}
+        {time}
+      </li>
+    );
+  }
   if (row.kind !== DELIVERY_UNATTRIBUTED) {
     return (
       <li data-kind={row.kind} className="score-ui">
@@ -72,6 +95,29 @@ function ActivityEntry({ row }: { row: ActivityRow }) {
   );
 }
 
+/** A project's dispatch pause on its card: while one exists, its reset time in the reader's zone and the held count; nothing without one. */
+function ProjectPause({ state }: { state: PauseState | undefined }) {
+  if (state === undefined) return null;
+  if ('error' in state) {
+    return (
+      <p role="alert" className="m-0 mt-4 rounded-control border border-destructive px-3 py-2 text-destructive">
+        {state.error}
+      </p>
+    );
+  }
+  if (state.pause === null) return null;
+  const { resetAt } = state.pause;
+  return (
+    <p data-pause className="score-ui m-0 mt-4 rounded-control border border-border px-3 py-2">
+      Dispatch is paused{resetAt === '' ? '' : ' until '}
+      {resetAt !== '' && <time dateTime={resetAt}>{when(resetAt)}</time>}.{' '}
+      <span data-held>
+        {state.held} {state.held === 1 ? 'item is' : 'items are'} held.
+      </span>
+    </p>
+  );
+}
+
 /** The latest rows of one project's card, under its status counts. */
 function ProjectActivity({ project, state }: { project: string; state: ActivityState | undefined }) {
   return (
@@ -102,6 +148,7 @@ export function Overview({ username }: { username: string }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activity, setActivity] = useState<Record<string, ActivityState>>({});
+  const [pauses, setPauses] = useState<Record<string, PauseState>>({});
 
   useEffect(() => {
     let live = true;
@@ -113,7 +160,7 @@ export function Overview({ username }: { username: string }) {
     };
   }, []);
 
-  // The projects are the work items' own; each one's activity is read once, when they are known.
+  // The projects are the work items' own; each one's activity and dispatch pause are read once, when they are known.
   const projectsKey = useMemo(() => (items === null ? null : JSON.stringify([...new Set(items.map((i) => i.project))].sort())), [items]);
   useEffect(() => {
     if (projectsKey === null) return;
@@ -124,6 +171,8 @@ export function Overview({ username }: { username: string }) {
         (rows) => settle({ rows }),
         (e: unknown) => !(e instanceof GateError) && settle({ error: refusalText(e) }),
       );
+      const settlePause = (state: PauseState) => live && setPauses((p) => ({ ...p, [project]: state }));
+      readDispatchPause(project).then(settlePause, (e: unknown) => !(e instanceof GateError) && settlePause({ error: refusalText(e) }));
     }
     return () => {
       live = false;
@@ -172,6 +221,7 @@ export function Overview({ username }: { username: string }) {
                     </li>
                   ))}
                 </ul>
+                <ProjectPause state={pauses[p.project]} />
                 <ProjectActivity project={p.project} state={activity[p.project]} />
               </article>
             );
