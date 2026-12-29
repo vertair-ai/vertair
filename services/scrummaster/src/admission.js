@@ -583,8 +583,10 @@ async function holdForBlockers(full, attempt) {
       text: `it is blocked by ${nameOf(blocker, id)}, ${status ? `which is \`${status}\`` : 'which Core does not hold'}`,
     });
   }
-  if (reasons.length === 0 && !(await pause.readPause(full.project))
-    && !awaitsLimitMove((await readHolds(full.project))[String(full.id)], full, attempt)) return null;
+  if (reasons.length === 0 && !(await pause.readPause(full.project))) {
+    const standing = (await readHolds(full.project))[String(full.id)];
+    if (!awaitsLimitMove(standing, full, attempt) && !meetsLimitHold(standing, attempt)) return null;
+  }
   return inProjectQueue(full.project, async () => {
     const item = await itemStillWanting(full, attempt);
     if (!item) return { unwanted: true };
@@ -593,6 +595,7 @@ async function holdForBlockers(full, attempt) {
     const all = present ? [pauseReason(present), ...reasons] : reasons;
     if (all.length === 0) {
       const current = (await readHolds(full.project))[String(full.id)];
+      if (meetsLimitHold(current, attempt)) return { held: current };
       if (!awaitsLimitMove(current, item, attempt)) return null;
       // Quota-Aware Dispatch REQ-04: until Core shows the item at `ready`, the
       // hold of a limit stop sends nothing, and the limit's move goes again.
@@ -608,6 +611,14 @@ async function holdForBlockers(full, attempt) {
 function awaitsLimitMove(held, full, attempt) {
   return Boolean(held && held.limitedDispatch && held.dispatchId === attempt.dispatchId
     && !held.limitRowsTaken && full.status !== 'ready');
+}
+
+// Whether this attempt is the arrival that a limit's move to `ready` causes. It
+// adds nothing, even when nothing holds the item any more: the hold's own offer
+// sends the hold's dispatch, with its path and evidence (Quota-Aware Dispatch
+// REQ-04). A person's own move has ended the hold before this is asked.
+function meetsLimitHold(held, attempt) {
+  return Boolean(held && held.limitedDispatch && held.dispatchId !== attempt.dispatchId && attempt.path === PATHS.ARRIVAL);
 }
 
 // REQ-05 step 3 and REQ-11: hold an arrival while a marked repair is in flight
@@ -875,8 +886,7 @@ async function hold(full, attempt, reasons) {
   // The arrival that the limit's move to `ready` causes finds the hold of the
   // stop, and keeps its dispatch, path and evidence (Quota-Aware Dispatch
   // REQ-04).
-  const kept = before && before.limitedDispatch && attempt.path === PATHS.ARRIVAL
-    && before.dispatchId !== attempt.dispatchId ? before : attempt;
+  const kept = meetsLimitHold(before, attempt) ? before : attempt;
   const record = {
     workItemId: id,
     ...heldStatus(full, before),
@@ -948,7 +958,10 @@ function limitStopComment(full, present, reasons) {
 //
 // Path and evidence are the flight's latest dispatch, or a first arrival's
 // when a rebuilt flight has none. The hold's dispatch id derives from the
-// report's id, so a repeated report changes nothing and posts nothing. A
+// report's id, so a repeated report changes nothing and posts nothing. Returns
+// the hold, or null for a report that comes again after its resume went out:
+// the caller then does nothing more. With no flight at all, `limitedDispatch`
+// is the report's id, because the stopped dispatch is not known. A
 // later dispatch that is held already keeps its id, path and evidence, and
 // gains the reason, the held status and `limitedDispatch` only. With a
 // blocker that is not `done`, Core refuses `ready`: the item keeps its status
@@ -958,11 +971,12 @@ async function holdLimitStop(full, present, reportId) {
   await ensureRebuilt(full.project);
   const flight = (await readFlights(full.project))[id];
   const latest = flight && flight.latestDispatch;
-  const limitedDispatch = latest ? latest.dispatchId : flight ? flight.dispatchId : resumeDispatchId(reportId);
+  const limitedDispatch = latest ? latest.dispatchId : flight ? flight.dispatchId : String(reportId);
   const holds = await readHolds(full.project);
   const repairs = await readRepairs(full.project);
   const before = holds[id];
   const dispatchId = resumeDispatchId(reportId);
+  if (limitedDispatch === dispatchId) return null;
 
   const reasons = [pauseReason(present)];
   for (const { id: blockerId, item: blocker } of await readBlockers(full)) {
@@ -977,7 +991,8 @@ async function holdLimitStop(full, present, reportId) {
   const status = blocked ? heldStatus(full, before) : { status: 'ready', statusRowId: newestStatusRowId(full) };
 
   let record;
-  if (before && before.dispatchId === dispatchId) {
+  if (before && (before.dispatchId === dispatchId || before.limitedDispatch === limitedDispatch)) {
+    // This stop has its hold already.
     record = before;
   } else if (before && before.dispatchId !== limitedDispatch) {
     // A later dispatch is held already: it has not run, so it resumes nothing.

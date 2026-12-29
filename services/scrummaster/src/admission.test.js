@@ -2816,3 +2816,69 @@ test('Quota-Aware Dispatch REQ-06: a marked repair that only the pause holds kee
   await arrive('B');
   assert.equal(v.sentTo('B'), 1);
 });
+
+test('Quota-Aware Dispatch REQ-04: a stop of an item with no flight record is held as a first arrival, and its resume moves the item', async t => {
+  const w = world(t);
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A', 'ev-a');
+  const flights = w.records('flights');
+  delete flights.A;
+  w.redis.set(admission.recordsKey('flights', PROJECT), JSON.stringify(flights));
+  await limitStop(w, 'A');
+  const held = w.hold('A');
+  assert.deepEqual([held.path, held.dispatchId, held.limitedDispatch], ['arrival', 'usage-limit:report-1', 'report-1']);
+  await statusChanged('A', 'ev-limit-move');
+  unpause(w);
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('A'), 2);
+  assert.equal(w.items.A.status, 'in-progress');
+  assert.equal(w.hold('A'), undefined);
+});
+
+test('Quota-Aware Dispatch REQ-04: a repeated report leaves a later dispatch\'s hold as it is, with its two rows used once', async t => {
+  const w = world(t);
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A', 'ev-a');
+  w.add('Y', { status: 'in-progress' });
+  w.block('A', 'Y');
+  await clearBlock('A', 'ev-cleared');
+  await limitStop(w, 'A', { move: false });
+  w.items.Y.status = 'done';
+  w.move('A', 'ready');
+  await statusChanged('A', 'ev-limit-move');
+  const held = w.hold('A');
+  assert.equal(held.limitRowsTaken, true);
+  await limitStop(w, 'A', { move: false });
+  assert.deepEqual(w.hold('A'), held);
+});
+
+test('Quota-Aware Dispatch REQ-04: a report that comes again after its resume went out writes no hold', async t => {
+  const w = world(t);
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A', 'ev-a');
+  await limitStop(w, 'A');
+  await statusChanged('A', 'ev-limit-move');
+  unpause(w);
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('A'), 2);
+  assert.equal(await limitStop(w, 'A', { move: false }), null);
+  assert.equal(w.hold('A'), undefined);
+  assert.equal(stopComments(w, 'A').length, 1);
+});
+
+test('Quota-Aware Dispatch REQ-04: the arrival of the limit\'s move adds nothing when the pause is over, and the offer sends the hold\'s dispatch', async t => {
+  const w = world(t);
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A', 'ev-a');
+  const stopped = latestOf(w, 'A').dispatchId;
+  await limitStop(w, 'A');
+  const records = w.records('holds');
+  Object.assign(records.A, { path: 'pipeline-retry', evidence: { buildUrl: BUILD } });
+  w.redis.set(admission.recordsKey('holds', PROJECT), JSON.stringify(records));
+  unpause(w);
+  await statusChanged('A', 'ev-limit-move');
+  assert.equal(w.sentTo('A'), 1);
+  const held = w.hold('A');
+  assert.deepEqual([held.path, held.dispatchId, held.evidence, held.resumes],
+    ['pipeline-retry', 'usage-limit:report-1', { buildUrl: BUILD }, stopped]);
+});
