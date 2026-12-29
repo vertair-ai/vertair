@@ -312,6 +312,15 @@ test('REQ-08: a turn that runs past the wall-clock cap is cancelled at the cap a
   await waitFor(() => !alive(start.pid) && !alive(start.childPid), 10000, 'the turn\'s processes to end');
 });
 
+test('Quota-Aware Dispatch REQ-03: the runtime takes the default wait after a limit stop, limitWaitMs, in VERTAIR_RUNTIME_TIMINGS, and still refuses a name that is not a timing', async () => {
+  // The loop's use of the value is in limit-report.test.js.
+  const ctx = setup('t2wait');
+  const runtime = await runtimeFor(ctx, { timings: { limitWaitMs: 7 * 60 * 1000 } });
+  assert.doesNotMatch(runtime.log(), /is not a timing/);
+  const other = setup('t2nowait');
+  await assert.rejects(startRuntime({ home: other.home, project: other.project, token: other.token, core, timings: { limitWaitMinutes: 7 } }), /"limitWaitMinutes" is not a timing/);
+});
+
 test('REQ-08: a block that carries Pin twice, or Max session turns twice, is refused as malformed and nothing is launched', async () => {
   const ctx = setup('t2block');
   const runtime = await runtimeFor(ctx);

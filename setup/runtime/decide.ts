@@ -13,7 +13,9 @@ import fs from 'node:fs';
 import { BINDING_TABLES } from './launch.ts';
 import type { Launch } from './launch.ts';
 import { runStructuredTurn } from './prompt-side.ts';
+import { limitDetail } from './prompt-side.ts';
 import type { TurnEnv } from './prompt-side.ts';
+import type { TurnResult } from './turn.ts';
 
 export interface DecisionRequest {
   // What is to be decided, given to the model as the turn's prompt.
@@ -40,6 +42,9 @@ export interface DecideContext {
   agentId: string;
   // The model the thread's agent runs, for a request that names none.
   model: string;
+  // Told of a decision turn that stopped at a usage limit, so that a handler
+  // that then throws ends its step `limited` (Quota-Aware Dispatch REQ-02).
+  onLimited?(result: TurnResult): void;
 }
 
 export function decider(ctx: DecideContext) {
@@ -51,6 +56,7 @@ export function decider(ctx: DecideContext) {
     const launch: Launch = {
       prompt: '', args: [], env: { VERTAIR_AGENT_ID: ctx.agentId }, agentId: ctx.agentId, model,
       tools: [], skills: [], maxSteps: null, maxSessionTurns: null, pin: null,
+      ...(ctx.env.output ? { output: ctx.env.output } : {}),
     };
     const recorded = { prompt: request.prompt, schema: request.schema, model };
     const record = await ctx.env.core.startStep(ctx.threadId, { detail: { kind: 'decision', request: recorded } });
@@ -58,6 +64,16 @@ export function decider(ctx: DecideContext) {
       launch, prompt: request.prompt, schema: request.schema, threadId: ctx.threadId, contextId: ctx.contextId,
       outputName: record.id,
     });
+    if (!ran.ok && ran.result.outcome === 'limited') {
+      // Quota-Aware Dispatch REQ-02: the decision's own step ends `limited`,
+      // with its reset time.
+      const limit = limitDetail(ran.result, Date.now(), ctx.env.timings.limitWaitMs);
+      await ctx.env.core.endStep(ctx.threadId, record.id, {
+        outcome: 'limited', detail: { kind: 'decision', request: recorded, ...limit },
+      });
+      ctx.onLimited?.(ran.result);
+      throw new Error('decide() failed: limited');
+    }
     if (!ran.ok) {
       await ctx.env.core.endStep(ctx.threadId, record.id, {
         outcome: 'failed', detail: { kind: 'decision', request: recorded, reason: ran.result.reason, diagnostic: ran.result.diagnostic },

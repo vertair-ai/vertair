@@ -16,3 +16,4 @@ import './verifier-user.test.js';
 import './engine.test.js';
 import './output.test.js';
 import './limit-turn.test.js';
+import './limit-report.test.js';

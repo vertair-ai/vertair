@@ -50,6 +50,14 @@ export const agents = {
   'decide-agent': handlerAgent('decide-agent', 'decide_turn'),
   'values-agent': handlerAgent('values-agent', 'values_turn'),
   'throwing-agent': handlerAgent('throwing-agent', 'throwing_turn'),
+  // Quota-Aware Dispatch REQ-02: a handler that throws after its harness
+  // turn, and a parent whose subagent runs one harness turn.
+  'late-throwing-agent': handlerAgent('late-throwing-agent', 'harness_then_throw'),
+  'limit-parent-agent': promptAgent('limit-parent-agent', 'turn', {
+    stopOnResponse: true,
+    subagents: [{ agent: 'limit-child-agent', as: 'limited-helper' }],
+  }),
+  'limit-child-agent': handlerAgent('limit-child-agent', 'harness_turn'),
 };
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -110,6 +118,14 @@ export const handlers = {
       }
       await state.setValue('__read', read.length ? read : null);
       state.execution.respond({ text: JSON.stringify(read) });
+    },
+  }),
+  // One harness turn, then a throw (Quota-Aware Dispatch REQ-02).
+  harness_then_throw: defineHandler({
+    description: 'Runs one harness turn, then throws.',
+    async execute(state) {
+      await state.execution.runHarnessTurn();
+      throw new Error('the handler threw after its turn');
     },
   }),
   throwing_turn: defineHandler({

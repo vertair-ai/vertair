@@ -55,6 +55,9 @@ const DEFAULT_TIMINGS = {
   // outage begins, so the tries are over before a redelivered entry can take
   // the thread.
   stepEndRetryMs: 45 * 1000,
+  // Quota-Aware Dispatch REQ-03: after a limit stop that gave no usable reset
+  // time, the reset is the turn's end plus this wait.
+  limitWaitMs: 30 * 60 * 1000,
   // The stream's own lease and reclaim, as built (streams.js's DEFAULTS).
   streamLeaseMs: 35 * 60 * 1000,
   streamReclaimMs: 60 * 1000,

@@ -7,7 +7,9 @@
 // loop published as JSON to the file named by the second argument, and
 // whether the loop accepted each `injectWhileEnding` message to
 // `<file>.accepted.json`; stdout carries the runtime's own log lines, as it
-// does in the runtime. A test runs this in a child process
+// does in the runtime. The plan may also name the binding's output entry to
+// use (`output`), in place of tables.json's, and timings that replace the
+// driver's own (`timings`). A test runs this in a child process
 // with a HOME of its own, since a turn installs its skills under HOME.
 import fs from 'node:fs';
 import { createCoreClient } from '../core-client.ts';
@@ -35,7 +37,8 @@ const loop = createLoop({
   redisHost: 'localhost',
   token: plan.token,
   holder: 'loop-driver',
-  timings: { leaseRenewMs: 200, leaseTtlMs: 2000, leaseWaitMs: 100, turnWallMs: 60000, cancelGraceMs: 500, stepEndRetryMs: 1000 },
+  timings: { leaseRenewMs: 200, leaseTtlMs: 2000, leaseWaitMs: 100, turnWallMs: 60000, cancelGraceMs: 500, stepEndRetryMs: 1000, ...(plan.timings || {}) },
+  ...(plan.output ? { output: plan.output } : {}),
   async report(envelope, status, messageId) { reports.push({ correlationId: envelope.messageId, messageId, ...status }); },
 });
 

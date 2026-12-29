@@ -41,7 +41,7 @@ import type { TurnResult } from './turn.ts';
 import { copyAttachment, threadDir } from './thread-dir.ts';
 import { threadValues } from './values.ts';
 import { decider } from './decide.ts';
-import { promptSide } from './prompt-side.ts';
+import { limitDetail, promptSide } from './prompt-side.ts';
 import type { TurnEnv } from './prompt-side.ts';
 import { catalog as loadCatalog, handlerOf, promptOf, workingSide } from './tools.ts';
 import type { AgentRecord, Catalog, ToolEntry } from './tools.ts';
@@ -95,6 +95,8 @@ const deliver = (env: RuntimeEnv, threadId: string, message: any): boolean => {
 
 interface Execution {
   stepId: string;
+  // Told of a decision turn of this step that stopped at a usage limit.
+  noteLimit(result: TurnResult): void;
   runHarnessTurn(): Promise<TurnResult>;
   respond(answer: { text?: string; attachments?: string[] }): void;
 }
@@ -107,7 +109,10 @@ function threadState(env: RuntimeEnv, ids: { threadId: string; contextId: string
     execution,
     getValue: values.getValue,
     setValue: values.setValue,
-    decide: decider({ env, threadId: ids.threadId, contextId: ids.contextId, agentId: ids.agentId, model: ids.model }),
+    decide: decider({
+      env, threadId: ids.threadId, contextId: ids.contextId, agentId: ids.agentId, model: ids.model,
+      onLimited: result => state.execution?.noteLimit(result),
+    }),
     // CP-17: the parent, and the children, as Core records them.
     async parent() {
       const thread = await read();
@@ -187,14 +192,14 @@ async function messageChild(env: RuntimeEnv, parent: any, childId: string, text:
 
 // The child's launch: its prompt's model, through the binding's model table,
 // and its prompt's tools and skills, as a dispatch block carries them.
-function childLaunch(agent: AgentRecord, body: string): Launch {
+function childLaunch(env: RuntimeEnv, agent: AgentRecord, body: string): Launch {
   const prompt = promptOf(agent);
   const models = JSON.parse(fs.readFileSync(BINDING_TABLES, 'utf8')).models || {};
   const model = prompt ? (models[prompt.model] ?? prompt.model) : agent.entry.model;
   const tools = prompt ? prompt.tools || [] : agent.entry.tools || [];
   const skills = prompt ? prompt.skills || [] : agent.entry.skills || [];
   const block = ['## DISPATCH', `Agent id: ${agent.id}`, `Model: ${model}`, `Tools: ${tools.join(', ')}`, `Skills: ${skills.join(', ')}`, '', body];
-  return sessionLaunch(block.join('\n'), readToolTable());
+  return sessionLaunch(block.join('\n'), readToolTable(), env.output);
 }
 
 async function runChild(env: RuntimeEnv, run: { child: any; rel: any; parentId: string; contextId: string; initial: any }) {
@@ -206,6 +211,8 @@ async function runChild(env: RuntimeEnv, run: { child: any; rel: any; parentId: 
   childInboxes.set(child.id, inbox);
   let result: TurnResult;
   let answer: { text?: string; attachments?: string[] } = {};
+  // A limited child's reset time (Quota-Aware Dispatch REQ-02, REQ-03).
+  let limit: { resetAt: string; resetAtDefaulted?: true } | null = null;
   try {
     const session = `${child.id}:start`;
     const first = await env.core.startStep(child.id, { messageId: session, session, messages: [initial], detail: { turn: 1 } });
@@ -214,15 +221,19 @@ async function runChild(env: RuntimeEnv, run: { child: any; rel: any; parentId: 
     } else {
       const body = [initial.parts[0].text, ...(initial.attachments.length ? ['', 'Attachments:', ...initial.attachments] : [])].join('\n');
       const side = sideFor(env, cat, agent, {
-        launch: childLaunch(agent, body), threadId: child.id, contextId: run.contextId, session,
+        launch: childLaunch(env, agent, body), threadId: child.id, contextId: run.contextId, session,
         drain: () => inbox.splice(0),
       }, a => { answer = a; });
       result = await side.run({ prompt: body, lastMessageId: initial.messageId }, first, t => lease.watch(t));
       lease.watch(null);
     }
+    if (result.outcome === 'limited') limit = limitDetail(result, Date.now(), env.timings.limitWaitMs);
     await env.core.endStep(child.id, first.id, {
       outcome: result.outcome, messages: [{ role: 'agent', text: answer.text ?? result.output }],
-      detail: { turn: 1, ...(result.reason ? { reason: result.reason } : {}), ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}) },
+      detail: {
+        turn: 1, ...(result.reason ? { reason: result.reason } : {}), ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
+        ...(limit ?? {}),
+      },
     });
   } finally {
     // A message queued to the child that its turn did not take is kept on
@@ -243,12 +254,17 @@ async function runChild(env: RuntimeEnv, run: { child: any; rel: any; parentId: 
   // CP-22: the child's completion or failure, as a message queued to its
   // parent, with the attachments its answer names copied to the parent.
   const copied = (answer.attachments || []).map(relative => copyAttachment(child.id, parentId, relative));
-  const outcome = result.outcome === 'completed' ? 'completed' : 'failed';
+  // A child has no work item, so a limited child makes no report: its
+  // parent's message says it stopped at the usage limit, and when it resets.
+  const outcome = result.outcome === 'completed' ? 'completed' : limit ? 'limited' : 'failed';
+  const ended = limit
+    ? `stopped at the usage limit, which resets at ${limit.resetAt}`
+    : `${outcome}${result.reason ? ` (${result.reason})` : ''}`;
   const message = {
     kind: 'message', messageId: crypto.randomUUID(), taskId: parentId, role: 'user',
-    parts: [{ kind: 'text', text: `The subagent "${child.as}" (${child.id}) ${outcome}${result.reason ? ` (${result.reason})` : ''}: ${answer.text ?? result.output}` }],
+    parts: [{ kind: 'text', text: `The subagent "${child.as}" (${child.id}) ${ended}: ${answer.text ?? result.output}` }],
     attachments: copied,
-    metadata: { subagent: { id: child.id, as: child.as, outcome } },
+    metadata: { subagent: { id: child.id, as: child.as, outcome, ...(limit ? { resetAt: limit.resetAt } : {}) } },
   };
   if (!deliver(env, parentId, message)) {
     // The parent has no running session: the message is kept on its thread,
@@ -331,10 +347,15 @@ export function sideFor(env: RuntimeEnv, cat: Catalog, agent: AgentRecord, spec:
       }
       let turnResult: TurnResult | null = null;
       let answer: { text?: string; attachments?: string[] } | null = null;
+      // The first harness turn or decision of this step that stopped at a
+      // usage limit (Quota-Aware Dispatch REQ-02).
+      let limited: TurnResult | null = null;
       const execution: Execution = {
         stepId: step.id,
+        noteLimit(result) { limited ||= result; },
         async runHarnessTurn() {
           turnResult = await harnessTurn(input, step, onStart);
+          if (turnResult.outcome === 'limited') limited ||= turnResult;
           return turnResult;
         },
         respond(a) { answer = a; answered(a); },
@@ -344,7 +365,13 @@ export function sideFor(env: RuntimeEnv, cat: Catalog, agent: AgentRecord, spec:
       try {
         await handler.execute(state, message);
       } catch (err: any) {
-        // A handler that throws fails this turn only.
+        // A handler that throws after a turn of its step stopped at a usage
+        // limit ends the step `limited`: the limit is the step's.
+        if (limited) {
+          const { resetAt } = limited as TurnResult;
+          return { outcome: 'limited', output: (turnResult as TurnResult | null)?.output ?? '', ...(resetAt ? { resetAt } : {}) };
+        }
+        // Any other throw fails this turn only.
         return { outcome: 'failed', reason: 'handler_error', diagnostic: err.message, output: (turnResult as TurnResult | null)?.output ?? '' };
       } finally {
         state.execution = null;

@@ -34,6 +34,8 @@ import type { Launch } from './launch.ts';
 import { takeThreadLease } from './lease.ts';
 import type { LeaseTimings } from './lease.ts';
 import type { TurnResult } from './turn.ts';
+import type { OutputEntry } from './output.ts';
+import { limitDetail } from './prompt-side.ts';
 import { dispatchSide } from './subagents.ts';
 import type { RuntimeEnv } from './subagents.ts';
 
@@ -42,6 +44,9 @@ export interface LoopTimings extends LeaseTimings {
   cancelGraceMs: number;
   // How long after its first try a step's end is still sent again.
   stepEndRetryMs: number;
+  // The default wait after a limit stop that gave no usable reset time
+  // (Quota-Aware Dispatch REQ-03); 30 minutes when absent.
+  limitWaitMs?: number;
 }
 
 export interface LoopOptions {
@@ -57,6 +62,9 @@ export interface LoopOptions {
   // What the start-up sweep could not confirm about the end of an earlier
   // runtime's turn on this thread, for the diagnostic of its lost session.
   unconfirmed?(threadId: string): string | null;
+  // The binding's output entry. Absent, each launch reads tables.json; only
+  // tests set it (test/loop-driver.ts).
+  output?: OutputEntry;
 }
 
 // One turn's input: the prompt and the message it answers.
@@ -114,6 +122,7 @@ export function createLoop(options: LoopOptions) {
   function selectSide(launch: Launch, envelope: any): Side {
     const env: RuntimeEnv = {
       core, project, redisHost: options.redisHost, token: options.token, holder: options.holder, timings,
+      ...(options.output ? { output: options.output } : {}),
       inject(threadId, message) {
         const state = sessions.get(threadId);
         if (!state) return false;
@@ -145,9 +154,13 @@ export function createLoop(options: LoopOptions) {
   }
   // ---------------------------------------------------------------------
 
-  async function publish(envelope: any, session: string, outcome: string, reason?: string, diagnostic?: string) {
+  async function publish(envelope: any, session: string, outcome: string, reason?: string, diagnostic?: string, resetAt?: string) {
     if (outcome === 'completed') {
       await options.report(envelope, { status: 'completed' }, reportId(session));
+    } else if (outcome === 'limited') {
+      // Quota-Aware Dispatch REQ-03: the limit report carries the reset time
+      // its step has stored.
+      await options.report(envelope, { status: 'limited', resetAt }, reportId(session));
     } else if (outcome === 'failed') {
       await options.report(envelope, { status: 'failed', reason, diagnostic }, reportId(session));
     }
@@ -222,7 +235,8 @@ export function createLoop(options: LoopOptions) {
       const detail = last.detail || {};
       if (superseded && detail.reason === 'interrupted') return;
       const outcome = last.outcome === 'cancelled' && detail.reason !== 'cancelled' ? 'failed' : last.outcome;
-      await publish(envelope, session, outcome, detail.reason, detail.diagnostic);
+      // A limited step's report repeats its stored reset time (REQ-03).
+      await publish(envelope, session, outcome, detail.reason, detail.diagnostic, detail.resetAt);
     }
   }
 
@@ -257,7 +271,7 @@ export function createLoop(options: LoopOptions) {
       } catch (err: any) {
         throw Object.assign(new Error(`the binding's tables cannot be read: ${err.message}`), { reason: 'binding_tables_unreadable' });
       }
-      launch = sessionLaunch(dispatchPrompt, toolTable);
+      launch = sessionLaunch(dispatchPrompt, toolTable, options.output);
     } catch (err: any) {
       const reason = err.reason || 'invalid_message';
       console.error(`[runtime] Dispatch ${session} on ${threadId} is unusable: ${err.message}`);
@@ -293,6 +307,9 @@ export function createLoop(options: LoopOptions) {
         } else if (result.outcome === 'cancelled' && result.reason === 'timeout') {
           stop = STOP_WALL_CAP;
         }
+        // Quota-Aware Dispatch REQ-03: a limited step stores its reset time,
+        // in UTC, before the report.
+        const limit = result.outcome === 'limited' ? limitDetail(result, Date.now(), timings.limitWaitMs) : null;
         // The agent's text is its final text, read from the structured
         // output (Quota-Aware Dispatch REQ-01): no event reaches the step.
         const end: Record<string, unknown> = {
@@ -309,6 +326,7 @@ export function createLoop(options: LoopOptions) {
             // text changes no outcome; the step says so.
             ...(result.outcome === 'completed' && result.textUnread ? { note: NO_FINAL_TEXT } : {}),
             ...(stop === STOP_TURN_CAP ? { pending: state.inbox.length } : {}),
+            ...(limit ?? {}),
           },
         };
         if (stop) end.stop = stop;
@@ -321,7 +339,7 @@ export function createLoop(options: LoopOptions) {
           // thread before the report.
           await keepQueued(threadId, session, closeSession(threadId, state));
           const { outcome, reason, diagnostic } = reported(result);
-          await publish(envelope, session, outcome, reason, diagnostic);
+          await publish(envelope, session, outcome, reason, diagnostic, limit?.resetAt);
           return;
         }
         turn += 1;
