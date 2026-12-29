@@ -15,3 +15,4 @@ import './trees.test.js';
 import './verifier-user.test.js';
 import './engine.test.js';
 import './output.test.js';
+import './limit-turn.test.js';

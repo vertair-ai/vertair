@@ -24,6 +24,8 @@ const say = (text, extra = {}) => ({
   message: { role: 'assistant', content: [{ type: 'text', text }] }, ...extra,
 });
 const result = (text, extra = {}) => ({ type: 'result', subtype: 'success', is_error: false, result: text, ...extra });
+// Without the entry's `limit`, nothing is a limit stop (Quota-Aware Dispatch REQ-02).
+const NO_LIMIT = { stop: false, recognised: false, reset: null };
 
 test('a completed run gives the closing event\'s text, the version, and no error', () => {
   const reading = read([
@@ -35,6 +37,7 @@ test('a completed run gives the closing event\'s text, the version, and no error
   ]);
   assert.deepEqual(reading, {
     text: 'All done: the change is in.', error: '', answer: null, version: '2.1.291', tail: '', events: 5,
+    limit: NO_LIMIT, raw: [JSON.stringify(result('All done: the change is in.'))],
   });
 });
 
@@ -50,7 +53,10 @@ test('more than 64 KiB of events are all read, one line at a time, and the reade
   assert.equal(reading.events, 22);
   assert.equal(reading.version, '2.1.291');
   assert.equal(reading.tail, '');
-  assert.ok(JSON.stringify(reading).length < 200, 'the reading holds no event');
+  // REQ-02: the raw lines hold the output's last line, at most 4 KiB, for the log.
+  const { raw, ...kept } = reading;
+  assert.deepEqual(raw, [JSON.stringify(result('the final text'))]);
+  assert.ok(JSON.stringify(kept).length < 200, 'the reading holds no event');
 });
 
 test('an error in the closing event is the readable error, never the text, whatever its subtype says', () => {
@@ -110,7 +116,9 @@ test('agent and tool text that quotes an error message is never matched', () => 
 
 test('no closing event gives no text and no error, and the version still', () => {
   const reading = read([init, say('Halfway there.')]);
-  assert.deepEqual(reading, { text: '', error: '', answer: null, version: '2.1.291', tail: '', events: 2 });
+  assert.deepEqual(reading, {
+    text: '', error: '', answer: null, version: '2.1.291', tail: '', events: 2, limit: NO_LIMIT, raw: [JSON.stringify(say('Halfway there.'))],
+  });
 });
 
 test('plain text only is no event: it never throws and ends in the tail', () => {
@@ -118,6 +126,7 @@ test('plain text only is no event: it never throws and ends in the tail', () => 
   assert.deepEqual(reading, {
     text: '', error: '', answer: null, version: null, events: 0,
     tail: 'Error: something went wrong\nat line 3\n{not json\n[1, 2]\n"a string"\n42\nnull\n{"no": "kind"}',
+    limit: NO_LIMIT, raw: ['{"no": "kind"}'],
   });
 });
 
@@ -175,7 +184,8 @@ test('the reader applies whatever entry it is given: invented names work the sam
     message: { kind: 'MSG', parent: ['up'], error: ['err'], content: ['body'], part: { kind: ['t'], value: 'TXT', text: ['s'] } },
   };
   const ok = read([{ k: 'BEGIN', v: '9.9' }, { k: 'END', out: 'done', ans: [1] }, { type: 'result', result: 'ignored' }], entry);
-  assert.deepEqual(ok, { text: 'done', error: '', answer: [1], version: '9.9', tail: '{"type":"result","result":"ignored"}', events: 2 },
+  assert.deepEqual(ok, { text: 'done', error: '', answer: [1], version: '9.9', tail: '{"type":"result","result":"ignored"}', events: 2,
+    limit: NO_LIMIT, raw: ['{"type":"result","result":"ignored"}'] },
     'a line without the invented kind is no event');
   const failed = read([{ k: 'MSG', err: 'e', body: [{ t: 'TXT', s: 'the error' }, { t: 'other', s: 'no' }] }], entry);
   assert.equal(failed.error, 'the error');
@@ -212,4 +222,87 @@ test('output.ts holds none of the names that the entry declares, in code or in c
 test('the entry declares the format\'s flags and its parts, and no limit yet', () => {
   assert.deepEqual(ENTRY.flags, ['--output-format', 'stream-json', '--verbose']);
   assert.deepEqual(Object.keys(ENTRY).sort(), ['about', 'closing', 'event', 'flags', 'message', 'version']);
+});
+
+// Quota-Aware Dispatch REQ-02, R3: the limit's conditions, read through an
+// entry of invented names, so that the rule is proved and not one harness.
+const LIMITED = {
+  flags: [], event: { kind: ['k'] }, version: ['v'],
+  closing: { kind: 'END', text: ['out'], isError: ['bad'], answer: ['ans'] },
+  message: { kind: 'MSG', parent: ['up'], error: ['err'], content: ['body'], part: { kind: ['t'], value: 'TXT', text: ['s'] } },
+  limit: {
+    error: 'quota_hit',
+    information: { event: { kind: 'METER', path: ['gauge'] }, message: ['meter'] },
+    status: ['state'], rejected: 'denied', allowed: 'fine', kind: ['window'], kinds: ['daily', 'weekly'], reset: ['until'],
+  },
+};
+const BEGIN = { k: 'BEGIN', v: '7.7' };
+const SPENT = { state: 'denied', window: 'daily', until: 1767000000 };
+const stopMsg = (extra = {}) => ({ k: 'MSG', err: 'quota_hit', body: [{ t: 'TXT', s: 'out of quota' }], ...extra });
+const meter = gauge => ({ k: 'METER', gauge });
+const limitOf = lines => read(lines, LIMITED).limit;
+
+test('REQ-02: a stop with the information on the main agent\'s last message holds every condition and gives its reset time', () => {
+  assert.deepEqual(limitOf([BEGIN, stopMsg({ meter: SPENT })]), { stop: true, recognised: true, reset: 1767000000 });
+});
+
+test('REQ-02: a stop with the information in an event of its own holds every condition', () => {
+  assert.deepEqual(limitOf([BEGIN, meter(SPENT), stopMsg()]), { stop: true, recognised: true, reset: 1767000000 });
+  assert.deepEqual(limitOf([BEGIN, meter({ ...SPENT, state: 'fine' }), meter(SPENT), stopMsg()]).recognised, true, 'the last event counts');
+  assert.deepEqual(limitOf([BEGIN, meter(SPENT), meter({ ...SPENT, state: 'fine' }), stopMsg()]).recognised, false, 'an earlier event does not');
+});
+
+test('REQ-02: the message\'s own information is used when both exist', () => {
+  assert.deepEqual(limitOf([BEGIN, meter(SPENT), stopMsg({ meter: { state: 'fine', window: 'daily', until: 1 } })]),
+    { stop: true, recognised: false, reset: 1 });
+  assert.deepEqual(limitOf([BEGIN, meter({ state: 'fine' }), stopMsg({ meter: { ...SPENT, until: 5 } })]),
+    { stop: true, recognised: true, reset: 5 });
+});
+
+test('REQ-02: each of the first three conditions missing in turn', () => {
+  assert.deepEqual(limitOf([BEGIN, { k: 'MSG', body: 'no error', meter: SPENT }]), { stop: false, recognised: true, reset: 1767000000 }, 'no error');
+  assert.deepEqual(limitOf([BEGIN, stopMsg({ err: 'model_missing', meter: SPENT })]).stop, false, 'another error');
+  assert.deepEqual(limitOf([BEGIN, stopMsg()]), { stop: true, recognised: false, reset: null }, 'no information');
+  assert.equal(limitOf([BEGIN, stopMsg({ meter: { ...SPENT, state: 'denied_soon' } })]).recognised, false, 'another status');
+  assert.equal(limitOf([BEGIN, stopMsg({ meter: { ...SPENT, window: 'hourly' } })]).recognised, false, 'an unlisted kind');
+  assert.equal(limitOf([BEGIN, stopMsg({ meter: { state: 'denied', until: 9 } })]).recognised, false, 'no kind');
+});
+
+test('REQ-02: an earlier message\'s information does not count, and a later message decides the stop', () => {
+  assert.deepEqual(limitOf([BEGIN, { k: 'MSG', body: 'earlier', meter: SPENT }, stopMsg()]), { stop: true, recognised: false, reset: null });
+  assert.equal(limitOf([BEGIN, stopMsg({ meter: SPENT }), { k: 'MSG', body: 'went on' }]).stop, false);
+});
+
+test('REQ-02: a subagent\'s stop never counts, and the main agent\'s message after it decides', () => {
+  assert.deepEqual(limitOf([BEGIN, stopMsg({ up: 'call-1', meter: SPENT })]), { stop: false, recognised: false, reset: null });
+  assert.equal(limitOf([BEGIN, stopMsg({ up: 'call-1', meter: SPENT }), { k: 'MSG', body: 'finished' }, { k: 'END', out: 'done' }]).stop, false);
+  assert.deepEqual(limitOf([BEGIN, stopMsg({ meter: SPENT }), stopMsg({ up: 'call-1' })]).stop, true, 'a later subagent message leaves the main stop');
+});
+
+test('REQ-02: an agent that quotes the stop in its text is no stop: displayed text is never read', () => {
+  const quoted = JSON.stringify(stopMsg({ meter: SPENT }));
+  const reading = read([BEGIN, { k: 'MSG', body: `I saw ${quoted} and quota_hit denied daily` }, { k: 'END', out: quoted }], LIMITED);
+  assert.deepEqual(reading.limit, { stop: false, recognised: false, reset: null });
+});
+
+test('REQ-02: the reset time is given as the information holds it, or null', () => {
+  for (const until of ['soon', 1.5, 1e300, null]) assert.deepEqual(limitOf([BEGIN, stopMsg({ meter: { ...SPENT, until } })]).reset, until);
+  assert.equal(limitOf([BEGIN, stopMsg({ meter: { state: 'denied', window: 'daily' } })]).reset, null);
+});
+
+test('REQ-02: an entry without `limit` makes nothing a stop, whatever the output holds', () => {
+  const { limit: _limit, ...plain } = LIMITED;
+  assert.deepEqual(read([BEGIN, meter(SPENT), stopMsg({ meter: SPENT })], plain).limit, { stop: false, recognised: false, reset: null });
+});
+
+test('REQ-02: the raw lines are each line with a message error and each information not allowed, cut to 4 KiB, or else the last line', () => {
+  const lines = [BEGIN, meter({ state: 'fine' }), meter({ state: 'warn' }), { k: 'MSG', body: 'ok' }, stopMsg({ up: 'c' }), stopMsg({ meter: { state: 'fine' } }), { k: 'END', out: 'x' }]
+    .map(line => JSON.stringify(line));
+  assert.deepEqual(read(lines, LIMITED).raw, [lines[2], lines[4], lines[5]]);
+  assert.deepEqual(read([BEGIN, { k: 'MSG', body: 'ok' }, 'plain last words'], LIMITED).raw, ['plain last words']);
+  assert.deepEqual(read([], LIMITED).raw, []);
+  const long = JSON.stringify(stopMsg({ body: 'é'.repeat(5000) }));
+  const [cut] = read([long], LIMITED).raw;
+  assert.ok(Buffer.byteLength(cut) <= 4096 && Buffer.byteLength(cut) >= 4094, `${Buffer.byteLength(cut)} bytes`);
+  assert.ok(long.startsWith(cut), 'the start of the line, never a broken character');
 });
