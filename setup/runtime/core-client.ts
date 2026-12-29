@@ -169,3 +169,31 @@ export function createCoreClient({ baseUrl, token, timeoutMs = 15000 }: CoreClie
 }
 
 export type CoreClient = ReturnType<typeof createCoreClient>;
+
+// The time between two tries to record a step's end.
+const STEP_END_PAUSE_MS = 1000;
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+// Records a step's end. When Core cannot be reached or answers a 5xx, the
+// end is sent again for a bounded time, `retryMs` after the first try, so a
+// short outage does not turn a finished turn into an interrupted one
+// (Concurrent Sessions REQ-09), nor leave a decision's step open for good
+// (Build Cost Telemetry REQ-05). The caller still holds the thread's lease,
+// whose renewals go on meanwhile. Without `retryMs` the end is tried once.
+export async function endStepRetrying(core: CoreClient, threadId: string, stepId: string, record: Record<string, unknown>, retryMs?: number): Promise<any> {
+  const deadline = Date.now() + (retryMs ?? 0);
+  for (;;) {
+    try {
+      return await core.endStep(threadId, stepId, record);
+    } catch (err: any) {
+      // The step's end is already recorded: an earlier end stands, which may
+      // be this one, whose answer was lost.
+      if (err instanceof CoreError && err.status === 409 && err.code === 'step-ended') return err.body?.step;
+      if (err instanceof CoreError && err.status >= 400 && err.status < 500) throw err;
+      if (Date.now() + STEP_END_PAUSE_MS > deadline) throw err;
+      console.error(`[runtime] Could not record the end of step ${stepId} on ${threadId}, trying again: ${err.message}`);
+      await sleep(STEP_END_PAUSE_MS);
+    }
+  }
+}
