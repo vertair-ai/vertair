@@ -44,6 +44,16 @@ export async function startFakeCore() {
   }
 
   const stepView = s => ({ ...s });
+  // A step's counts, as Core takes them (Build Cost Telemetry REQ-02): null,
+  // or exactly { input, output, cacheWrite, cacheRead, complete }, the four
+  // counts whole numbers of zero or more and `complete` a boolean.
+  const COUNT_KEYS = ['input', 'output', 'cacheWrite', 'cacheRead'];
+  const validTokens = t => t === null || (
+    typeof t === 'object' && !Array.isArray(t)
+    && Object.keys(t).sort().join() === [...COUNT_KEYS, 'complete'].sort().join()
+    && COUNT_KEYS.every(k => Number.isInteger(t[k]) && t[k] >= 0)
+    && typeof t.complete === 'boolean'
+  );
   const leaseView = (thread) => ({
     threadId: thread.id, leaseId: thread.lease.leaseId, holder: thread.lease.holder,
     takenAt: thread.lease.takenAt, expiresAt: new Date(thread.lease.expiresAt).toISOString(),
@@ -80,7 +90,7 @@ export async function startFakeCore() {
         id: crypto.randomUUID(), threadId: thread.id, seq: thread.steps.length + 1, session: body.session ?? null,
         messageId: body.messageId ?? null, startedAt: now(), endedAt: null, outcome: null, stop: null,
         messages: body.messages ?? [], toolCalls: body.toolCalls ?? [], toolResults: body.toolResults ?? [],
-        context: body.context ?? null, detail: body.detail ?? null,
+        context: body.context ?? null, detail: body.detail ?? null, tokens: null,
       };
       thread.steps.push(step);
       return stepView(step);
@@ -91,7 +101,11 @@ export async function startFakeCore() {
       if (!step) throw new Refused(404, 'unknown-step', 'no such step');
       if (step.endedAt) throw new Refused(409, 'step-ended', 'the step has ended', { step: stepView(step) });
       if (!['completed', 'failed', 'cancelled', 'limited'].includes(body.outcome)) throw new Refused(400, 'invalid', 'outcome');
+      if ('tokens' in body && body.tokens !== undefined && !validTokens(body.tokens)) throw new Refused(400, 'invalid', 'tokens');
       Object.assign(step, {
+        // An end without the field stores null: Core never turns an absent
+        // value into zeros.
+        tokens: body.tokens ?? null,
         outcome: body.outcome, stop: body.stop ?? null, endedAt: now(),
         ...('messages' in body ? { messages: body.messages } : {}),
         ...('toolCalls' in body ? { toolCalls: body.toolCalls } : {}),

@@ -35,7 +35,8 @@ import { takeThreadLease } from './lease.ts';
 import type { LeaseTimings } from './lease.ts';
 import type { TurnResult } from './turn.ts';
 import type { OutputEntry } from './output.ts';
-import { limitDetail } from './prompt-side.ts';
+import { limitDetail, zeroTokens } from './prompt-side.ts';
+import type { SideResult } from './prompt-side.ts';
 import { dispatchSide } from './subagents.ts';
 import type { RuntimeEnv } from './subagents.ts';
 
@@ -76,7 +77,7 @@ interface TurnInput {
 interface Side {
   kind: string;
   name: string;
-  run(input: TurnInput, step: any, onStart: (turn: { cancel(reason: string): void }) => void): Promise<TurnResult>;
+  run(input: TurnInput, step: any, onStart: (turn: { cancel(reason: string): void }) => void): Promise<SideResult>;
 }
 
 interface Session {
@@ -143,7 +144,7 @@ export function createLoop(options: LoopOptions) {
         try {
           chosen = await resolved;
         } catch (err: any) {
-          return { outcome: 'failed', reason: 'modules_unreadable', diagnostic: err.message, output: '' };
+          return { outcome: 'failed', reason: 'modules_unreadable', diagnostic: err.message, output: '', tokens: zeroTokens() };
         }
         side.kind = chosen.kind;
         side.name = chosen.name;
@@ -169,7 +170,7 @@ export function createLoop(options: LoopOptions) {
   // A step's outcome as the work item's report sees it: a turn cancelled by
   // its wall-clock cap, or one whose lease was lost, fails the dispatch; a
   // turn cancelled because its work item was cancelled reports nothing.
-  function reported(result: TurnResult): { outcome: string; reason?: string; diagnostic?: string } {
+  function reported(result: SideResult): { outcome: string; reason?: string; diagnostic?: string } {
     if (result.outcome === 'cancelled' && result.reason !== 'cancelled') {
       return { outcome: 'failed', reason: result.reason, diagnostic: result.diagnostic };
     }
@@ -202,7 +203,8 @@ export function createLoop(options: LoopOptions) {
   // this dispatch runs anything, so the runtime that started them is gone.
   async function endOpenSteps(threadId: string, steps: any[], diagnostic: string) {
     for (const step of steps.filter(s => !s.endedAt)) {
-      await endStep(threadId, step.id, { outcome: 'failed', detail: { ...(step.detail || {}), reason: 'interrupted', diagnostic } });
+      // Its counts are unknown: the turn it ran was cut off.
+      await endStep(threadId, step.id, { outcome: 'failed', detail: { ...(step.detail || {}), reason: 'interrupted', diagnostic }, tokens: null });
     }
   }
 
@@ -253,7 +255,7 @@ export function createLoop(options: LoopOptions) {
   async function keepQueued(threadId: string, session: string, messages: any[]) {
     for (const message of messages) {
       const step = await core.startStep(threadId, { messages: [message], detail: { kind: 'queued', session } });
-      await core.endStep(threadId, step.id, { outcome: 'completed' });
+      await core.endStep(threadId, step.id, { outcome: 'completed', tokens: zeroTokens() });
     }
   }
 
@@ -275,7 +277,7 @@ export function createLoop(options: LoopOptions) {
     } catch (err: any) {
       const reason = err.reason || 'invalid_message';
       console.error(`[runtime] Dispatch ${session} on ${threadId} is unusable: ${err.message}`);
-      await endStep(threadId, first.id, { outcome: 'failed', detail: { turn: 1, reason, diagnostic: err.message } });
+      await endStep(threadId, first.id, { outcome: 'failed', detail: { turn: 1, reason, diagnostic: err.message }, tokens: zeroTokens() });
       await publish(envelope, session, 'failed', reason, err.message);
       return;
     }
@@ -330,6 +332,8 @@ export function createLoop(options: LoopOptions) {
           },
         };
         if (stop) end.stop = stop;
+        // Build Cost Telemetry REQ-02: the step's counts, as its side gave them.
+        end.tokens = result.tokens;
         // CP-02: the step's records are persisted before the session advances.
         await endStep(threadId, step.id, end);
 

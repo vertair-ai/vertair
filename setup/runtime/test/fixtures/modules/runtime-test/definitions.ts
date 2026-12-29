@@ -58,6 +58,9 @@ export const agents = {
     subagents: [{ agent: 'limit-child-agent', as: 'limited-helper' }],
   }),
   'limit-child-agent': handlerAgent('limit-child-agent', 'harness_turn'),
+  // Build Cost Telemetry REQ-02: a handler that runs the turns, decisions and
+  // throw its message lists.
+  'listed-turns-agent': handlerAgent('listed-turns-agent', 'listed_turns'),
 };
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -126,6 +129,18 @@ export const handlers = {
     async execute(state) {
       await state.execution.runHarnessTurn();
       throw new Error('the handler threw after its turn');
+    },
+  }),
+  // The message's `RUN <what>...` line, in its order (Build Cost Telemetry
+  // REQ-02): `turn`, `decide` or `throw`.
+  listed_turns: defineHandler({
+    description: 'Runs the harness turns and decisions its message lists.',
+    async execute(state, message) {
+      for (const what of /^RUN (.*)$/m.exec(message.text)![1].split(' ')) {
+        if (what === 'turn') await state.execution.runHarnessTurn();
+        else if (what === 'decide') await state.decide({ prompt: 'DECIDE listed', schema: DECISION });
+        else throw new Error('the handler threw as listed');
+      }
     },
   }),
   throwing_turn: defineHandler({

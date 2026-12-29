@@ -39,7 +39,7 @@ import type { TurnResult } from './turn.ts';
 import { threadDir } from './thread-dir.ts';
 import { executeToolCalls, promptOf } from './tools.ts';
 import type { AgentRecord, Catalog, ToolCall, ToolEntry, ToolResult } from './tools.ts';
-import type { OutputEntry } from './output.ts';
+import type { OutputEntry, TokenCounts } from './output.ts';
 
 // What a turn needs from the runtime that runs it.
 export interface TurnEnv {
@@ -65,6 +65,38 @@ export function limitDetail(result: TurnResult, endedAt: number, waitMs: number 
   const given = result.resetAt ? Date.parse(result.resetAt) : NaN;
   if (Number.isFinite(given) && given > endedAt) return { resetAt: new Date(given).toISOString() };
   return { resetAt: new Date(endedAt + waitMs).toISOString(), resetAtDefaulted: true };
+}
+
+// A step's counts (Build Cost Telemetry REQ-02): the sums of the harness
+// turns that ran for the step, and whether every one of them is known. Null
+// means unknown.
+export interface StepTokens extends TokenCounts {
+  complete: boolean;
+}
+
+// What a side's run gives the step it ran: a turn's result, with the step's
+// counts in place of one turn's.
+export type SideResult = Omit<TurnResult, 'tokens'> & { tokens: StepTokens | null };
+
+// The counts of a step that ran no harness turn.
+export const zeroTokens = (): StepTokens => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0, complete: true });
+
+// The step's counts from the counts of the turns that ran for it, each a
+// count record or null (or absent) when unknown: no turn gives four zeros,
+// complete; all known, their sums, complete; some known, the sums of the
+// known ones, not complete; none known, null.
+export function stepTokens(turns: Array<TokenCounts | null | undefined>): StepTokens | null {
+  const known = turns.filter((t): t is TokenCounts => !!t);
+  if (turns.length && !known.length) return null;
+  const sum = zeroTokens();
+  for (const t of known) {
+    sum.input += t.input;
+    sum.output += t.output;
+    sum.cacheWrite += t.cacheWrite;
+    sum.cacheRead += t.cacheRead;
+  }
+  sum.complete = known.length === turns.length;
+  return sum;
 }
 
 // ---------------------------------------------------------------------------
@@ -249,21 +281,23 @@ export function promptSide(spec: PromptSideSpec) {
   return {
     kind: 'prompt',
     name: spec.side.prompt as string,
-    async run(input: { prompt: string; lastMessageId: string | undefined }, turnStep: any, onStart: (turn: { cancel(reason: string): void }) => void): Promise<TurnResult> {
+    async run(input: { prompt: string; lastMessageId: string | undefined }, turnStep: any, onStart: (turn: { cancel(reason: string): void }) => void): Promise<SideResult> {
+      // The outer step holds zeros on each of its returns: the model calls
+      // and the prompt tools hold the counts on their own steps.
       let agent = spec.agent;
       const side = spec.side;
       let stepsRun = 0;
       let output = '';
       for (;;) {
         const prompt = agent === spec.agent ? spec.agent.module.prompts[side.prompt] : promptOf(agent);
-        if (!prompt) return { outcome: 'failed', reason: 'unknown_prompt', diagnostic: `${agent.id}'s working side names a prompt its module does not export`, output };
+        if (!prompt) return { outcome: 'failed', reason: 'unknown_prompt', diagnostic: `${agent.id}'s working side names a prompt its module does not export`, output, tokens: zeroTokens() };
         stepsRun += 1;
 
         // 1. Drain the queue: messages queued while the session ran.
         const drained = spec.drain();
         if (drained.length) {
           const queued = await env.core.startStep(threadId, { session, messages: drained, detail: { kind: 'queued', turnStep: turnStep.id } });
-          await env.core.endStep(threadId, queued.id, { outcome: 'completed' });
+          await env.core.endStep(threadId, queued.id, { outcome: 'completed', tokens: zeroTokens() });
         }
 
         // 2. Assemble the context.
@@ -280,8 +314,8 @@ export function promptSide(spec: PromptSideSpec) {
           // A limited model call ends its record `limited`, with its reset
           // time (Quota-Aware Dispatch REQ-02), and the turn with it.
           const limit = answer.result.outcome === 'limited' ? limitDetail(answer.result, Date.now(), env.timings.limitWaitMs) : {};
-          await env.core.endStep(threadId, model.id, { outcome: answer.result.outcome, detail: { kind: 'model', step: stepsRun, reason: answer.result.reason, diagnostic: answer.result.diagnostic, ...limit } });
-          return { ...answer.result, output };
+          await env.core.endStep(threadId, model.id, { outcome: answer.result.outcome, detail: { kind: 'model', step: stepsRun, reason: answer.result.reason, diagnostic: answer.result.diagnostic, ...limit }, tokens: stepTokens([answer.result.tokens]) });
+          return { ...answer.result, output, tokens: zeroTokens() };
         }
         const calls: ToolCall[] = Array.isArray(answer.answer?.toolCalls) ? answer.answer.toolCalls : [];
         output = typeof answer.answer?.text === 'string' ? answer.answer.text : '';
@@ -299,37 +333,50 @@ export function promptSide(spec: PromptSideSpec) {
           toolCalls: calls,
           detail: { kind: 'model', step: stepsRun, agent: agent.id, turnStep: turnStep.id },
           ...(endsTurn && stop ? { stop } : {}),
+          tokens: stepTokens([answer.result.tokens]),
         });
 
         // 5 and 6. Execute the tool calls, persisting each result before the
         // next call.
         let handoff: string | null = null;
+        // The counts of the structured turns a prompt tool ran for the
+        // current call. The calls run one after the other, so each starts
+        // empty at its `started`; a tool that ran none gives four zeros.
+        let toolTurns: Array<TokenCounts | null> = [];
         await executeToolCalls(calls, {
           state: spec.state,
           caller: { agentId: agent.id, threadId, session },
           offered,
           handoff: id => { handoff = id; },
           runPromptTool: async (toolPrompt, args) => {
+            const at = toolTurns.push(null) - 1;
+            const turns = toolTurns;
             const ran = await runStructuredTurn(env, {
               launch: spec.launch,
               prompt: [interpolate(String(toolPrompt.prompt ?? ''), args || {}), '', '## ARGUMENTS', JSON.stringify(args ?? {})].join('\n'),
               schema: toolPrompt.outputSchema || { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
               threadId, contextId: spec.contextId, outputName: `${model.id}-${toolPrompt.name}`, onStart,
             });
+            turns[at] = ran.result.tokens ?? null;
             // A prompt tool's limit is the tool's error (Quota-Aware Dispatch
             // REQ-02): its call gets an error result and the session goes on.
             if (!ran.ok) throw new Error(`the prompt tool "${toolPrompt.name}" failed: ${ran.result.reason || ran.result.outcome}`);
             return ran.answer;
           },
         }, {
-          started: (call, index) => env.core.startStep(threadId, { session, toolCalls: [call], detail: { kind: 'tool', step: stepsRun, index, name: call.name } }),
+          started: (call, index) => {
+            toolTurns = [];
+            return env.core.startStep(threadId, { session, toolCalls: [call], detail: { kind: 'tool', step: stepsRun, index, name: call.name } });
+          },
           ended: async (rec, result: ToolResult) => {
-            await env.core.endStep(threadId, rec.id, { outcome: 'completed', toolResults: [result], detail: { ...rec.detail, status: result.status } });
+            await env.core.endStep(threadId, rec.id, {
+              outcome: 'completed', toolResults: [result], detail: { ...rec.detail, status: result.status }, tokens: stepTokens(toolTurns),
+            });
           },
         });
 
         // 7. Evaluate the stop conditions.
-        if (endsTurn) return { outcome: 'completed', output };
+        if (endsTurn) return { outcome: 'completed', output, tokens: zeroTokens() };
         // A handoff gives the thread's later steps to the agent it names,
         // which runs its own prompt under this side's stop conditions.
         if (handoff) agent = spec.catalog.agent(handoff) ?? agent;
