@@ -1,5 +1,5 @@
 {
-  "about": "The harness binding's two tables (Agent Definitions REQ-09), the only place a harness tool name or a harness model appears. tools: each Vertair tool name to the harness tools that provide it; a script tool maps to none, and a harness tool with no Vertair name has no row. models: each model reference to the harness model it resolves to. ScrumMaster reads this file from /agent-docs/binding/tables.json at every dispatch; setup/runtime/launch.ts reads it at every launch.",
+  "about": "The harness binding's tables (Agent Definitions REQ-09), the only place a harness tool name, a harness model or a field of the harness's output appears. tools: each Vertair tool name to the harness tools that provide it; a script tool maps to none, and a harness tool with no Vertair name has no row. models: each model reference to the harness model it resolves to. output: how to read a turn's structured output (Quota-Aware Dispatch REQ-01), which setup/runtime/output.ts applies line by line. ScrumMaster reads this file from /agent-docs/binding/tables.json at every dispatch; setup/runtime/launch.ts reads it at every launch.",
   "tools": {
     "read-file": ["Read"],
     "edit-file": ["Edit", "NotebookEdit"],
@@ -20,5 +20,30 @@
   },
   "models": {
     "standard": "claude-opus-5-5"
+  },
+  "output": {
+    "about": "flags select the line-delimited format, one event per line. An event is a line holding a JSON object whose kind (the field at event.kind) is a string. version: the field of the first event that names the harness's version. closing: the event of this kind that ends the run; its text is the agent's final text when its isError field is not true, and the harness's readable error when it is; its answer is a decision turn's answer. message: an event of this kind is the main agent's message when its parent field is absent or null; when the main agent's last message has its error field, that message's text is the readable error, unless the closing event gave one. Its text is the text of each part of its content whose kind is part.kind. Every field is a path of keys into an event, and each names a field that the harness writes: the reader matches no text that the agent or a tool wrote.",
+    "flags": ["--output-format", "stream-json", "--verbose"],
+    "event": {
+      "kind": ["type"]
+    },
+    "version": ["claude_code_version"],
+    "closing": {
+      "kind": "result",
+      "text": ["result"],
+      "isError": ["is_error"],
+      "answer": ["structured_output"]
+    },
+    "message": {
+      "kind": "assistant",
+      "parent": ["parent_tool_use_id"],
+      "error": ["error"],
+      "content": ["message", "content"],
+      "part": {
+        "kind": ["type"],
+        "value": "text",
+        "text": ["text"]
+      }
+    }
   }
 }
