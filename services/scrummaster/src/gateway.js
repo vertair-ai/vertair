@@ -10,6 +10,7 @@ const dispatchContext = require('./dispatchContext');
 const admission = require('./admission');
 const reprompt = require('./reprompt');
 const verifications = require('./verifications');
+const limits = require('./limits');
 const { deriveAgentFromSummary } = require('./summaryAgent');
 const taskStore = require('./a2a/taskStore');
 const schema = require('./a2a/schema');
@@ -324,6 +325,15 @@ async function handleTaskStatus(envelope, projectName) {
       // Unknown task (restart) or already terminal (race with the agent's
       // own report) — the canonical-projection behavior below still applies.
     }
+  }
+
+  // A turn that a usage limit stopped (Quota-Aware Dispatch REQ-04): judged
+  // above as every report is, and never a silent one. limits.js pauses the
+  // project and returns the item to `ready`; it posts no "Execution failed"
+  // and changes no Task. It raises, having changed nothing, when it could not
+  // read what it needs, so the report is delivered again.
+  if (status === 'limited') {
+    return limits.handleLimitReport(projectName, envelope);
   }
 
   // A verification with its verdict is done, however its session ended, and is
