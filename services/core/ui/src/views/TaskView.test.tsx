@@ -203,6 +203,16 @@ test('Feature offers each feature of the loaded items and "No feature"; choosing
   expect(window.location.hash).toBe('#/tasks?project=alpha&type=story&feature=fa');
 });
 
+test('Features View REQ-03: the Feature filter finds a story created with a feature, as the list read names it', async () => {
+  // The list read of a story created with `feature` names that feature by its document's id and label.
+  const created = governed('sNew', 'story', doc('doc-row-3', 'vertair-source/prds/work-in-the-ui/features/row-3.md'), PRD1);
+  const { user } = await openGoverned('#/tasks?project=alpha&type=story', [...GOVERNED, created]);
+  expect(optionsOf('Feature')).toContain('vertair-source/prds/work-in-the-ui/features/row-3.md');
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Feature' }), 'vertair-source/prds/work-in-the-ui/features/row-3.md');
+  expect(names()).toEqual(['Gov sNew']);
+  expect(window.location.hash).toBe('#/tasks?project=alpha&type=story&feature=doc-row-3');
+});
+
 test('a new load that includes a story linked to another specification also offers that feature', async () => {
   const { user } = await openGoverned('#/tasks?project=alpha&type=story');
   expect(optionsOf('Feature')).not.toContain('p1/c.md');

@@ -2,11 +2,11 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createElement } from 'react';
 import { caretAt, docText, type as typeText } from '../testing/editor';
-import { DEFAULT_UPDATED_AT, mockApi, openDocument, renderApp, type MockApi } from '../testing/mockApi';
+import { DEFAULT_UPDATED_AT, mockApi, openDocument, renderApp, SEEDED_FEATURES, type MockApi } from '../testing/mockApi';
 import { mockSemantics } from '../views/ontology/mockSemantics';
 import { FILES, semanticsOptions, SPEC } from '../views/ontology/ontologyFixture';
 import type { WorkItem, WorkItemDetail } from '../platform/workItems';
-import { ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT } from './ItemChange';
+import { FEATURES_UNREAD_TEXT, ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT, LOST_TEXT } from './ItemChange';
 import { EDITOR_NAMES, PRESENT_TEXT } from './ItemEditor';
 import { listedOf, WorkItemModal, type DecisionCardProps } from './WorkItemModal';
 
@@ -950,5 +950,184 @@ describe('Build Cost Telemetry REQ-04: the token line in the modal', () => {
     const listed = listedOf(detail);
     expect(listed).not.toHaveProperty('tokens');
     expect(listed).toEqual(ITEMS[1]);
+  });
+});
+
+describe('Features View REQ-03: the row "Feature" in the modal', () => {
+  const CHOICES = { statuses: ['proposed', 'ready'], agents: ['coder'], people: ['alice'], linkTypes: ['blocks'] };
+  const FEATURE = { id: 'doc-row-3', name: 'vertair-source/prds/work-in-the-ui/features/row-3.md' };
+  const REPLACED = { id: 'doc-replaced-1', name: 'vertair-source/prds/old/features/replaced-1.md' };
+  const STORIES: WorkItem[] = [
+    item('s1', { display_name: 'Story with a feature', feature: FEATURE }),
+    item('s2', { display_name: 'Story without a feature', feature: null }),
+    item('s3', { display_name: 'Story with a replaced feature', feature: REPLACED }),
+    item('t1', { display_name: 'Subtask of s1', type: 'subtask', feature: FEATURE }),
+    item('k1', { display_name: 'A task', type: 'task', feature: null }),
+  ];
+  const DETAILED: Record<string, Partial<WorkItemDetail>> = { s1: { choices: CHOICES }, s2: { choices: CHOICES }, s3: { choices: CHOICES }, t1: { choices: CHOICES }, k1: { choices: CHOICES } };
+  // Every project gets the seeded features, so that the choices of `alpha` are the seeded ones.
+  const open = (id: string, options: Parameters<typeof mockApi>[0] = {}) => {
+    const api = mockApi({ workItems: STORIES, details: DETAILED, features: () => SEEDED_FEATURES, ...options });
+    const user = renderApp(`#/tasks?project=alpha&item=${id}`);
+    return { api, user };
+  };
+  const row = (d: HTMLElement) => d.querySelector('[data-field="feature"]') as HTMLElement;
+  const changes = (api: MockApi, id: string) => api.requests.filter((r) => r.path === `/api/work-items/${id}/change`).map((r) => JSON.parse(String(r.body)) as unknown);
+  const featureForm = (d: HTMLElement) => within(within(d).getByRole('form', { name: 'Change the feature' }));
+  const select = (d: HTMLElement) => featureForm(d).getByRole('combobox', { name: 'Feature' });
+  const groupsOf = (box: HTMLElement) => [...box.querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]);
+  const answerOf = (id: string, feature: WorkItem['feature'], updated_at = '2026-12-30T10:00:00.000002+00:00'): WorkItemDetail =>
+    ({ ...STORIES.find((s) => s.id === id)!, ...READ_KEYS, choices: CHOICES, description: null, comments: [], decision: null, commentable: true, feature, updated_at }) as WorkItemDetail;
+
+  it("shows a story's feature as a link to the feature's modal in the Features view, without item, so the modal closes", async () => {
+    const { user } = open('s1');
+    const d = await dialog();
+    const link = await within(d).findByRole('link', { name: FEATURE.name });
+    expect(link).toHaveAttribute('href', '#/features?project=alpha&open=doc-row-3');
+    expect(row(d).closest('p')).toHaveTextContent(`Feature: ${FEATURE.name}`);
+    await user.click(link);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(window.location.hash).toBe('#/features?project=alpha&open=doc-row-3');
+  });
+
+  it('shows "No feature", without a link, for a story without one', async () => {
+    open('s2');
+    const d = await dialog();
+    await waitFor(() => expect(row(d)).toHaveTextContent('No feature'));
+    expect(within(row(d)).queryByRole('link')).toBeNull();
+  });
+
+  it('shows "Change feature" only where the other edit controls show: when choices is not null', async () => {
+    open('s1', { details: { s1: { choices: null } } });
+    const d = await dialog();
+    await within(d).findByRole('link', { name: FEATURE.name });
+    expect(within(d).queryByRole('button', { name: 'Change feature' })).toBeNull();
+  });
+
+  it('opens a select of "No feature" and the features grouped by PRD, without replaced ones and planned rows; Cancel sends nothing', async () => {
+    const { api, user } = open('s1');
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    const box = select(d);
+    expect(box).toHaveValue('doc-row-3');
+    await waitFor(() => expect(groupsOf(box).length).toBe(3));
+    expect(within(box).getAllByRole('option')[0]).toHaveTextContent('No feature');
+    expect(groupsOf(box)).toEqual([
+      ['Core Platform', ['Delivered Document', 'Document In Progress', 'Audited Document']],
+      ['Work in the UI', ['All Stories Done', 'One Story Done', 'Features View', 'One Story Started', 'Nothing Started', 'No Status']],
+      ['No PRD', ['Without A PRD']],
+    ]);
+    expect(featureForm(d).getByRole('button', { name: 'Save' })).toBeDisabled();
+    await user.selectOptions(box, 'doc-row-1');
+    await user.click(featureForm(d).getByRole('button', { name: 'Cancel' }));
+    expect(within(d).queryByRole('form', { name: 'Change the feature' })).toBeNull();
+    expect(within(d).getByRole('link', { name: FEATURE.name })).toBeInTheDocument();
+    expect(changes(api, 's1')).toEqual([]);
+  });
+
+  it("sends only the feature with the read's updatedAt, and shows Core's answer", async () => {
+    const { api, user } = open('s2');
+    const chosen = { id: 'doc-row-1', name: 'vertair-source/prds/work-in-the-ui/features/row-1.md' };
+    api.on((req) => (req.path === '/api/work-items/s2/change' ? { status: 200, body: answerOf('s2', chosen) } : undefined));
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    await waitFor(() => expect(groupsOf(select(d)).length).toBe(3));
+    await user.selectOptions(select(d), 'doc-row-1');
+    await user.click(featureForm(d).getByRole('button', { name: 'Save' }));
+    expect(await within(d).findByRole('link', { name: chosen.name })).toHaveAttribute('href', '#/features?project=alpha&open=doc-row-1');
+    expect(within(d).queryByRole('form', { name: 'Change the feature' })).toBeNull();
+    expect(changes(api, 's2')).toEqual([{ updatedAt: DEFAULT_UPDATED_AT, feature: 'doc-row-1' }]);
+  });
+
+  it('"No feature" removes the link with null', async () => {
+    const { api, user } = open('s1');
+    api.on((req) => (req.path === '/api/work-items/s1/change' ? { status: 200, body: answerOf('s1', null) } : undefined));
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    await user.selectOptions(select(d), '');
+    await user.click(featureForm(d).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(row(d)).toHaveTextContent('No feature'));
+    expect(changes(api, 's1')).toEqual([{ updatedAt: DEFAULT_UPDATED_AT, feature: null }]);
+  });
+
+  it('shows a present feature that is not among the choices as the chosen entry, and saving without a change sends nothing', async () => {
+    const { api, user } = open('s3');
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    const box = select(d);
+    await waitFor(() => expect(groupsOf(box).length).toBe(3));
+    expect(box).toHaveValue('doc-replaced-1');
+    expect((box as HTMLSelectElement).selectedOptions[0]).toHaveTextContent(REPLACED.name);
+    expect(groupsOf(box).flatMap(([, names]) => names)).not.toContain('Replaced Plan');
+    const save = featureForm(d).getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled();
+    await user.click(save);
+    expect(changes(api, 's3')).toEqual([]);
+  });
+
+  it("keeps the choice and shows Core's message on a refusal", async () => {
+    const { api, user } = open('s2');
+    api.on((req) => (req.path === '/api/work-items/s2/change' ? { status: 409, body: { error: 'FEATURE_NOT_OFFERED', message: 'The document is replaced.' } } : undefined));
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    await waitFor(() => expect(groupsOf(select(d)).length).toBe(3));
+    await user.selectOptions(select(d), 'doc-row-1');
+    await user.click(featureForm(d).getByRole('button', { name: 'Save' }));
+    expect(await featureForm(d).findByRole('alert')).toHaveTextContent('The document is replaced.');
+    expect(select(d)).toHaveValue('doc-row-1');
+    expect(row(d)).toHaveTextContent('No feature');
+  });
+
+  it('reads the item again after ITEM_CHANGED, says so, and keeps the choice', async () => {
+    const { api, user } = open('s2');
+    api.on((req) => (req.path === '/api/work-items/s2/change' ? { status: 409, body: { error: 'ITEM_CHANGED', message: 'Changed.' } } : undefined));
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    await waitFor(() => expect(groupsOf(select(d)).length).toBe(3));
+    const reads = api.requests.filter((r) => r.path === '/api/work-items/s2').length;
+    await user.selectOptions(select(d), 'doc-row-1');
+    await user.click(featureForm(d).getByRole('button', { name: 'Save' }));
+    expect(await featureForm(d).findByRole('alert')).toHaveTextContent(ITEM_CHANGED_TEXT);
+    expect(api.requests.filter((r) => r.path === '/api/work-items/s2').length).toBe(reads + 1);
+    expect(select(d)).toHaveValue('doc-row-1');
+    expect(ITEM_CHANGED_UNREAD_TEXT).not.toBe(ITEM_CHANGED_TEXT);
+  });
+
+  it('reads the item again when no answer arrives, says the change may or may not be saved, and keeps the choice', async () => {
+    const { api, user } = open('s2');
+    api.on((req) => {
+      if (req.path === '/api/work-items/s2/change') throw new TypeError('Failed to fetch');
+      return undefined;
+    });
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    await waitFor(() => expect(groupsOf(select(d)).length).toBe(3));
+    await user.selectOptions(select(d), 'doc-row-1');
+    await user.click(featureForm(d).getByRole('button', { name: 'Save' }));
+    expect(await featureForm(d).findByRole('alert')).toHaveTextContent(LOST_TEXT);
+    expect(select(d)).toHaveValue('doc-row-1');
+  });
+
+  it('offers only "No feature" and says so when the features cannot be loaded', async () => {
+    const { user } = open('s1', { features: () => undefined });
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    expect(await within(d).findByText(FEATURES_UNREAD_TEXT)).toBeInTheDocument();
+    expect(within(select(d)).getAllByRole('option').map((o) => o.textContent)).toEqual(['No feature', FEATURE.name]);
+  });
+
+  it("shows a subtask's parent feature as text, without a link and without the button", async () => {
+    open('t1');
+    const d = await dialog();
+    await waitFor(() => expect(row(d)).toHaveTextContent(FEATURE.name));
+    expect(within(d).queryByRole('link', { name: FEATURE.name })).toBeNull();
+    expect(within(d).queryByRole('button', { name: 'Change feature' })).toBeNull();
+  });
+
+  it('shows no row for an item that is neither a story nor a subtask', async () => {
+    open('k1');
+    const d = await dialog();
+    await within(d).findByRole('combobox', { name: 'Agent' });
+    expect(row(d)).toBeNull();
   });
 });
