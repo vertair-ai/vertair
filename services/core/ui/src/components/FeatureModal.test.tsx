@@ -121,14 +121,21 @@ describe('opening and the parts (REQ-12)', () => {
     expect(within(second.querySelector<HTMLElement>('[data-decision="d1"]')!).getByRole('link')).toHaveAttribute('href', '#/features?prd=prd-ui&open=row-3&item=d1');
   });
 
-  it('writes doc into the address from "Specification" and "PRD", and keeps the other parameters; no document modal opens yet', async () => {
+  it('writes doc into the address from "Specification" and "PRD", and keeps the other parameters; the document modal opens above it', async () => {
     const { d, user } = await openFromCard();
     const spec = within(d).getByRole('link', { name: 'Specification' });
     expect(spec).toHaveAttribute('href', '#/features?prd=prd-ui&open=row-3&doc=doc-row-3');
     expect(within(d).getByRole('link', { name: 'PRD' })).toHaveAttribute('href', `#/features?prd=prd-ui&open=row-3&doc=${SEEDED_PRD.ui}`);
     await user.click(spec);
     await waitFor(() => expect(window.location.hash).toBe('#/features?prd=prd-ui&open=row-3&doc=doc-row-3'));
-    expect(screen.getAllByRole('dialog')).toEqual([d]);
+    // The document modal (REQ-12) opens above the feature modal, which turns inert.
+    const dialogs = await waitFor(() => {
+      const all = screen.getAllByRole('dialog');
+      expect(all).toHaveLength(2);
+      return all;
+    });
+    expect(dialogs).toContain(d);
+    expect(d.closest('[inert]')).not.toBeNull();
   });
 
   it('names the features of "Replaces" and "Replaced by", and each name opens that feature in the modal', async () => {

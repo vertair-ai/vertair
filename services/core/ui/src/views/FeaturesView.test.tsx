@@ -75,7 +75,7 @@ test("the name writes open=<key> and the PRD's title writes doc=<the PRD's id>, 
   );
 });
 
-test('following a name or a title writes the address and still shows the view; a name opens the feature modal, a title no modal yet', async () => {
+test('following a name or a title writes the address and still shows the view; a name opens the feature modal, a title the document modal', async () => {
   const { user } = await open('#/features?group=planned');
   await user.click(screen.getByRole('link', { name: 'Nothing Started' }));
   await waitFor(() => expect(window.location.hash).toBe('#/features?group=planned&open=row-5'));
@@ -87,7 +87,9 @@ test('following a name or a title writes the address and still shows the view; a
   await user.click(within(card('row-5')).getByRole('link', { name: 'Work in the UI' }));
   await waitFor(() => expect(window.location.hash).toBe('#/features?group=planned&doc=prd-ui'));
   expect(screen.getByRole('heading', { name: 'Features', level: 1 })).toBeInTheDocument();
-  expect(screen.queryByRole('dialog')).toBeNull();
+  // The document modal (REQ-12) opens over the view for `doc`, with no feature modal below it.
+  expect(await screen.findByRole('dialog', { name: 'Document' })).toBeInTheDocument();
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
 });
 
 test('the features without a status are counted in a sentence, with a button that lists them below the groups', async () => {
