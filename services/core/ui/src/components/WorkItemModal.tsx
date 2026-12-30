@@ -10,6 +10,7 @@ import { PrdReviewPanel } from './PrdReviewPanel';
 import { ReleasePanel } from './ReleasePanel';
 import { MarkdownView } from './MarkdownView';
 import { sidewaysScroll } from './ui/sidewaysScroll';
+import { useSendFocus } from './useSendFocus';
 
 /** Everything the modal can focus, for the Tab trap. */
 export const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -133,7 +134,10 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const live = useRef(true);
+  const textField = useRef<HTMLTextAreaElement>(null);
+  const sendButton = useRef<HTMLButtonElement>(null);
   useEffect(() => () => void (live.current = false), []);
+  useSendFocus(notice, sending, sendButton);
 
   const send = async (e: FormEvent) => {
     e.preventDefault();
@@ -145,6 +149,9 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
       if (!live.current) return;
       setText('');
       onAdded(comment);
+      // The field is empty now, so the button stays disabled: the keyboard goes on in the field, unless the person has moved
+      // the focus meanwhile.
+      if (document.activeElement === document.body) textField.current?.focus();
     } catch (err) {
       if (!live.current || err instanceof GateError) return;
       if (err instanceof ApiError) {
@@ -163,10 +170,10 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
     <form aria-label="Add a comment" onSubmit={send} className="flex flex-col gap-2">
       <label className="flex flex-col gap-1 text-[13px]">
         Comment
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} className="rounded-control border border-border bg-surface-sunken p-2 text-[14px]" />
+        <textarea ref={textField} value={text} onChange={(e) => setText(e.target.value)} rows={3} className="rounded-control border border-border bg-surface-sunken p-2 text-[14px]" />
       </label>
       <div className="flex items-center gap-3">
-        <button type="submit" disabled={sending || text.trim() === ''} className={button}>
+        <button ref={sendButton} type="submit" disabled={sending || text.trim() === ''} className={button}>
           Send comment
         </button>
         {notice !== null && (

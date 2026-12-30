@@ -8,6 +8,7 @@ import { formatRoute, itemHref, type Route } from '../route';
 import { projectsOf, statusOrder } from './counts';
 import { sidewaysScroll } from '../components/ui/sidewaysScroll';
 import { button } from '../components/WorkItemModal';
+import { useSendFocus } from '../components/useSendFocus';
 
 type TasksRoute = Extract<Route, { view: 'tasks' }>;
 
@@ -92,6 +93,8 @@ function NewRelease({ project, onCreated, onLost }: { project: string; onCreated
   const opener = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const wasOpen = useRef(false);
+  const sendButton = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, sendButton);
   useEffect(() => () => void (live.current = false), []);
 
   // Focus moves to the field when the form opens, and back to "New release" when it closes.
@@ -170,7 +173,7 @@ function NewRelease({ project, onCreated, onLost }: { project: string; onCreated
         />
       </label>
       <div className="flex flex-wrap gap-2">
-        <button type="submit" disabled={sending || name.trim() === ''} className={button}>
+        <button ref={sendButton} type="submit" disabled={sending || name.trim() === ''} className={button}>
           Create release
         </button>
         <button type="button" onClick={close} className={button}>

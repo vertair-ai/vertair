@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useSendFocus } from './useSendFocus';
 import { ApiError, GateError } from '../platform/api';
 import { requestReshape, type ReshapeAction } from '../platform/features';
 import { refusalText } from '../platform/library';
@@ -72,11 +73,7 @@ export function ReshapeForm({
   useEffect(() => {
     if (task !== null) done.current?.focus();
   }, [task]);
-  useEffect(() => {
-    // The button is disabled while the request runs, so a browser takes the focus from it. After a refusal or a lost answer
-    // the keyboard goes on at the button, unless the person has moved the focus meanwhile.
-    if (notice !== null && !sending && document.activeElement === document.body) sendButton.current?.focus();
-  }, [notice, sending]);
+  useSendFocus(notice, sending, sendButton);
 
   const blank = action === 'split' && text.trim() === '';
 

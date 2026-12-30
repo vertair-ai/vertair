@@ -5,6 +5,7 @@ import { newRequestId } from '../platform/prdRequests';
 import { formatRoute, type Route } from '../route';
 import { agentSentence, FEATURES_UNREAD_TEXT, FeatureOptions, useFeatureChoices } from '../components/ItemChange';
 import { button } from '../components/WorkItemModal';
+import { useSendFocus } from '../components/useSendFocus';
 
 /** What the form says when no answer arrived to a Save. The id is kept, so Save again cannot create a second item. */
 export const LOST =
@@ -110,6 +111,8 @@ export function NewWorkItemView({ project: addressed, go }: { project?: string; 
   // Whether an answer to this form's id was ever lost: only then can an ID_IN_USE be this form's own item.
   const lostOnce = useRef(false);
   const live = useRef(true);
+  const sendButton = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, sendButton);
   useEffect(() => {
     live.current = true;
     return () => void (live.current = false);
@@ -334,6 +337,7 @@ export function NewWorkItemView({ project: addressed, go }: { project?: string; 
           )}
           <div>
             <button
+              ref={sendButton}
               type="submit"
               disabled={sending || refused !== null || missing.length > 0}
               aria-describedby={missing.length > 0 ? `${ids}-missing` : undefined}
