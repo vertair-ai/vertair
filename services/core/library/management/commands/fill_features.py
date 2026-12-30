@@ -58,6 +58,7 @@ import posixpath
 import re
 import sys
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 
 from django.core.exceptions import ObjectDoesNotExist
@@ -197,16 +198,19 @@ def names_file(text: str | None, file_name: str) -> bool:
     return False
 
 
-def names_specification(text: str | None, spec: Specification, specifications) -> bool:
-    """REQ-06: ``text`` names ``spec`` by the rule for a text of REQ-05, or
-    holds its file name as a whole name. A file name that two of the given
-    specifications have names neither."""
+def named_in_record(text: str | None, specifications) -> set[str]:
+    """The ids of the specifications that ``text`` names under REQ-06: by the
+    rule for a text of REQ-05, or by a file name that it holds as a whole
+    name. A file name that two of the given specifications have names
+    neither."""
     specifications = list(specifications)
-    if spec in specifications_named(text, specifications):
-        return True
-    file_name = posixpath.basename(spec.path)
-    shared = sum(1 for other in specifications if posixpath.basename(other.path) == file_name)
-    return shared == 1 and names_file(text, file_name)
+    file_names = Counter(posixpath.basename(spec.path) for spec in specifications)
+    named = {spec.id for spec in specifications_named(text, specifications)}
+    for spec in specifications:
+        file_name = posixpath.basename(spec.path)
+        if file_names[file_name] == 1 and names_file(text, file_name):
+            named.add(spec.id)
+    return named
 
 
 def is_record_name(path: str) -> bool:
@@ -392,6 +396,9 @@ class Command(BaseCommand):
 
         repo = self._repo(project)
         records = self._records(repo, evidence)
+        # Each record is searched once for all specifications: a search for
+        # each specification takes minutes on a library of a hundred of them.
+        mentions = {path: named_in_record(text, own) for path, text in records.items() if is_record_name(path)}
         delivered = 0
         for spec in own:
             entries = entries_of.get(spec.id, [])
@@ -408,9 +415,8 @@ class Command(BaseCommand):
                 lines.append(f'{spec.label}: {IS_REPLACED}')
                 continue
             if not entries:
-                mentions = [path for path, text in records.items()
-                            if is_record_name(path) and names_specification(text, spec, own)]
-                found = MENTIONED_IN.format(records=', '.join(mentions)) if mentions else NO_MENTION
+                naming = [path for path, named in mentions.items() if spec.id in named]
+                found = MENTIONED_IN.format(records=', '.join(naming)) if naming else NO_MENTION
                 lines.append(f'{spec.label}: {NO_ENTRY}; {found}')
                 continue
             failures, proof = [], None
@@ -444,7 +450,7 @@ class Command(BaseCommand):
             return RECORD_NOT_ON_MAIN.format(record=record, repo=project)
         if not any(own_line.strip() == line for own_line in text.splitlines()):
             return LINE_NOT_IN_RECORD.format(line=line, record=record)
-        if not names_specification(line, spec, own):
+        if spec.id not in named_in_record(line, own):
             return LINE_DOES_NOT_NAME.format(line=line, record=record)
         return None
 

@@ -210,6 +210,21 @@ def test_without_evidence_the_report_names_the_records_that_mention_each_specifi
 
 # --------------------------------------------------------------- the list
 
+def test_the_report_searches_each_record_only_once(seeded, monkeypatch):
+    searched = []
+    whole = fill_features.named_in_record
+
+    def counted(text, specifications):
+        searched.append(text)
+        return whole(text, specifications)
+
+    monkeypatch.setattr(fill_features, 'named_in_record', counted)
+    run()
+
+    assert searched
+    assert len(searched) == len(set(searched))
+
+
 def test_a_dash_reads_the_list_from_standard_input(seeded):
     lines = run('--apply', evidence='-', stdin=json.dumps([entry('shipped', SHIPPED_LINE)]))
 
