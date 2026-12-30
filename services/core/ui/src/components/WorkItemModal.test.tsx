@@ -309,6 +309,14 @@ describe('REQ-04: the modal shows the work item', () => {
     expect((comments[0].querySelector('p:last-child') as HTMLElement).textContent).toBe('first\nsecond line');
   });
 
+  it('lets the heading become narrower than its longest word, so Close stays inside a phone window', async () => {
+    setup('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    const heading = d.querySelector('#work-item-title')!;
+    expect(heading).toHaveClass('min-w-0', 'break-words');
+    expect(within(d).getByRole('button', { name: 'Close' })).toHaveClass('shrink-0');
+  });
+
   it('shows an item with no description, person or comments, and says so, with its agent as a value of its own', async () => {
     setup('#/tasks?project=alpha&item=a3');
     const d = await dialog();

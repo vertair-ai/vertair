@@ -18,6 +18,9 @@ const GROUPS: { state: FeatureState; label: string }[] = [
   { state: 'delivered', label: 'Delivered' },
 ];
 
+// The chosen group button: the shared button with its one background swapped, since two
+// background classes in one string are decided by the stylesheet's order, not the string's.
+const chosenButton = `${button.replace('bg-transparent', 'bg-inverse')} text-on-inverse`;
 const select = 'w-fit rounded-control border border-border bg-surface-sunken px-2 py-1';
 
 /** "3 of 5 stories done", "1 of 1 story done" or "No stories". */
@@ -194,7 +197,7 @@ export function FeaturesView({ route, go }: { route: FeaturesRoute; go: (next: R
                     type="button"
                     aria-pressed={group === g.state}
                     onClick={() => set({ group: g.state === 'in-progress' ? undefined : g.state })}
-                    className={`${button} ${group === g.state ? 'bg-inverse text-on-inverse' : ''}`}
+                    className={group === g.state ? chosenButton : button}
                   >
                     {g.label} {filtered.filter((f) => f.state === g.state).length}
                   </button>

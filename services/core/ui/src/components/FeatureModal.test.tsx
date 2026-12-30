@@ -95,6 +95,13 @@ describe('opening and the parts (REQ-12)', () => {
     expect(d.querySelector('[data-mark="shipped"]')).toHaveTextContent('Shipped in v10.10.0, running here');
   });
 
+  it('lets the heading become narrower than its longest word, so Close stays inside a phone window', async () => {
+    const { d } = await openFromCard();
+    const heading = d.querySelector('#feature-title')!;
+    expect(heading).toHaveClass('min-w-0', 'break-words');
+    expect(within(d).getByRole('button', { name: 'Close' })).toHaveClass('shrink-0');
+  });
+
   it('names the item of each cause, and each opens in the work item modal', async () => {
     const { d } = await openFromCard();
     const causes = [...d.querySelectorAll('[data-cause]')].map((c) => c.textContent);
