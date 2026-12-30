@@ -5,6 +5,7 @@ import { itemHref } from '../route';
 import { rereadSucceeded, type Reread } from './ItemChange';
 import { ItemEditor } from './ItemEditor';
 import { useSwapFocus } from './useSwapFocus';
+import { useSendFocus } from './useSendFocus';
 import { FILES_LABEL, SERVICES_LABEL } from '../platform/newWorkItem';
 import {
   addWorkItemLink,
@@ -181,6 +182,8 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
   const fieldRef = useRef<HTMLSelectElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   useSwapFocus(open, fieldRef, buttonRef);
+  const sendRef = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, sendRef);
 
   const readItems = async () => {
     setReadFailure(null);
@@ -287,7 +290,7 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
         )}
       </fieldset>
       <div className="flex flex-wrap items-center gap-3">
-        <button type="submit" disabled={sending || picked === null} className={actButton}>
+        <button ref={sendRef} type="submit" disabled={sending || picked === null} className={actButton}>
           Add link
         </button>
         <button type="button" disabled={sending} className={actButton} onClick={() => setOpen(false)}>
@@ -307,6 +310,9 @@ function Links({ item, onChanged, onReread }: { item: WorkItemDetail } & Callbac
   const removable = item.choices?.linkTypes ?? [];
   const [removing, setRemoving] = useState<string | null>(null);
   const [notice, setNotice] = useNotice(item);
+  // The "Remove" button the person pressed, which gets the focus back after a refusal or a lost answer.
+  const pressed = useRef<HTMLButtonElement | null>(null);
+  useSendFocus(notice, removing !== null, pressed);
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -351,7 +357,10 @@ function Links({ item, onChanged, onReread }: { item: WorkItemDetail } & Callbac
                   className={actButton}
                   disabled={removing !== null}
                   aria-label={`Remove the link: ${linkWords(link.linkType, link.direction)} ${link.item.display_name}`}
-                  onClick={() => void remove(link)}
+                  onClick={(e) => {
+                    pressed.current = e.currentTarget;
+                    void remove(link);
+                  }}
                 >
                   Remove
                 </button>

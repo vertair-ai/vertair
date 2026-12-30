@@ -3,6 +3,7 @@ import { ApiError, GateError } from '../platform/api';
 import { FILES_LABEL, FILES_TEXT, linesOf, SERVICES_LABEL, SERVICES_TEXT, STORY_FIELDS, type NewStory } from '../platform/newWorkItem';
 import { changeWorkItem, type StoryDetail, type WorkItemChange, type WorkItemDetail } from '../platform/workItems';
 import { rereadSucceeded, type Reread } from './ItemChange';
+import { useSendFocus } from './useSendFocus';
 import { useSwapFocus } from './useSwapFocus';
 
 /**
@@ -129,6 +130,8 @@ export function ItemEditor({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   useSwapFocus(open, fieldRef, buttonRef);
+  const saveRef = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, saveRef);
 
   const name = EDITOR_NAMES[kind];
   // An open editor stays open when the item becomes `done` or `cancelled`: the typed texts stay, and Core refuses the save.
@@ -226,7 +229,7 @@ export function ItemEditor({
         </p>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <button type="submit" disabled={sending || sent.length === 0} className={actButton}>
+        <button ref={saveRef} type="submit" disabled={sending || sent.length === 0} className={actButton}>
           Save
         </button>
         <button type="button" disabled={sending} className={actButton} onClick={close}>

@@ -180,11 +180,14 @@ export function ReleaseApproval({
   sending,
   onApprove,
   onCheck,
+  onPress,
 }: {
   release: Release;
   sending: boolean;
   onApprove: (body: ReleaseApprovalWrite) => void;
   onCheck: (status: string) => void;
+  /** Told which button the person pressed, so that the panel can give it the focus back after a refusal. */
+  onPress?: (button: HTMLButtonElement) => void;
 }) {
   // Null until the person types, so that the field shows the proposal or the draft as it was read.
   const [typedVersion, setTypedVersion] = useState<string | null>(null);
@@ -281,12 +284,28 @@ export function ReleaseApproval({
       {(r.canApprove || r.canCheck) && (
         <div className="flex flex-wrap items-center gap-3">
           {r.canCheck && r.check !== null && (
-            <button type="button" onClick={() => onCheck(r.check!.status)} disabled={sending} className={button}>
+            <button
+              type="button"
+              onClick={(e) => {
+                onPress?.(e.currentTarget);
+                onCheck(r.check!.status);
+              }}
+              disabled={sending}
+              className={button}
+            >
               Run the check again
             </button>
           )}
           {r.canApprove && (
-            <button type="button" onClick={approve} disabled={sending || !complete} className={button}>
+            <button
+              type="button"
+              onClick={(e) => {
+                onPress?.(e.currentTarget);
+                approve();
+              }}
+              disabled={sending || !complete}
+              className={button}
+            >
               {r.canCheck ? 'Approve without a verdict' : 'Approve release'}
             </button>
           )}

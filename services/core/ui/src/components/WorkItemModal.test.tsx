@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createElement } from 'react';
+import { createElement, useRef, useState } from 'react';
 import { caretAt, docText, type as typeText } from '../testing/editor';
 import { DEFAULT_UPDATED_AT, mockApi, openDocument, renderApp, SEEDED_FEATURES, type MockApi } from '../testing/mockApi';
 import { mockSemantics } from '../views/ontology/mockSemantics';
@@ -8,7 +8,8 @@ import { FILES, semanticsOptions, SPEC } from '../views/ontology/ontologyFixture
 import type { WorkItem, WorkItemDetail } from '../platform/workItems';
 import { FEATURES_UNREAD_TEXT, ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT, LOST_TEXT } from './ItemChange';
 import { EDITOR_NAMES, PRESENT_TEXT } from './ItemEditor';
-import { listedOf, WorkItemModal, type DecisionCardProps } from './WorkItemModal';
+import { FOCUSABLE, listedOf, WorkItemModal, type DecisionCardProps } from './WorkItemModal';
+import { useSendFocus } from './useSendFocus';
 
 /** Work Item Modal REQ-01, REQ-02, REQ-04 and the UI half of REQ-05, through the whole page against the mocked library API. */
 
@@ -1187,5 +1188,75 @@ describe('Features View REQ-03: the row "Feature" in the modal', () => {
     const d = await dialog();
     await within(d).findByRole('combobox', { name: 'Agent' });
     expect(row(d)).toBeNull();
+  });
+});
+
+describe('Focus: the modal keeps the keyboard focus after a request', () => {
+  /** A dialog with a send button that a refusal removes, or leaves disabled, through `useSendFocus`. */
+  function Probe({ after }: { after: 'gone' | 'disabled' | 'outside' }) {
+    const [sending, setSending] = useState(false);
+    const [notice, setNotice] = useState<string | null>(null);
+    const button = useRef<HTMLButtonElement>(null);
+    useSendFocus(notice, sending, button);
+    const send = () => {
+      setSending(true);
+      (document.activeElement as HTMLElement).blur();
+      setTimeout(() => {
+        setSending(false);
+        setNotice('Refused');
+      }, 0);
+    };
+    const control =
+      after === 'gone' && notice !== null ? null : (
+        <button ref={button} type="button" disabled={sending || (after === 'disabled' && notice !== null)} onClick={send}>
+          Send
+        </button>
+      );
+    if (after === 'outside') return <div>{notice === null && control}</div>;
+    return (
+      <div role="dialog" aria-label="Probe" tabIndex={-1}>
+        {control}
+        {notice !== null && <p role="alert">{notice}</p>}
+      </div>
+    );
+  }
+
+  it.each([['gone'], ['disabled']] as const)('when the button is %s after a refusal, the dialog that was around it has the focus', async (after) => {
+    const user = userEvent.setup();
+    render(<Probe after={after} />);
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByRole('alert');
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Probe' })).toHaveFocus());
+  });
+
+  it('outside a dialog, a button that is gone leaves the focus where it is', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Probe after="outside" />);
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(container.querySelector('button')).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.body).toHaveFocus();
+  });
+
+  it.each([
+    ['Tab', 'first', '{Tab}'],
+    ['Shift+Tab', 'last', '{Shift>}{Tab}{/Shift}'],
+  ])('%s with the focus on the page\'s body goes to the %s control of the dialog, never to the page behind', async (_, end, keys) => {
+    const { user } = setup('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await within(d).findByRole('textbox', { name: 'Comment' });
+    (document.activeElement as HTMLElement).blur();
+    expect(document.body).toHaveFocus();
+    await user.keyboard(keys);
+    const items = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    expect(items[end === 'first' ? 0 : items.length - 1]).toHaveFocus();
+  });
+
+  it('Escape still closes the modal after the focus fell to the body', async () => {
+    const { user } = setup('#/tasks?project=alpha&item=a1');
+    await dialog();
+    (document.activeElement as HTMLElement).blur();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });
