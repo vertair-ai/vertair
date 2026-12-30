@@ -1235,8 +1235,10 @@ When Core finds a reason not to accept, the panel shows the sentence and does no
 | Reason | What to do |
 |---|---|
 | The agent is still working on the draft. | Wait until the drafting task stops. |
+| The project's work items are kept in another system. | The draft cannot be accepted in this project. |
 | The drafting task stopped without a finished draft. | Send it back with your answer, or close without accepting. |
-| The draft is not complete: a merge needs exactly one new document, a split two or more, and each must be a Markdown file on `main`, without a type, in the request's folder. | Send it back. The box starts with Core's sentence. |
+| The draft is not complete: a merge needs exactly one new document, a split two or more, and each must be a Markdown file on `main`, without a type, in the request's folder, with a file name that a link can hold: no space, no round bracket and no other character that a link cannot hold. | Send it back. The box starts with Core's sentence. |
+| An old specification cannot be read from `main`: its file is gone, or it is not text. | Restore it on `main`, then accept. |
 | A requirement of an old specification is missing from the tables "Where the old requirements went", or a row of them is wrong. | Send it back. |
 | The PRD still holds what the draft drops: a goal or an acceptance criterion that no new specification claims, or the passage of a left-out requirement. | Amend the PRD first, then accept. Or send the draft back. |
 | A feature of the request is no longer Planned, is replaced, or belongs to another PRD now. | Close without accepting. Request again if you still want the change. |

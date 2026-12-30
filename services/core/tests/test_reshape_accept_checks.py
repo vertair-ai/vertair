@@ -32,7 +32,7 @@ from library import feature_requests, gitrepo, reshape_accept
 from library.prd_reviews import Refused
 from tests.jira_fixture import permissive_jira
 from tests.test_feature_requests import FOLDER, PAY_TABLE, _make_library, ask, key, record, refunds, request_body
-from tests.test_library_app_support import committed_lib, lib
+from tests.test_library_app_support import committed_lib, git, lib
 from tests.test_library_decision_put import manager, pm_agents
 from tests.test_library_prd_projects import import_into
 from tests.test_library_work_item import PROJECT
@@ -225,6 +225,14 @@ def test_row07_a_document_that_has_a_type_already_is_named(lib, library, session
     assert f'{PROJECT}/{FOLDER}/{MERGED} has the type {FEATURE_TYPE} already' in message
 
 
+def test_row07_a_file_name_that_a_link_of_the_capability_table_cannot_hold_is_named(lib, library, session):
+    spaced = f'{FEATURES}/new pay.md'
+    draft = drafted(lib, session, library, {spaced: MERGED_TEXT})
+    message = refused(draft['review'], 409, 'DRAFT_INCOMPLETE')
+    assert f'{PROJECT}/{FOLDER}/{spaced}' in message
+    assert "cannot stand in a link of the PRD's capability table" in message
+
+
 def test_row08_a_merge_whose_one_feature_was_started_after_the_request_names_it_and_in_progress(
         lib, library, session):
     draft = drafted(lib, session, library)
@@ -306,6 +314,38 @@ def test_row10_a_file_equal_to_main_holds_no_edit_while_work_is_behind(lib, libr
     draft = drafted(lib, session, library)
     working_copy(MERGED, MERGED_TEXT)
     passes(draft['review'])
+
+
+def committed_on_main(message: str, *, removed=(), written=None) -> None:
+    """A commit on ``main`` of the project's repository, made after the
+    request, that removes the files ``removed`` and writes the bytes of
+    ``written``. Paths are in the library's folder."""
+    main = gitrepo.Repo(PROJECT).main_dir
+    for path in removed:
+        git(main, 'rm', '-q', f'{FOLDER}/{path}')
+    for path, content in (written or {}).items():
+        with open(os.path.join(main, FOLDER, path), 'wb') as fh:
+            fh.write(content)
+        git(main, 'add', f'{FOLDER}/{path}')
+    git(main, 'commit', '-q', '-m', message)
+
+
+def test_row11_an_old_specification_removed_from_main_is_refused_and_named(lib, library, session):
+    draft = drafted(lib, session, library)
+    committed_on_main('remove billing', removed=[f'{FEATURES}/billing.md'])
+    message = refused(draft['review'], 409, 'REQUIREMENTS_NOT_LISTED')
+    assert f'{PROJECT}/{FOLDER}/{FEATURES}/billing.md' in message
+    assert 'cannot be read from main' in message
+    assert 'invoices.md' not in message
+
+
+def test_row11_an_old_specification_that_is_not_utf8_text_on_main_is_refused_and_named(lib, library, session):
+    draft = drafted(lib, session, library)
+    committed_on_main('invoices not text', written={f'{FEATURES}/invoices.md': b'# Invoices \xff\xfe\n'})
+    message = refused(draft['review'], 409, 'REQUIREMENTS_NOT_LISTED')
+    assert f'{PROJECT}/{FOLDER}/{FEATURES}/invoices.md' in message
+    assert 'cannot be read from main' in message
+    assert 'billing.md' not in message
 
 
 def test_row11_a_list_that_breaks_a_rule_of_req05_is_refused(lib, library, session):

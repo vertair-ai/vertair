@@ -23,7 +23,8 @@ from django.test.utils import CaptureQueriesContext
 from artifacts.models import FEATURE_TYPE, Artifact, ArtifactSupersession
 from library import reshape_accept
 from library.prd_reviews import send_back_comment
-from tests.test_feature_requests import FOLDER, _make_library, key, refunds
+from tests.jira_fixture import permissive_jira
+from tests.test_feature_requests import FOLDER, PAY_TABLE, _make_library, key, refunds
 from tests.test_library_app_support import committed_lib, lib
 from tests.test_library_decision_put import manager, pm_agents
 from tests.test_library_prd_review import REQUESTER, post_review, snapshot
@@ -35,9 +36,10 @@ from tests.test_reshape_accept_checks import (
 )
 from tests.test_reshape_accept_commit import full_result_of_a_merge, merged_cells, on_main
 from tests.test_reshape_accept_writes import BANK_TEXT, BILLING_NUMBERED, CARDS_TEXT, split
+from workitems import project_config
 from workitems.models import WorkItem, WorkItemComment
 
-__all__ = ['lib', 'committed_lib', 'pm_agents', 'library', 'session']
+__all__ = ['lib', 'committed_lib', 'permissive_jira', 'pm_agents', 'library', 'session']
 
 ACCEPT = {'action': 'accept'}
 BILLING_PATH = f'{FOLDER}/{FEATURES}/billing.md'
@@ -130,6 +132,29 @@ def test_req07_a_left_out_requirement_with_a_passage_carries_it(lib, library, se
     assert (body['mayAccept'], body['problem']) == (True, None)
 
 
+def test_req07_two_documents_that_leave_out_one_requirement_are_both_listed_and_both_checked(
+        lib, library, session):  # noqa: F811
+    """REQ-06 and REQ-07: the PRD still holds the passage of the second
+    document's row only. Both rows are listed, and the draft is refused."""
+    imported(lib, {'prds/pay/PRD.md': '# Payments\n\nA retry runs each night.\n\n' + PAY_TABLE,
+                   f'{FEATURES}/billing.md': BILLING_NUMBERED}, 'numbered')
+    cards = CARDS_TEXT.replace('Nobody retries. PRD: None', 'Nobody retries. PRD: "A retry runs each night."')
+    bank = BANK_TEXT + '| [billing.md](billing.md) | REQ-02 | Left out | No bank retry. PRD: "Retries were removed." |\n'
+    assert cards != CARDS_TEXT
+    draft = drafted(lib, session, library, {CARDS: cards, BANK: bank}, action='split',
+                    features=[key(library['billing'])], text='Cards apart from bank transfers.')
+
+    body = reshape_of(session, draft['review'])
+
+    left_out = {'specification': f'{PROJECT}/{BILLING_PATH}', 'requirement': 'REQ-02'}
+    assert body['leftOut'] == [{**left_out, 'reason': 'No bank retry.', 'passage': 'Retries were removed.'},
+                               {**left_out, 'reason': 'Nobody retries.', 'passage': 'A retry runs each night.'}]
+    assert body['mayAccept'] is False
+    message = accept_refused(session, draft['review'], 409, 'PRD_REQUIREMENT_LEFT_OUT')
+    assert 'A retry runs each night.' in message
+    assert body['problem'] == message
+
+
 def test_req07_old_specifications_without_numbered_requirements_are_unnumbered(lib, library, session):  # noqa: F811
     draft = drafted(lib, session, library)
 
@@ -153,6 +178,35 @@ def test_req07_a_refusal_gives_its_sentence_in_problem_and_may_accept_false(lib,
     problem = review['reshape']['problem']
     assert problem.startswith('The draft is not complete.')
     assert f'{PROJECT}/{FOLDER}/{MERGED} has the type {FEATURE_TYPE} already' in problem
+
+
+def test_req07_the_write_gate_answers_first_in_the_read_as_in_the_acceptance(
+        lib, library, session, permissive_jira):  # noqa: F811
+    """Row 5 stands before row 6: a draft that would pass is not accepted
+    in a project whose work items are kept in Jira, and the read says so
+    with the gate's sentence. ``unnumbered`` and ``leftOut`` still come
+    from the judgement."""
+    draft = drafted(lib, session, library)
+    project_config.set_mode(PROJECT, 'jira')
+
+    body = reshape_of(session, draft['review'])
+
+    assert body['mayAccept'] is False
+    assert 'accepting a feature draft' in body['problem']
+    assert body['problem'] == reshape_accept.gate_refusal(PROJECT).sentence
+    assert body['unnumbered'] == [{'id': key(library['billing']), 'path': shown(library['billing'])},
+                                  {'id': key(library['invoices']), 'path': shown(library['invoices'])}]
+    assert body['leftOut'] == []
+    assert permissive_jira.received == []
+
+    project_config.set_mode(PROJECT, 'local')
+
+    assert reshape_accept.gate_refusal(PROJECT) is None
+    body = reshape_of(session, draft['review'])
+    assert (body['mayAccept'], body['problem']) == (True, None)
+    response = post_review(session, draft['review'], ACCEPT)
+    assert response.status_code == 200, response.content
+    assert response.json()['status'] == 'done'
 
 
 def test_req07_another_reader_may_not_accept_and_still_sees_the_problem(lib, library, session):  # noqa: F811
