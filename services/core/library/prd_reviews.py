@@ -33,9 +33,11 @@ same rows. ``accept`` answers a malformed or unknown id and the review of a
 PRD draft itself.
 
 ``reshape`` in the read is None for the review of a PRD draft. Its
-``mayAccept`` and ``problem`` come from ``reshape_accept.judge``, the
-function that the acceptance uses, which is called only while the review
-task is open and the draft is ``done``.
+``mayAccept`` and ``problem`` come from ``reshape_accept.gate_refusal`` and
+``reshape_accept.judge``, the functions that the acceptance uses, which are
+called only while the review task is open and the draft is ``done``. The
+gate's refusal answers first, as row 5 stands before row 6, so the rows 5
+to 12 are the same checks in the read and in the acceptance.
 
 ``reshape_accept`` imports this module inside its functions, and
 ``features``, which it imports, imports ``work_items``, which imports this
@@ -238,9 +240,12 @@ def _reshape_features(request, repo) -> list[dict]:
 
 def _reshape(drafting: WorkItem, review: WorkItem, status: str | None, may_act: bool) -> dict | None:
     """REQ-07: ``reshape`` for the review of a feature draft, and None for
-    the review of a PRD draft. ``judge`` is called only while the review
-    task is open and the draft is ``done``; in every other case there is no
-    problem, and nothing is listed as left out or unnumbered."""
+    the review of a PRD draft. ``gate_refusal`` and ``judge`` are called
+    only while the review task is open and the draft is ``done``; in every
+    other case there is no problem, and nothing is listed as left out or
+    unnumbered. The gate's refusal (row 5) comes before ``judge``'s (rows 6
+    to 12), as in the acceptance; ``unnumbered`` and ``leftOut`` still come
+    from the judgement."""
     from . import feature_requests, reshape_accept, reshape_draft
     from .prd_requests import project_repository
 
@@ -249,9 +254,11 @@ def _reshape(drafting: WorkItem, review: WorkItem, status: str | None, may_act: 
         return None
     repo = project_repository(drafting.project)
     judgement = None
+    gate = None
     if _is_open(review) and status == DONE_BASELINE:
+        gate = reshape_accept.gate_refusal(review.project)
         judgement = reshape_accept.judge(drafting, request)
-    refusal = judgement.refusal if judgement is not None else None
+    refusal = gate or (judgement.refusal if judgement is not None else None)
     comparison = judgement.comparison if judgement is not None else None
     unnumbered, left_out = [], []
     if comparison is not None and repo is not None:

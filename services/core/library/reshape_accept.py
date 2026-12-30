@@ -3,6 +3,9 @@ The acceptance of a reshape draft (Reshape Features REQ-08 to REQ-10): the
 checks that an ``accept`` of a feature review task makes, under the locks,
 and the four writes that follow them.
 
+- ``gate_refusal(project)`` makes the check of row 5, the write gate's.
+  The acceptance and the read of a review task both call it, so that the
+  rows 5 to 12 are the same checks in both (REQ-07).
 - ``judge(drafting, request)`` makes the checks of rows 6 to 12 of REQ-08's
   table, in their order, and returns a ``Judgement``: the first refusal, or
   None, and ``reshape_draft.compare``'s result. It takes no lock and writes
@@ -77,7 +80,7 @@ from .capability_table import _capability_table, _named_files
 from .features import STATE_DELIVERED, STATE_IN_PROGRESS, STATE_PLANNED, _feature_name, read_main
 from .prd_requests import project_repository
 
-__all__ = ['Refusal', 'Judgement', 'judge', 'accept']
+__all__ = ['Refusal', 'Judgement', 'gate_refusal', 'judge', 'accept']
 
 ORIGIN = write_gate.Origins.ADMIN_UI
 DONE = 'done'
@@ -110,7 +113,8 @@ class Refusal:
 class Judgement:
     """What ``judge`` finds. ``refusal`` is the first refusal of rows 6 to
     12, or None. ``comparison`` is ``reshape_draft.compare``'s result, or
-    None when a refusal came before row 11. ``documents`` are the step
+    None when a refusal came before row 11 or an old specification cannot
+    be read from ``main`` (row 11's first part). ``documents`` are the step
     item's artifact records in the order of its links, and ``old`` the old
     specifications' records by their key, for the writes that follow."""
     refusal: Refusal | None
@@ -167,10 +171,15 @@ def _prd_relative(request, repo) -> str | None:
 
 # ------------------------------------------------------------------- row 7
 
-def _incomplete(request, documents, repo, texts) -> Refusal | None:
+def _incomplete(request, documents, repo, texts, prd_relative) -> Refusal | None:
     """Row 7: the count of the step item's documents, and each document on
-    ``main``, without a type, in the request's folder, ending in ``.md``.
-    Every document that fails is named."""
+    ``main``, without a type, in the request's folder, ending in ``.md``,
+    with a file name that the reader of the capability table can read in a
+    link (``capability_table.link_reads_back``). The last is checked only
+    for a document that breaks no other rule of the row, because
+    ``link_reads_back`` is False for those too, and only when the PRD's
+    path in the repository is known: when it is not, row 9 answers. Every
+    document that fails is named."""
     problems = []
     count = len(documents)
     if request.action == feature_requests.MERGE and count != 1:
@@ -180,14 +189,20 @@ def _incomplete(request, documents, repo, texts) -> Refusal | None:
     for document in documents:
         shown = _library_path(document)
         relative = _relative(document, repo)
+        found = []
         if relative is None or texts.get(relative) is None:
-            problems.append(f'{shown} is not on main.')
+            found.append(f'{shown} is not on main.')
         if document.document_type_id is not None:
-            problems.append(f'{shown} has the type {document.document_type_id} already.')
+            found.append(f'{shown} has the type {document.document_type_id} already.')
         if posixpath.dirname(shown) != request.folder:
-            problems.append(f'{shown} is not in the folder {request.folder}.')
+            found.append(f'{shown} is not in the folder {request.folder}.')
         if not shown.endswith(MARKDOWN):
-            problems.append(f'{shown} does not end in {MARKDOWN}.')
+            found.append(f'{shown} does not end in {MARKDOWN}.')
+        if not found and prd_relative is not None and not capability_table.link_reads_back(prd_relative, relative):
+            found.append(f"The file name of {shown} cannot stand in a link of the PRD's capability table. "
+                         f'Use a file name without spaces, round brackets or other characters that a link '
+                         f'cannot hold.')
+        problems.extend(found)
     if not problems:
         return None
     return Refusal(409, 'DRAFT_INCOMPLETE', 'The draft is not complete. ' + ' '.join(problems))
@@ -251,6 +266,42 @@ def _features_refusal(request, listing, prd_text, prd_relative, prd_readable, ne
     return Refusal(409, code, ' '.join(message for _, message in found))
 
 
+# ------------------------------------------------------------------ row 11
+
+def _unreadable_old(request, old_records, repo, texts) -> Refusal | None:
+    """Row 11's first part: each old specification, that is each feature of
+    the request with a document, whose text cannot be read from ``main``.
+    That is one whose record is gone, one whose record is no file of the
+    project's repository, and one without a text in ``texts``, because it is
+    missing on ``main`` or is not UTF-8 text. Each is named with the path
+    that the library shows, the request's own path for a record that is
+    gone. Without this check such a specification would count as one
+    without numbered requirements, and a requirement could be lost without
+    a word."""
+    unreadable = []
+    for feature in request.features:
+        if feature.path is None:
+            continue
+        key = _uuid_or_none(feature.key)
+        record = old_records.get(str(key)) if key is not None else None
+        if record is None:
+            unreadable.append(feature.path)
+            continue
+        relative = _relative(record, repo)
+        if relative is None or texts.get(relative) is None:
+            unreadable.append(_library_path(record))
+    if not unreadable:
+        return None
+    unreadable = list(dict.fromkeys(unreadable))
+    if len(unreadable) == 1:
+        named = f'The old specification {unreadable[0]} cannot be read from main'
+    else:
+        named = f'The old specifications {", ".join(unreadable)} cannot be read from main'
+    return Refusal(409, 'REQUIREMENTS_NOT_LISTED',
+                   f'{named}, so Core cannot compare their requirements with the draft. '
+                   f'Restore them on main, then accept.')
+
+
 # ------------------------------------------------------------------ row 10
 
 def _blob_ids(repo, asked) -> list:
@@ -297,6 +348,20 @@ def _unmerged(repo, paths) -> list:
     return edited
 
 
+# ------------------------------------------------------------------- row 5
+
+def gate_refusal(project) -> Refusal | None:
+    """Row 5: the write gate's refusal of an acceptance in ``project``, with
+    its code and its sentence, or None when the gate records the write."""
+    if write_gate.route(project, ORIGIN) == write_gate.RECORD:
+        return None
+    try:
+        write_gate.refuse(ORIGIN, 'accepting a feature draft')
+    except write_gate.WriteGateRejectedError as err:
+        return Refusal(409, err.code, str(err))
+    return None
+
+
 # -------------------------------------------------------------------- judge
 
 def judge(drafting: WorkItem, request) -> Judgement:
@@ -329,7 +394,7 @@ def judge(drafting: WorkItem, request) -> Judgement:
     wanted = [*new_paths, *old_paths, *([prd_relative] if prd_relative else [])]
     texts = read_main(repo, wanted) if repo is not None else {}
 
-    refusal = _incomplete(request, documents, repo, texts)
+    refusal = _incomplete(request, documents, repo, texts, prd_relative)
     if refusal is not None:
         return Judgement(refusal, documents=documents, old=old_records)
 
@@ -355,6 +420,10 @@ def judge(drafting: WorkItem, request) -> Judgement:
         return Judgement(Refusal(409, 'UNMERGED_EDITS',
                                  f"The library's working copy holds edits that are not merged: {shown}. "
                                  f'Merge them or undo them first.'), documents=documents, old=old_records)
+
+    refusal = _unreadable_old(request, old_records, repo, texts)
+    if refusal is not None:
+        return Judgement(refusal, documents=documents, old=old_records)
 
     old = {path: texts.get(path) for path in old_paths}
     new = {path: texts.get(path) for path in new_paths}
@@ -434,11 +503,9 @@ def _checks(review_id, caller) -> Passed | None:
     if prd_reviews._baseline(drafting) not in STOPPED_BASELINES:
         raise prd_reviews.Refused(409, 'DRAFT_RUNNING',
                                   'The agent is still working on this draft, so it cannot be accepted yet.')
-    if write_gate.route(review.project, ORIGIN) != write_gate.RECORD:
-        try:
-            write_gate.refuse(ORIGIN, 'accepting a feature draft')
-        except write_gate.WriteGateRejectedError as err:
-            raise prd_reviews.Refused(409, err.code, str(err)) from err
+    refusal = gate_refusal(review.project)
+    if refusal is not None:
+        raise refusal.refused()
     if [document.id for document in documents] != linked:
         raise prd_reviews.Refused(409, 'DRAFT_INCOMPLETE',
                                   "The step item's documents changed while the acceptance waited for its "
