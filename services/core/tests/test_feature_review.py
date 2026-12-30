@@ -24,7 +24,7 @@ from artifacts.models import FEATURE_TYPE, Artifact, ArtifactSupersession
 from library import reshape_accept
 from library.prd_reviews import send_back_comment
 from tests.jira_fixture import permissive_jira
-from tests.test_feature_requests import FOLDER, _make_library, key, refunds
+from tests.test_feature_requests import FOLDER, PAY_TABLE, _make_library, key, refunds
 from tests.test_library_app_support import committed_lib, lib
 from tests.test_library_decision_put import manager, pm_agents
 from tests.test_library_prd_review import REQUESTER, post_review, snapshot
@@ -130,6 +130,29 @@ def test_req07_a_left_out_requirement_with_a_passage_carries_it(lib, library, se
     assert body['leftOut'] == [{'specification': f'{PROJECT}/{BILLING_PATH}', 'requirement': 'REQ-02',
                                 'reason': 'Nobody retries.', 'passage': 'Retries were removed.'}]
     assert (body['mayAccept'], body['problem']) == (True, None)
+
+
+def test_req07_two_documents_that_leave_out_one_requirement_are_both_listed_and_both_checked(
+        lib, library, session):  # noqa: F811
+    """REQ-06 and REQ-07: the PRD still holds the passage of the second
+    document's row only. Both rows are listed, and the draft is refused."""
+    imported(lib, {'prds/pay/PRD.md': '# Payments\n\nA retry runs each night.\n\n' + PAY_TABLE,
+                   f'{FEATURES}/billing.md': BILLING_NUMBERED}, 'numbered')
+    cards = CARDS_TEXT.replace('Nobody retries. PRD: None', 'Nobody retries. PRD: "A retry runs each night."')
+    bank = BANK_TEXT + '| [billing.md](billing.md) | REQ-02 | Left out | No bank retry. PRD: "Retries were removed." |\n'
+    assert cards != CARDS_TEXT
+    draft = drafted(lib, session, library, {CARDS: cards, BANK: bank}, action='split',
+                    features=[key(library['billing'])], text='Cards apart from bank transfers.')
+
+    body = reshape_of(session, draft['review'])
+
+    left_out = {'specification': f'{PROJECT}/{BILLING_PATH}', 'requirement': 'REQ-02'}
+    assert body['leftOut'] == [{**left_out, 'reason': 'No bank retry.', 'passage': 'Retries were removed.'},
+                               {**left_out, 'reason': 'Nobody retries.', 'passage': 'A retry runs each night.'}]
+    assert body['mayAccept'] is False
+    message = accept_refused(session, draft['review'], 409, 'PRD_REQUIREMENT_LEFT_OUT')
+    assert 'A retry runs each night.' in message
+    assert body['problem'] == message
 
 
 def test_req07_old_specifications_without_numbered_requirements_are_unnumbered(lib, library, session):  # noqa: F811
