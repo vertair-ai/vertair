@@ -326,15 +326,17 @@ CALLER_CORE = 'core'
 # Delivered's row (Definition Work Tracking REQ-10). An agent is in it, but
 # only with a ``taskId`` naming its delivery-check task (REQ-17,
 # ``artifacts.delivered``); the row is the class's, the task is the call's.
-# Audited is in Core's row (REQ-15) and is reachable only through
-# ``artifacts.audited`` (no HTTP route passes ``CALLER_CORE``), as is Core's
-# return of an Audited document to Ready for Audit. The set of values is the
-# ladder, ``STATUS_VALUES``.
+# No HTTP route passes ``CALLER_CORE``. Core's row is reached only by Core's
+# own callers: In Progress by ``artifacts.in_progress``, Audited and the
+# return of an Audited document to Ready for Audit by ``artifacts.audited``
+# (REQ-15), and Delivered by ``artifacts.delivered_fill``, which the fill
+# of Features View REQ-06 calls. The set of values is the ladder,
+# ``STATUS_VALUES``.
 STATUS_DELIVERED = 'Delivered'
 SETTABLE_BY_CALLER = {
     CALLER_PERSON: frozenset({'Draft', 'WIP', 'Ready for Audit'}),
     CALLER_AGENT: frozenset({'Draft', 'WIP', 'Ready for Audit', STATUS_DELIVERED}),
-    CALLER_CORE: frozenset({'In Progress', 'Audited', 'Ready for Audit'}),
+    CALLER_CORE: frozenset({'In Progress', 'Audited', 'Ready for Audit', STATUS_DELIVERED}),
 }
 
 # REQ-09 and REQ-10's refusal codes: the ``error`` value of the response.
@@ -476,6 +478,8 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
       the type check, every artifact in the basis must have a linked work
       item and every one ``done``, else 409 ``delivered-condition-not-met``
       (``artifacts.delivered``). Both are read inside this transaction.
+      ``CALLER_CORE`` skips both checks (Features View REQ-06): Core sets
+      Delivered itself only through ``artifacts.delivered_fill``.
     - A retype to a type without a status, or removing the type, clears the
       status, with that change in the status history.
     - The governing PRD follows ``check_governing_prd``: a retype into
@@ -526,14 +530,17 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
             if status not in SETTABLE_BY_CALLER[caller]:
                 raise MetadataRefused(f'{status!r} is not a status a {caller} may set',
                                       code=ERROR_STATUS_NOT_SETTABLE_BY_CALLER, http_status=403)
-            if status == STATUS_DELIVERED:
+            # Features View REQ-06: only Core's own caller skips the task
+            # and the basis; an agent still needs both, and a person is not
+            # in Delivered's row at all.
+            if status == STATUS_DELIVERED and caller != CALLER_CORE:
                 delivered.require_delivery_check_task(task_id, agent_id=agent_id)
             if not has_status:
                 raise MetadataRefused(
                     'a status is held only on a document of a specification type '
                     f'(this document is {artifact.document_type_id or "untyped"})',
                     code=ERROR_NO_STATUSES_FOR_TYPE)
-            if status == STATUS_DELIVERED:
+            if status == STATUS_DELIVERED and caller != CALLER_CORE:
                 delivered.require_basis_done(basis)
             new_status = status
         elif not has_status:
