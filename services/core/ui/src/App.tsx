@@ -5,6 +5,7 @@ import { readMe, refusalText } from './platform/library';
 import { formatRoute, parseHash, useRoute, type ViewName } from './route';
 import { Overview } from './views/Overview';
 import { TaskView } from './views/TaskView';
+import { FeaturesView } from './views/FeaturesView';
 import { DocumentView } from './views/DocumentView';
 import { DecisionCard } from './views/decisions/DecisionCard';
 import { DecisionsView } from './views/decisions/DecisionsView';
@@ -24,6 +25,7 @@ const LOGOUT_HREF = '/accounts/logout/';
 
 const VIEWS: { view: ViewName; label: string }[] = [
   { view: 'overview', label: 'Overview' },
+  { view: 'features', label: 'Features' },
   { view: 'tasks', label: 'Tasks' },
   { view: 'decisions', label: 'Decisions' },
   { view: 'documents', label: 'Documents' },
@@ -224,6 +226,7 @@ export default function App() {
         <main className="min-h-0 flex-1 overflow-auto">
           {route.view === 'overview' && <Overview username={username} />}
           {route.view === 'tasks' && <TaskView route={route} go={go} />}
+          {route.view === 'features' && <FeaturesView route={route} go={go} />}
           {route.view === 'decisions' && <DecisionsView route={route} go={go} answers={answers} username={username} onClosed={onAnswered} />}
           {route.view === 'graph' && <OntologyView route={route} go={go} />}
           {route.view === 'workflow' && <WorkflowView route={route} go={go} />}

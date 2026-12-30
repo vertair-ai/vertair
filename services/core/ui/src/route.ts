@@ -23,6 +23,20 @@ type ViewRoute =
        */
       parked?: boolean;
     }
+  | {
+      view: 'features';
+      project?: string;
+      /** The PRD filter: a PRD's id, or `none` for "No PRD"; undefined is "All". */
+      prd?: string;
+      /** The group a narrow window shows; undefined is the default, In progress. */
+      group?: 'planned' | 'delivered';
+      /** "Show replaced features", `replaced=1`. */
+      replaced?: boolean;
+      /** The key of the feature whose modal shows over the view. */
+      open?: string;
+      /** The id of the document whose modal shows over the view. */
+      doc?: string;
+    }
   | { view: 'documents'; ref?: string }
   /** The ontology view (Ontology View REQ-04): the node it starts from, and the class its search is limited to (REQ-06). */
   | { view: 'graph'; node?: string; class?: string }
@@ -70,6 +84,19 @@ function parseView(hash: string): ViewRoute {
     const status = params.has('status') ? params.getAll('status').filter((s) => s !== '') : undefined;
     return { view: 'tasks', project: one('project'), type: one('type'), mine: params.get('mine') === '1', status, prd: one('prd'), feature: one('feature'), ...(params.get('parked') === '1' ? { parked: true } : {}) };
   }
+  if (path === 'features') {
+    // An unknown group, and the default one, read as the default.
+    const group = one('group');
+    return {
+      view: 'features',
+      project: one('project'),
+      prd: one('prd'),
+      group: group === 'planned' || group === 'delivered' ? group : undefined,
+      ...(params.get('replaced') === '1' ? { replaced: true } : {}),
+      open: one('open'),
+      doc: one('doc'),
+    };
+  }
   if (path === 'documents') return { view: 'documents', ref: one('ref') };
   if (path === 'graph') return { view: 'graph', node: one('node'), class: one('class') };
   if (path === 'workflow') return { view: 'workflow', project: one('project'), tab: one('tab') === 'lifecycle' ? 'lifecycle' : one('tab') === 'statuses' ? 'statuses' : undefined };
@@ -94,6 +121,13 @@ export function formatRoute(route: Route): string {
       if (route.status.length === 0) params.append('status', '');
       for (const s of route.status) params.append('status', s);
     }
+  } else if (route.view === 'features') {
+    if (route.project !== undefined) params.set('project', route.project);
+    if (route.prd !== undefined) params.set('prd', route.prd);
+    if (route.group !== undefined) params.set('group', route.group);
+    if (route.replaced) params.set('replaced', '1');
+    if (route.open !== undefined) params.set('open', route.open);
+    if (route.doc !== undefined) params.set('doc', route.doc);
   } else if (route.view === 'documents' && route.ref !== undefined) {
     params.set('ref', route.ref);
   } else if (route.view === 'graph') {

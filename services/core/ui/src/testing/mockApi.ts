@@ -5,6 +5,7 @@ import { vi } from 'vitest';
 import App from '../App';
 import type { Acceptance, AcceptanceRecord, AcceptanceWrite } from '../platform/acceptance';
 import type { Release, ReleaseApprovalWrite } from '../platform/releases';
+import type { Feature, Features } from '../platform/features';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
 import type { SearchAnswer } from '../platform/search';
 import type { PrdReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
@@ -49,6 +50,11 @@ export interface MockOptions {
   releases?: Record<string, Release>;
   /** The answer to `GET /api/search` (Universal Search), or a function of the searched text that gives it; three empty groups when none is given. */
   search?: SearchAnswer | ((q: string) => SearchAnswer);
+  /**
+   * What `GET /api/features` answers (Features View REQ-08), as a function of its `project` parameter, which is undefined
+   * when the read names none; undefined from the function answers 404. `featuresFor(SEEDED_FEATURES)` when none is given.
+   */
+  features?: (project: string | undefined) => Features | undefined;
 }
 
 /** The `updated_at` of a single read whose test gives none, in the form Core sends it. */
@@ -63,6 +69,75 @@ export const EMPTY_SEARCH: SearchAnswer = {
   workItems: { total: 0, results: [] },
   documents: { total: 0, results: [] },
 };
+
+/** The ids of the seeded answer's PRDs. */
+export const SEEDED_PRD = { ui: 'prd-ui', core: 'prd-core', old: 'prd-old' };
+
+const seededFeature = (f: Partial<Feature> & Pick<Feature, 'key' | 'name' | 'state' | 'stories'>): Feature => ({
+  document: { id: `doc-${f.key}`, name: `vertair-source/prds/work-in-the-ui/features/${f.key}.md` },
+  prd: SEEDED_PRD.ui,
+  needsAttention: false,
+  shippedIn: null,
+  replaced: false,
+  ...f,
+});
+
+/**
+ * The seeded answer of `GET /api/features` (Features View REQ-08): a card for each row of REQ-09's table, in the table's
+ * order (keys `row-1` to `row-10`), and beside them a replaced feature in each kind of group, a feature without a PRD, a
+ * PRD whose table cannot be read and 9 stories without a feature. Marks: row 3 needs attention, rows 1, 2 and 6 shipped,
+ * running here, not yet running here and with no word on it.
+ */
+export const SEEDED_FEATURES: Features = {
+  projects: ['vertair-source', 'alpha'],
+  project: 'vertair-source',
+  prds: [
+    { id: SEEDED_PRD.core, name: 'vertair-source/prds/core/PRD.md', title: 'Core Platform' },
+    { id: SEEDED_PRD.ui, name: 'vertair-source/prds/work-in-the-ui/PRD.md', title: 'Work in the UI' },
+    { id: SEEDED_PRD.old, name: 'vertair-source/prds/old/PRD.md', title: 'Old Plans' },
+  ],
+  features: [
+    // REQ-09's table, row by row: the stories, the document's status, and whether there is a document.
+    // 1. All stories done: Delivered.
+    seededFeature({ key: 'row-1', name: 'All Stories Done', state: 'delivered', stories: { done: 5, total: 5 }, shippedIn: { version: 'v10.10.0', releaseId: 'rel-1', runsHere: true } }),
+    // 2. The 1 story done: Delivered.
+    seededFeature({ key: 'row-2', name: 'One Story Done', state: 'delivered', stories: { done: 1, total: 1 }, shippedIn: { version: 'v10.9.0', releaseId: 'rel-2', runsHere: false } }),
+    // 3. Some stories started, not all done: In progress.
+    seededFeature({ key: 'row-3', name: 'Features View', state: 'in-progress', stories: { done: 3, total: 5 }, needsAttention: true }),
+    // 4. One story started, none done: In progress.
+    seededFeature({ key: 'row-4', name: 'One Story Started', state: 'in-progress', stories: { done: 0, total: 1 } }),
+    // 5. No story started: Planned.
+    seededFeature({ key: 'row-5', name: 'Nothing Started', state: 'planned', stories: { done: 0, total: 5 } }),
+    // 6. No stories, the document Delivered: Delivered.
+    seededFeature({ key: 'row-6', name: 'Delivered Document', prd: SEEDED_PRD.core, state: 'delivered', stories: { done: 0, total: 0 }, shippedIn: { version: 'v10.8.0', releaseId: 'rel-3', runsHere: null } }),
+    // 7. No stories, the document In Progress: In progress.
+    seededFeature({ key: 'row-7', name: 'Document In Progress', prd: SEEDED_PRD.core, state: 'in-progress', stories: { done: 0, total: 0 } }),
+    // 8. No stories, the document at another status: Planned.
+    seededFeature({ key: 'row-8', name: 'Audited Document', prd: SEEDED_PRD.core, state: 'planned', stories: { done: 0, total: 0 } }),
+    // 9. No stories and no status: in no group.
+    seededFeature({ key: 'row-9', name: 'No Status', state: null, stories: { done: 0, total: 0 } }),
+    // 10. A planned row of a capability table, without a document: Planned.
+    seededFeature({ key: 'row-10', name: 'Planned Row', document: null, state: 'planned', stories: { done: 0, total: 0 } }),
+    // Beside the table.
+    seededFeature({ key: 'no-prd', name: 'Without A PRD', prd: null, state: 'planned', stories: { done: 0, total: 2 } }),
+    seededFeature({ key: 'replaced-1', name: 'Replaced Plan', prd: SEEDED_PRD.old, state: 'in-progress', stories: { done: 1, total: 2 }, replaced: true }),
+    seededFeature({ key: 'replaced-2', name: 'Replaced Without Status', prd: SEEDED_PRD.old, state: null, stories: { done: 0, total: 0 }, replaced: true }),
+  ],
+  unreadable: [{ prd: SEEDED_PRD.core, reason: 'it has no column "Specification"' }],
+  storiesWithoutFeature: 9,
+};
+
+/**
+ * The answer of `GET /api/features` for a seeded body: the body for no project or for its own, the same lists empty for its
+ * other projects, and 404 for a name that is not in `projects`.
+ */
+export function featuresFor(body: Features): (project: string | undefined) => Features | undefined {
+  return (project) => {
+    if (project === undefined || project === body.project) return body;
+    if (!body.projects.includes(project)) return undefined;
+    return { ...body, project, prds: [], features: [], unreadable: [], storiesWithoutFeature: 0 };
+  };
+}
 
 export interface Recorded {
   method: string;
@@ -166,6 +241,11 @@ export function mockApi(options: MockOptions = {}) {
       const q = new URL(path, 'http://x').searchParams.get('q') ?? '';
       const given = options.search;
       return { status: 200, body: given === undefined ? EMPTY_SEARCH : typeof given === 'function' ? given(q) : given };
+    }
+    if (path.split('?')[0] === '/api/features' && method === 'GET') {
+      const project = new URL(path, 'http://x').searchParams.get('project') ?? undefined;
+      const body = (options.features ?? featuresFor(SEEDED_FEATURES))(project);
+      return body === undefined ? { status: 404, body: { error: 'Unknown project.' } } : { status: 200, body };
     }
     // Resume clears the marker of a parked item, in place, so later reads give the item without it; any other item is refused with 409.
     const resume = /^\/api\/work-items\/([^/?]+)\/resume$/.exec(path);

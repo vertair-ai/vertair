@@ -153,7 +153,7 @@ describe('the view links on a narrow window (BF-091)', () => {
     renderApp('#/overview');
     const nav = await screen.findByRole('navigation', { name: 'Views' });
     const links = within(nav).getAllByRole('link');
-    expect(links.map((l) => l.textContent?.split(' ')[0])).toEqual(['Overview', 'Tasks', 'Decisions', 'Documents', 'Ontology', 'Workflow', 'Prototypes']);
+    expect(links.map((l) => l.textContent?.split(' ')[0])).toEqual(['Overview', 'Features', 'Tasks', 'Decisions', 'Documents', 'Ontology', 'Workflow', 'Prototypes']);
     for (const l of links) expect(l).toHaveClass('shrink-0', 'whitespace-nowrap');
     expect(nav).toHaveClass('overflow-x-auto', 'min-w-0');
   });
@@ -245,4 +245,17 @@ describe('the new work item form (Write a Story REQ-04)', () => {
     expect(screen.getByLabelText('Project')).toHaveValue('beta');
     expect(within(screen.getByRole('navigation', { name: 'Views' })).queryByRole('link', { current: 'page' })).toBeNull();
   });
+});
+
+test('the menu shows Features directly after Overview, and it opens the Features view at #/features (Features View REQ-11)', async () => {
+  mockApi({ workItems: WORK });
+  const user = renderApp('#/overview');
+  const nav = await screen.findByRole('navigation', { name: 'Views' });
+  const link = within(nav).getByRole('link', { name: 'Features' });
+  expect(link).toHaveAttribute('href', '#/features');
+  await user.click(link);
+  expect(await screen.findByRole('heading', { name: 'Features', level: 1 })).toBeInTheDocument();
+  expect(window.location.hash).toBe('#/features');
+  expect(within(nav).getByRole('link', { name: 'Features' })).toHaveAttribute('aria-current', 'page');
+  expect(await screen.findByRole('link', { name: 'Features View' })).toBeInTheDocument();
 });
