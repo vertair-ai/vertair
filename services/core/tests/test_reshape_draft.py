@@ -349,3 +349,83 @@ def test_a_row_with_none_is_accepted_and_listed_for_the_panel():
     result = compare({OLD: _spec(1)}, {NEW: new})
     assert result.left_out == [LeftOut(OLD, 1, 'The export makes it unnecessary.', None)]
     assert prd_problems('# PRD\n\nNone\n', {OLD: _spec(1)}, {NEW: new}, result.left_out) == []
+
+
+# --- REQ-06: every left-out row counts -----------------------------------
+
+STANDING = 'Each invoice is printed.'
+STANDING_PRD = f'# PRD\n\n{STANDING}\n'
+FIRST = 'prds/work-in-the-ui/features/a.md'
+SECOND = 'prds/work-in-the-ui/features/b.md'
+
+
+def _split_leaving_req_02_out(none_path, passage_path):
+    """A split of OLD in which ``none_path`` takes REQ-01 and leaves REQ-02
+    out with ``PRD: None``, and ``passage_path`` leaves it out with a
+    passage that stands in the PRD."""
+    new = {
+        none_path: _draft([_row('REQ-01', 'REQ-01'), _row('REQ-02', 'Left out', 'Not needed. PRD: None')]),
+        passage_path: _draft([_row('REQ-02', 'Left out', f'The export replaces it. PRD: "{STANDING}"')]),
+    }
+    return new, compare({OLD: _spec(1, 2)}, new)
+
+
+def test_a_split_keeps_both_rows_that_leave_a_requirement_out_and_checks_the_passage():
+    for none_path, passage_path in ((FIRST, SECOND), (SECOND, FIRST)):
+        new, result = _split_leaving_req_02_out(none_path, passage_path)
+        assert result.problems == []
+        # Sorted by path and number, then in the order of reading: the new
+        # documents are read in the order of their paths.
+        rows = {
+            none_path: LeftOut(OLD, 2, 'Not needed.', None),
+            passage_path: LeftOut(OLD, 2, 'The export replaces it.', STANDING),
+        }
+        assert result.left_out == [rows[FIRST], rows[SECOND]]
+        problem = _only(prd_problems(STANDING_PRD, {OLD: _spec(1, 2)}, new, result.left_out), STANDING)
+        assert 'REQ-02' in problem and 'amendment first' in problem
+
+
+def test_two_rows_of_one_table_that_leave_a_requirement_out_are_both_kept():
+    new = _draft([
+        _row('REQ-01', 'REQ-01'),
+        _row('REQ-02', 'Left out', 'Not needed. PRD: None'),
+        _row('REQ-02', 'Left out', f'The export replaces it. PRD: "{STANDING}"'),
+    ])
+    result = compare({OLD: _spec(1, 2)}, {NEW: new})
+    assert result.problems == []
+    assert result.left_out == [
+        LeftOut(OLD, 2, 'Not needed.', None),
+        LeftOut(OLD, 2, 'The export replaces it.', STANDING),
+    ]
+    _only(prd_problems(STANDING_PRD, {OLD: _spec(1, 2)}, {NEW: new}, result.left_out), STANDING)
+
+
+def test_two_equal_rows_give_one_entry_and_one_sentence():
+    row = _row('REQ-02', 'Left out', f'The export replaces it. PRD: "{STANDING}"')
+    first = _draft([_row('REQ-01', 'REQ-01'), row])
+    second = _draft([row])
+    result = compare({OLD: _spec(1, 2)}, {NEW: first, NEW_B: second})
+    assert result.problems == []
+    assert result.left_out == [LeftOut(OLD, 2, 'The export replaces it.', STANDING)]
+    _only(prd_problems(STANDING_PRD, {OLD: _spec(1, 2)}, {NEW: first, NEW_B: second}, result.left_out), STANDING)
+
+
+def test_two_rows_that_give_the_same_sentence_give_it_once():
+    new = _draft([
+        _row('REQ-01', 'Left out', f'Gone. PRD: "{STANDING}"'),
+        _row('REQ-01', 'Left out', f'Replaced. PRD: "{STANDING}"'),
+    ])
+    result = compare({OLD: _spec(1)}, {NEW: new})
+    assert len(result.left_out) == 2
+    _only(prd_problems(STANDING_PRD, {OLD: _spec(1)}, {NEW: new}, result.left_out), STANDING)
+
+
+def test_a_passage_with_a_pipe_found_in_a_table_of_the_prd_as_an_escaped_pipe():
+    prd = '# PRD\n\n| Rule | Note |\n| --- | --- |\n| Read \\| write | Each invoice \\| each receipt. |\n'
+    new = _draft([_row('REQ-01', 'Left out', 'Gone. PRD: "Each invoice \\| each receipt."')])
+    result = compare({OLD: _spec(1)}, {NEW: new})
+    assert result.left_out == [LeftOut(OLD, 1, 'Gone.', 'Each invoice | each receipt.')]
+    problem = _only(prd_problems(prd, {OLD: _spec(1)}, {NEW: new}, result.left_out), 'REQ-01')
+    assert 'Each invoice | each receipt.' in problem
+    amended = prd.replace('Each invoice \\| each receipt.', 'Each invoice is exported.')
+    assert prd_problems(amended, {OLD: _spec(1)}, {NEW: new}, result.left_out) == []

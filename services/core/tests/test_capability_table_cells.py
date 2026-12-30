@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from library.capability_table import read, replace_files
+from library.capability_table import link_reads_back, read, replace_files
 
 PRD = 'prds/work-in-the-ui/PRD.md'
 HEADER = ('| Capability | Goals | Classification | Detailed specification |\n'
@@ -211,3 +211,37 @@ def test_a_table_that_read_cannot_read_raises_its_reason(text):
     with pytest.raises(ValueError) as raised:
         replace_files(text, PRD, [{'path': BILLING}], NEW)
     assert str(raised.value) == reason
+
+
+# -- titles that need an escape --------------------------------------------
+
+PAY = 'prds/work-in-the-ui/features/pay.md'
+
+
+@pytest.mark.parametrize('title, written', [
+    ('Pay [beta]', 'Pay \\[beta\\]'),
+    ('Pay \\', 'Pay \\\\'),
+    ('[Pay]', '\\[Pay\\]'),
+    ('Pay | Go', 'Pay \\| Go'),
+])
+def test_a_title_is_escaped_so_that_read_reads_the_link(title, written):
+    links = [{'title': title, 'path': PAY}]
+    text = _table(('Billing', 'G1', 'Required', '`features/billing.md`'))
+    out = replace_files(text, PRD, [{'path': BILLING}], links)
+    assert out == _table(('Billing', 'G1', 'Required', f'[{written}](features/pay.md)'))
+    # The new file is the row's only document: missing, it is the only
+    # planned feature; present in ``features``, there is none.
+    assert read(out, PRD, [])['planned'] == [{'key_name': 'pay', 'name': 'Pay', 'paths': [PAY]}]
+    assert read(out, PRD, [{'path': PAY, 'governed': True}])['planned'] == []
+    assert replace_files(out, PRD, [{'path': BILLING}], links) == out
+
+
+def test_a_link_reads_back_for_an_ordinary_file_and_one_in_a_parent_folder():
+    assert link_reads_back(PRD, PAY)
+    assert link_reads_back(PRD, 'prds/assure/features/gate.md')
+    assert link_reads_back('prds/work-in-the-ui/sub/PRD.md', PAY)
+
+
+@pytest.mark.parametrize('path', ['features/new pay.md', 'features/new(1).md'])
+def test_a_link_that_the_reader_cuts_short_does_not_read_back(path):
+    assert not link_reads_back(PRD, f'prds/work-in-the-ui/{path}')

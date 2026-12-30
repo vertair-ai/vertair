@@ -77,14 +77,24 @@ whatever its classification. In each, only the specification cell changes:
   it.
 - In a cell that also names other files, only each reference to a file of
   the request becomes the links, and the other text stays.
-- A link is ``[title](path from the PRD's folder)`` with ``|`` in the title
-  written as ``\\|``. Links stand in the order given, separated by ", ", and
-  a link stands once in a cell.
+- A link is ``[title](path from the PRD's folder)``. A backslash, ``[``,
+  ``]`` and ``|`` in the title get a backslash before them, the backslash
+  first, so that ``read`` reads the link: ``|`` is written as ``\\|``.
+  Links stand in the order given, separated by ", ", and a link stands once
+  in a cell.
 
 The cell's borders are found in the line itself, because ``_split_row``
 removes the escape of ``\\|``: only the text between the cell's spaces is
 replaced, and line ends, the other cells and every other byte stay. A PRD
 that ``read`` finds not readable raises ``ValueError`` with ``read``'s reason.
+
+``link_reads_back(prd_path, path)`` says whether ``read`` finds exactly the
+file ``path`` in the link that ``replace_files`` writes to it into a
+specification cell of the PRD at ``prd_path``. Both are paths in the
+repository. The link is written and read by the same code as in
+``replace_files`` and ``read``, so a target that the reader cuts short, such
+as ``features/new pay.md`` or ``features/new(1).md``, gives False, and so
+does a file that is not in a folder named ``features``.
 """
 
 from __future__ import annotations
@@ -92,7 +102,7 @@ from __future__ import annotations
 import posixpath
 import re
 
-__all__ = ['read', 'replace_files']
+__all__ = ['read', 'replace_files', 'link_reads_back']
 
 _FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
 # A line that begins another block of Markdown, and so ends a table: a
@@ -225,9 +235,7 @@ def replace_files(text, prd_path, rows, links):
 
     link_texts = []
     for link in links or ():
-        target = posixpath.relpath(_normal(link['path']), prd_folder or '.')
-        title = (link.get('title') or '').replace('|', '\\|')
-        written = f'[{title}]({target})'
+        written = _written_link(link.get('title') or '', link['path'], prd_folder)
         if written not in link_texts:
             link_texts.append(written)
 
@@ -260,6 +268,26 @@ def replace_files(text, prd_path, rows, links):
             lead, trail = raw[:1] or ' ', raw[1:] or ' '
         lines[number - 1] = body[:start] + lead + new_content + trail + body[stop:] + ending
     return ''.join(lines)
+
+
+def _written_link(title, path, prd_folder):
+    """The link that a cell of the acceptance holds: ``[title](target)``,
+    the target relative to the PRD's folder. A backslash, ``[``, ``]`` and
+    ``|`` of the title get a backslash before them, the backslash first."""
+    target = posixpath.relpath(_normal(path), prd_folder or '.')
+    for char in ('\\', '[', ']', '|'):
+        title = title.replace(char, '\\' + char)
+    return f'[{title}]({target})'
+
+
+def link_reads_back(prd_path, path):
+    prd_folder = posixpath.dirname(prd_path or '')
+    wanted = _normal(path or '')
+    if not wanted:
+        return False
+    line = f'| {_written_link(_stem(wanted), wanted, prd_folder)} |'
+    cells = _split_row(line)
+    return bool(cells) and len(cells) == 1 and _named_files(cells[0], prd_folder) == [wanted]
 
 
 def _cell_span(body, index):

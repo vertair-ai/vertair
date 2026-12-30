@@ -14,9 +14,12 @@ with the texts it has read itself.
   REQ-05. ``old`` and ``new`` map a document's path in its repository to its
   text. A link in a table is resolved against the folder of the new document
   that holds it. Core judges no meaning: only the form, the rows and the
-  headings are compared.
+  headings are compared. Every left-out row is kept, also when two rows
+  leave out the same requirement, so that each row's passage is checked.
 - ``prd_problems(prd, old, new, left_out)`` applies REQ-06's two rules that
-  need no judgement: the identifiers and the passages.
+  need no judgement: the identifiers and the passages. Each left-out row's
+  passage is looked for in the PRD, with ``\\|`` in the PRD read as ``|``,
+  as in the row, and white space ignored.
 
 Every broken rule is a sentence in a returned list, one for each rule and
 place, naming every requirement it concerns. Nothing here raises for a
@@ -74,8 +77,10 @@ class Comparison(NamedTuple):
     """What ``compare`` found.
 
     ``problems`` is a list of sentences. ``targets`` maps (old path, number)
-    to the sorted new paths that take it. ``left_out`` lists ``LeftOut``
-    entries. ``unnumbered`` lists the old paths without a numbered
+    to the sorted new paths that take it. ``left_out`` lists a ``LeftOut``
+    entry for every left-out row, sorted by path and number, then in the
+    order in which the rows were read; two equal entries are one.
+    ``unnumbered`` lists the old paths without a numbered
     requirement, for the review panel.
     """
     problems: list
@@ -214,7 +219,7 @@ def compare(old, new):
     unnumbered = sorted(path for path, numbers in old_numbers.items() if not numbers)
     problems = []
     targets = {}
-    left_out = {}
+    left_out = []
     left_in = {}
     listed = set()
     if not any(old_numbers.values()):
@@ -245,7 +250,9 @@ def compare(old, new):
                 if not complete:
                     no_reason.append(f'{_req(key[1])} of {old_path} ({place})')
                     continue
-                left_out.setdefault(key, LeftOut(old_path, key[1], reason, passage))
+                entry = LeftOut(old_path, key[1], reason, passage)
+                if entry not in left_out:
+                    left_out.append(entry)
                 continue
             wrong = []
             for part in (part.strip() for part in where.split(',')):
@@ -282,7 +289,9 @@ def compare(old, new):
 
     for paths in targets.values():
         paths.sort()
-    return Comparison(problems, targets, [left_out[key] for key in sorted(left_out)], unnumbered)
+    # sorted() is stable, so rows of one requirement keep the order in which
+    # they were read.
+    return Comparison(problems, targets, sorted(left_out, key=lambda e: (e.path, e.number)), unnumbered)
 
 
 # --- The PRD -------------------------------------------------------------
@@ -336,7 +345,8 @@ def _normal_space(text):
 
 def prd_problems(prd, old, new, left_out):
     """The sentences for REQ-06's two rules: the identifiers and the
-    passages. ``left_out`` is ``compare``'s list."""
+    passages. ``left_out`` is ``compare``'s list; every entry of it is
+    checked, and a sentence that two entries give stands once."""
     old = old or {}
     new = new or {}
     problems = []
@@ -354,13 +364,15 @@ def prd_problems(prd, old, new, left_out):
                 f'{_id(identifier)}, which {", ".join(claimed[identifier])} names, stands in no new '
                 f'specification\'s "{_SUPPORTS}" row or "Claims PRD acceptance criteria" line, and the PRD '
                 f'still defines it, so the PRD needs an amendment first.')
-    prd_text = _normal_space(prd)
+    # The row's passage reads \| as |, so the PRD's text does too.
+    prd_text = _normal_space((prd or '').replace('\\|', '|'))
     for path, number, _reason, passage in left_out or []:
         if passage is None:
             continue
         passage_text = _normal_space(passage)
         if passage_text and passage_text in prd_text:
-            problems.append(
-                f'{_req(number)} of {path} is left out, but its passage "{passage_text}" still stands in '
-                f'the PRD, so the PRD needs an amendment first.')
+            sentence = (f'{_req(number)} of {path} is left out, but its passage "{passage_text}" still stands '
+                        f'in the PRD, so the PRD needs an amendment first.')
+            if sentence not in problems:
+                problems.append(sentence)
     return problems
