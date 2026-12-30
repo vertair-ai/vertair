@@ -58,5 +58,6 @@ urlpatterns = [
     path('api/prototypes', prototypes.read),
     path('api/search', search.search),
     path('api/features', features.list_features),
+    path('api/features/<str:key>', features.read_feature),
     re_path(r'^api(?:/.*)?$', views.unknown),
 ]

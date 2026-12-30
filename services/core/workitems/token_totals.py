@@ -26,6 +26,11 @@ tree and not on its width. The steps are read with one query, and only their
 ``thread``, ``seq``, ``session``, ``started_at``, ``ended_at`` and ``tokens``,
 never their messages or results.
 
+A feature's total (Features View REQ-13) is ``stories_total``: the sum of
+the story totals of many stories, read with one query for each level of
+items and of threads for all of them together. A step counts once, also when
+one of the stories stands below another.
+
 An item's sessions are in the order of their first step: by the earliest
 ``started_at`` of their ended steps, then by that step's thread and ``seq``.
 """
@@ -59,7 +64,14 @@ def add_step(total: dict, tokens) -> None:
 def _items_below(item_id) -> list:
     """The ids of every live item below the item, at any depth: one query for
     each level."""
-    found, level, seen = [], [item_id], {item_id}
+    return _items_below_all([item_id])
+
+
+def _items_below_all(item_ids) -> list:
+    """The ids of every live item below any of the items, at any depth, each
+    once and none of the items themselves: one query for each level."""
+    level = list(dict.fromkeys(item_ids))
+    found, seen = [], set(level)
     while level:
         level = [child for child in WorkItem.objects.filter(parent_id__in=level).values_list('id', flat=True)
                  if child not in seen]
@@ -144,3 +156,19 @@ def item_tokens(item: WorkItem) -> dict:
     is_story = item.type == STORY
     own, steps = _steps_of(item, below=is_story)
     return {'sessions': _sessions(own), 'item': _total(own), 'story': _total(steps) if is_story else None}
+
+
+def stories_total(story_ids) -> dict:
+    """The sum of the story totals of the stories (Features View REQ-13): the
+    steps of the stories' threads and of the threads of every item below any
+    of them, at any depth. Each step counts once, also when a story stands
+    below another story of ``story_ids``, so the sum is that of the stories'
+    own totals when no story is below another. The caller passes live
+    stories: an id is taken as given, and the items below it that are deleted
+    count nowhere. One query for each level of items and of threads, for all
+    the stories together, and one for the steps; none for no story."""
+    roots = list(dict.fromkeys(story_ids))
+    if not roots:
+        return zero()
+    owner = _threads_of([*roots, *_items_below_all(roots)])
+    return _total(_ended_steps(owner))
