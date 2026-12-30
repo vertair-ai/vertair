@@ -224,12 +224,21 @@ Open the **Tasks** view and click **New work item**, beside **New PRD**. The for
 |---|---|
 | **Project** | Your project. It is chosen already when the **Tasks** view named it, or when Vertair has only one project. |
 | **Type** | `story`. |
+| **Feature** | The feature the story builds, or **No feature**. See [Following features](#following-features). |
 | **Name** | The story's name, on one line. |
 | **Behavior**, **Acceptance Criteria**, **Constraints**, **Edge Cases**, **Out of Scope** | The five story fields. Each must hold text. Write `None` in a field that does not apply. |
 | **Agent** | `refinement-agent`. |
 | **Status** | `ready`. |
 
 Leave the other fields as they are: **Description**, **Person**, **Priority**, **Files it will change** and **Services it will change**.
+
+The **Feature** field shows only when the type is `story`:
+
+- A *feature* is one capability of the project. Most features have a Feature Specification, a document in the project's library repository that describes the capability.
+- The first choice is **No feature**. Then come the project's features that have a specification, grouped under the title of the PRD that governs them. Features that no listed PRD governs come last, under **No PRD**.
+- A replaced feature is not offered. A change of project clears the field.
+- If the features cannot be read, the form says "The features could not be loaded, so only "No feature" is offered."
+- The story's feature decides where the story counts in the **Features** view. See [Following features](#following-features).
 
 **Save** stays disabled while the name or a story field is blank, and the form lists those fields after "Still blank:". With `refinement-agent` and `ready` chosen, the form says "Saving this starts the agent refinement-agent, or queues it when other work holds the item." Click **Save** once. The story is saved with its fields, its agent and its status together.
 
@@ -409,6 +418,61 @@ the lines from step 2 above. Limits:
 
 - Files that a verifier leaves in `/tmp` stay there.
 - All verifiers of a project share one user.
+
+### Upgrading to the Features view
+
+This release adds the **Features** view; see [Following features](#following-features). It needs no change of a database table. Two settings and one command come with it.
+
+**The two settings.** Both are optional. Without them, the mark **Shipped in** does not say whether this install runs the version.
+
+| Setting | Where | What it holds |
+|---|---|---|
+| `VERTAIR_RELEASES_PROJECT` | The `.env` of the Vertair checkout | The name of the project whose releases this install runs, as Vertair shows it. It is empty by default. Core compares versions for that project only. |
+| `VERTAIR_RELEASE` | Written by Vertair itself | This install's version: the newest version tag, such as `v1.4.0`, that the running checkout contains. Each start writes it into Core's settings. It is empty when the checkout has no such tag, and the start goes on. Do not set it yourself. |
+
+After you set `VERTAIR_RELEASES_PROJECT`, run `docker compose up --exit-code-from vertair` again, so that Core reads it.
+
+**The fill.** Stories that were written before this release have no feature, so their features show no stories. The fill gives them their features. Run it once for each project, after the upgrade finishes. Run it first without `--apply`: that *dry run* writes nothing and prints what it would do. Read its report. Then run it with `--apply`, which writes and prints the same lines:
+
+```bash
+docker exec -i core-api python manage.py fill_features --project <name> --evidence - < evidence.json
+docker exec -i core-api python manage.py fill_features --project <name> --evidence - --apply < evidence.json
+```
+
+`<name>` is the project's name. `--evidence -` reads the evidence list, described below, from the file `evidence.json` in the folder you run the command in. Leave out `--evidence -` and `< evidence.json` when you have no list.
+
+The fill looks at each story of the project that is not deleted and has no feature, and the first rule that applies decides its feature:
+
+1. A general link of the story names a Feature Specification. The fill takes the first link, and the report names the others.
+2. The story's description or story fields name exactly one specification, by its path from `features/` on, or by its whole title as separate words, in the same letter case.
+3. A Build Brief that the story links names exactly one specification in its text.
+4. None of these. The story gets no feature, and the report gives the reason.
+
+A story that is assigned to `quality-engineer-agent` is a check of another story. It is reported, and it gets no feature, unless rule 1 applies. The fill never changes a feature that a story has. It does not link a replaced specification or one of another project's repository. It changes no status, creates no work item and starts no agent.
+
+**The evidence list.** A feature that shipped before its stories were linked has no stories and no status, so it stands in no group. The evidence list proves that such a feature shipped, and the fill then sets its specification to Delivered. The list is JSON, with one entry for each proof:
+
+```json
+[
+  {
+    "feature": "prds/search/features/search-by-number.md",
+    "record": "prds/search/RELEASE_NOTES.md",
+    "line": "- Search finds a decision by its number (search-by-number.md)."
+  }
+]
+```
+
+| Entry | What it means |
+|---|---|
+| `feature` | The path of the Feature Specification, from the root of the project's library repository. |
+| `record` | The path of the record that shows the feature shipped, from the root of the same repository. Its file name must match `RELEASE_NOTES*.md`, `*DOC_VS_CODE_AUDIT*.md` or `BUILD_AUDIT*.md`, and it must be on `main`. |
+| `line` | One whole line of the record, copied exactly. Spaces at its two ends do not matter. The line must name the feature by its path from `features/` on, by its whole title, or by its whole file name. |
+
+A list that is not of this form ends the command before it writes anything. A path or a title that two specifications share names neither of them.
+
+The fill sets Delivered only for a specification that has no status, is not replaced and has no counted story after the links of this run. It does not change the document's text. The report lists every other specification without a status, with its reason. Where no entry names one, the report names the records that mention it, so that you can read them and add an entry.
+
+The report starts with `linked <number>` and one line for each story, and goes on with `delivered <number>` and one line for each specification. A dry run ends with "dry run: nothing was written; run again with --apply to write". A second run with `--apply` changes nothing.
 
 ---
 
@@ -753,6 +817,7 @@ The modal does not change an item's name, description, priority or parent. It do
 ### What the modal shows
 
 - **Agent** and **Person**: the two assignees, as two values. Each reads `nobody` when it is empty. An item with an agent is the agent's work.
+- **Feature**, for a story and a subtask. A story shows its feature as a link, or **No feature**. The link closes this modal and opens the feature's modal over the **Features** view. A subtask has no feature of its own: it shows its story's feature as plain text. See [Changing a story's feature](#changing-a-storys-feature).
 - **Story**, for a story: the five story fields under their names. An empty field reads "Not filled in". **Value hypothesis** and **Test measurement** show only when they hold text.
 - **Files it will change** and **Services it will change**: the paths and the services the item declares. An item that declares none reads "None declared".
 - **Links**: each link in words, with the other item's name and status. **Waits for** names an item that must reach `done` first. **Blocks** names an item that waits for this one. **Related to** names an item that is only related. A link of another kind, which Vertair writes itself, shows under its own name. Click a name to open that item.
@@ -807,6 +872,18 @@ A story at `in-review` whose fields were blank can be completed this way, and th
 
 When Core refuses an edit, its reason shows in the editor, and the text you typed stays. When someone else changed the item since the modal read it, the modal shows the newer text beside yours; save again, or change your text. When no answer arrives, the modal reads the item again and says that the edit may or may not have been saved; check the fields before you save again.
 
+### Changing a story's feature
+
+A story's modal has the button **Change feature** beside **Feature**. An open decision has none.
+
+1. Click **Change feature**. The choice **Feature** opens, with the same choices as in the form **New work item**.
+2. Choose a feature, or **No feature** to remove the story's feature.
+3. Click **Save**, or **Cancel** to close the control. **Save** stays disabled until you choose another feature.
+
+Core refuses a document that is not a Feature Specification, one of another project's library repository, and a replaced one. Its reason then shows beside **Save**. A story whose present feature is replaced keeps it until you choose another one.
+
+A change of the feature changes no status and starts no agent. It moves the story to its new feature in the **Features** view, and it gets one row in **History**.
+
 ### What a clear of the agent does not do
 
 Choosing **Nobody** under **Agent** and saving changes the assignee only. It does not change the status, it does not stop a run that has started, and it does not remove a link.
@@ -833,6 +910,122 @@ A link that you add or remove changes no status:
 Two items that wait for each other can never become `ready`. The modal shows both directions, so remove one of the two links.
 
 When Core refuses a link, its reason shows beside the control. When no answer arrives, the modal reads the item again and says that the link may or may not have been added or removed; check the links before you try again.
+
+---
+
+## Following features
+
+The **Features** view, in the header between **Overview** and **Tasks**, shows how far each feature of a project has come.
+
+A *feature* is one capability of the project:
+
+- Most features have a *Feature Specification*, a document in the project's library repository that describes the capability.
+- A PRD can also plan a feature in its capability table before the feature has a specification. Such a row shows as a feature too, with no specification yet.
+- A story *counts* for a feature when its **Feature** field names the feature, it is not deleted, and its status is not `cancelled`.
+
+### The view
+
+Each feature is a card. The card shows:
+
+- The feature's name. Click it to open the feature's modal.
+- The title of its PRD, which opens the PRD over the view, or **No PRD**.
+- How many of its stories are done, as "3 of 5 stories done", or **No stories**.
+- Its marks; see [The marks](#the-marks).
+
+Above the cards are these controls:
+
+| Control | What it does |
+|---|---|
+| **Project** | Chooses the project. It shows only when there is more than one. |
+| **PRD** | Shows only the features of one PRD. **All** shows every feature, and **No PRD** the features that no PRD governs. |
+| **Show replaced features** | Also shows the features whose specification another document replaces. They carry the mark **Replaced**. Without it, they stand in no group and in no count. |
+
+The view only shows. It has no control that sets a feature's state.
+
+Two notes can show above the cards:
+
+- "The capability table of `<PRD>` cannot be read: `<reason>`." Features that the table plans and that have no specification yet may then be missing.
+- "3 stories name no feature." The link opens the **Tasks** view with the project's stories that have no feature. Give each one its feature in its modal; see [Changing a story's feature](#changing-a-storys-feature).
+
+On a narrow screen, below 768 pixels, one group shows at a time. The buttons **Planned**, **In progress** and **Delivered** choose it, and each shows its count. **In progress** shows first.
+
+### The three states
+
+The cards stand in three groups: **Planned**, **In progress** and **Delivered**. Core works out each feature's state at each read, and the first rule that applies decides:
+
+| Rule | The feature has | State |
+|---|---|---|
+| 1 | Counted stories, and all of them are `done` | **Delivered** |
+| 2 | Counted stories, and at least one has started: its status is anything but `proposed` | **In progress** |
+| 3 | Counted stories, all at `proposed` | **Planned** |
+| 4 | No counted story, and no specification yet: a row of its PRD's capability table | **Planned** |
+| 5 | No counted story, and its specification has the status Delivered | **Delivered** |
+| 6 | No counted story, and its specification has the status In Progress | **In progress** |
+| 7 | No counted story, and its specification has another status | **Planned** |
+| 8 | No counted story, and its specification has no status | None |
+
+A custom status counts as the standard status it stands for. So a custom status that stands for `done` counts as `done`.
+
+### Features without a status
+
+A feature of rule 8 stands in no group. Below the groups, one line counts them: "2 features have no stories and no document status". Click **List them** to show their cards, and **Hide them** to hide them again.
+
+Such a feature often shipped before its stories were linked to it. The fill in [Upgrading to the Features view](#upgrading-to-the-features-view) can link its stories, or set it to Delivered from a release note or an audit.
+
+### The marks
+
+A card can carry two marks, beside **Replaced**:
+
+- **Needs attention**: something holds at least one counted story or one of its subtasks. The feature's modal names each cause.
+- **Shipped in `<version>`**: every counted story shipped in a release.
+
+**Needs attention** has three causes. Each holds for the story or for any of its subtasks that is not deleted or `cancelled`:
+
+| Cause | When it holds |
+|---|---|
+| **Open decision** | An open decision affects the item. See [Affected items](#affected-items). |
+| **Blocked** | The item is parked, or its status is `needs-clarification` or `failed`. An item that only waits for another item is not blocked. |
+| **Failed check** | The story is not `done`, and its last story check ended with `fail`, `ambiguous` or `unverifiable`. |
+
+**Shipped in** needs all of these:
+
+- The feature has at least one counted story.
+- Each counted story is named in the contents of a release that has been deployed and is not deleted.
+
+A story ships in the first such release that names it. The mark names the latest of these releases, by its tag, or by its version when it has no tag. In every other case the mark does not show. So it stays empty for every feature that shipped before Vertair's release screen was used, because no release then named its stories.
+
+For the project that this install itself runs, the mark also says whether this install runs that release: "Shipped in v1.4.0, running here", or "not yet running here". This needs the setting `VERTAIR_RELEASES_PROJECT`; see [Upgrading to the Features view](#upgrading-to-the-features-view). For every other project the mark names the version only.
+
+### The feature's modal
+
+Click a feature's name to open its modal over the view. It shows, from the top:
+
+- The state and the reason for it, such as "In progress. 2 of 5 stories are done."
+- The marks.
+- Each cause of **Needs attention**, as "Blocked: `<item>`". Click the item to open it.
+- **Specification** and **PRD**. Each opens its document over the modal. A feature with no specification shows "No specification yet".
+- **Replaces** and **Replaced by**: the features that this one replaces, or that replace it. Click one to open it.
+- **Stories**: each counted story with its status, its subtasks and their statuses, its open decisions, its pull requests, and the verdict of its last check. Click a story, a subtask, a decision or a verdict to open that item over the modal.
+- The tokens that the feature's stories and their subtasks used: "Tokens: 120,000 input, 8,000 output, 15,000 cache write, 900,000 cache read." A planned row of a capability table shows no tokens.
+
+A change you save in an item's modal reads the feature again. **Close**, Escape or the browser's Back button closes the feature's modal.
+
+A document opens in its own modal, with its text. **Open in Documents** opens it in the **Documents** view, and **Close** returns to the feature.
+
+### The delivery check
+
+Core can create a task that asks the PM Drafting Agent to set a document to Delivered. This *delivery-check task* is named `Delivered check: <story>`. It starts the agent at once, and the agent's turn uses tokens.
+
+Core creates the task only when a person accepts the last open story of a feature or of a PRD, and only when one of these holds:
+
+- The feature's specification has the status In Progress, and every work item that names it is `done`.
+- The PRD that governs the feature is a Major-version PRD that is not Delivered, and every Feature Specification that it governs, a replaced one included, has stories, all of them `done`. A PRD without a status counts as not Delivered.
+
+In every other case Core creates no task. It also creates none:
+
+- in a project that does not have `pm-drafting-agent` in its list of agents;
+- in a project with an external tracker;
+- while an earlier delivery-check task for the same story is open.
 
 ---
 
