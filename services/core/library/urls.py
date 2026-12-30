@@ -8,8 +8,8 @@ with neither a session nor a token is answered 401, not 404 (REQ-11)."""
 from django.urls import path, re_path
 
 from . import (
-    acceptance, activity, chat, decisions, dispatch_pause, new_work_item, prd_requests, prd_reviews, prototypes,
-    releases, search, semantics, statuses, views, work_item_changes, work_items,
+    acceptance, activity, chat, decisions, dispatch_pause, features, new_work_item, prd_requests, prd_reviews,
+    prototypes, releases, search, semantics, statuses, views, work_item_changes, work_items,
 )
 
 urlpatterns = [
@@ -57,5 +57,6 @@ urlpatterns = [
     path('api/projects/<str:project>/statuses/<str:status>', statuses.write),
     path('api/prototypes', prototypes.read),
     path('api/search', search.search),
+    path('api/features', features.list_features),
     re_path(r'^api(?:/.*)?$', views.unknown),
 ]
