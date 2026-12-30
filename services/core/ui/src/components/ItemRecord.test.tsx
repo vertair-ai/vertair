@@ -507,3 +507,27 @@ describe('removing a link', () => {
     expect(within(linksRegion()).getByRole('alert')).toHaveTextContent(message);
   });
 });
+
+describe('the keyboard focus of "Add a link"', () => {
+  const addButton = () => screen.getByRole('button', { name: 'Add a link' });
+
+  it('gives the focus to the select "Link" when the control opens', async () => {
+    const { user } = setup(item());
+    await user.click(addButton());
+    expect(within(addForm()).getByRole('combobox', { name: 'Link' })).toHaveFocus();
+  });
+
+  it('gives the focus back to "Add a link" after Cancel', async () => {
+    const { user } = setup(item());
+    await user.click(addButton());
+    await user.click(within(addForm()).getByRole('button', { name: 'Cancel' }));
+    expect(addButton()).toHaveFocus();
+  });
+
+  it('gives the focus back to "Add a link" after a successful add', async () => {
+    const { user } = setup(item());
+    await chooseLink(user, 'Blocks', 'fast', 'Orders page loads fast');
+    await user.click(within(addForm()).getByRole('button', { name: 'Add link' }));
+    await waitFor(() => expect(addButton()).toHaveFocus());
+  });
+});

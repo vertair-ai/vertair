@@ -4,6 +4,7 @@ import { refusalText } from '../platform/library';
 import { itemHref } from '../route';
 import { rereadSucceeded, type Reread } from './ItemChange';
 import { ItemEditor } from './ItemEditor';
+import { useSwapFocus } from './useSwapFocus';
 import { FILES_LABEL, SERVICES_LABEL } from '../platform/newWorkItem';
 import {
   addWorkItemLink,
@@ -177,6 +178,9 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
     live.current = true;
     return () => void (live.current = false);
   }, []);
+  const fieldRef = useRef<HTMLSelectElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  useSwapFocus(open, fieldRef, buttonRef);
 
   const readItems = async () => {
     setReadFailure(null);
@@ -194,6 +198,7 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
     return (
       <div>
         <button
+          ref={buttonRef}
           type="button"
           className={actButton}
           onClick={() => {
@@ -244,7 +249,7 @@ function AddLink({ item, linkTypes, onChanged, onReread }: { item: WorkItemDetai
         <div className="flex flex-wrap gap-3">
           <label className="flex flex-col gap-1 text-[13px]">
             Link
-            <select value={kind} onChange={(e) => setKind(Number(e.target.value))} className={control}>
+            <select ref={fieldRef} value={kind} onChange={(e) => setKind(Number(e.target.value))} className={control}>
               {kinds.map((k, i) => (
                 <option key={`${k.linkType}:${k.direction}`} value={i}>
                   {k.label}
