@@ -1230,7 +1230,7 @@ The actions show only to you. **Send back** and **Close without accepting** show
 
 ### When the draft cannot be accepted
 
-When Core finds a reason not to accept, the panel shows the sentence and does not show **Accept**. The same check runs again when you click **Accept**, so a refusal can also show after the click. The reasons, in plain words:
+When Core finds a reason not to accept, the panel shows the sentence and does not show **Accept**. The panel shows no such sentence while the agent works, after the agent stopped without a finished draft, or once the review is closed. In the first two cases, the panel's heading says where the draft stands. The same check runs again when you click **Accept**, so a refusal can also show after the click. The reasons, in plain words:
 
 | Reason | What to do |
 |---|---|
@@ -1250,7 +1250,7 @@ When Core finds a reason not to accept, the panel shows the sentence and does no
 An acceptance makes these changes together, and closes the review task:
 
 - The new documents become Feature Specifications with the status Draft, governed by the PRD.
-- The old specifications are marked as replaced by the new ones. Their features show the mark **Replaced** in the **Features** view.
+- The old specifications are marked as replaced by the new ones. The **Features** view lists their features only when **Show replaced features** is on, with the mark **Replaced**.
 - The PRD's capability table names the new specifications in place of the old ones. Core commits this change to `main`.
 - The stories move to the new features. After a merge, every story of the old features names the new feature.
 
@@ -1258,7 +1258,7 @@ The acceptance does not approve the new specifications. Review and approve them 
 
 ### Stories of a split feature
 
-After a split, a story goes to the new feature that took its requirement. A story whose requirement did not go to exactly one new feature loses its feature. It gets the comment "This story's feature was split. Choose its new feature." Open the story and choose its new feature; see [Changing a story's feature](#changing-a-storys-feature).
+After a split, a story goes to the new feature that took its requirement. A story that names no requirement, or whose requirement did not go to exactly one new feature, loses its feature. It gets the comment "This story's feature was split. Choose its new feature." Open the story and choose its new feature; see [Changing a story's feature](#changing-a-storys-feature).
 
 ---
 
