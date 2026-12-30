@@ -1740,6 +1740,69 @@ def record_specification_link(work_item_id, artifact_id, requirement_id: str, *,
     return {'workItemId': str(work_item_id), 'artifactId': str(link.artifact_id), 'requirementId': link.requirement_id}
 
 
+# The history field and the `changed` name of a story's feature link.
+FEATURE_FIELD = 'feature'
+
+
+def set_story_feature(item_id, document_id, *, actor: Optional[str],
+                      origin: str = write_gate.Origins.DIRECT) -> WorkItem:
+    """Features View REQ-01: sets, changes or removes a story's feature. It
+    is the one write of the link for a person (the change and the create
+    routes) and for the fill. `document_id` is the id of a document, or None
+    to remove the link.
+
+    Only the item is checked here: a story that is not deleted. Whether the
+    document may be chosen is the caller's check
+    (`library.work_item_changes.feature_refusal`). Every status is accepted,
+    `done` and `cancelled` included, and no status changes.
+
+    The order is `edit_work_item_fields`': route, gate, lock, checks, write,
+    history, event. A link written here has an empty requirement, which
+    means the whole specification. A document equal to the linked one, or
+    None for a story without a link, writes nothing, so a stored requirement
+    stays. Otherwise one history row `feature` holds the old and the new
+    document id, `updated_at` moves, and one `work_item.updated` event names
+    `feature` in `changed`. `work_item.specification_link_recorded` is not
+    published."""
+    item = get_work_item(item_id)
+    if not item:
+        raise ValidationError(f'setStoryFeature: no work item {item_id}')
+    if write_gate.route(item.project, origin) != write_gate.RECORD:
+        write_gate.refuse(origin, 'setting a story\'s feature')
+    return _set_story_feature_core(item_id, document_id, actor=actor)
+
+
+@transaction.atomic
+def _set_story_feature_core(item_id, document_id, *, actor: Optional[str]) -> WorkItem:
+    item = WorkItem.objects.select_for_update().filter(id=item_id).first()
+    if not item:
+        raise ValidationError(f'setStoryFeature: no work item {item_id}')
+    if item.type != 'story':
+        raise ValidationError('setStoryFeature: a feature is for a story only')
+
+    link = WorkItemSpecificationLink.objects.select_for_update().filter(work_item_id=item.id).first()
+    old = str(link.artifact_id) if link is not None else None
+    new = str(document_id) if document_id is not None else None
+    if old == new:
+        return item
+
+    if new is None:
+        link.delete()
+    else:
+        _assert_artifact_resolves(new)
+        WorkItemSpecificationLink.objects.update_or_create(
+            work_item=item, defaults={'artifact_id': new, 'requirement_id': '', 'updated_at': timezone.now()},
+        )
+    item.updated_at = timezone.now()
+    item.save(update_fields=['updated_at'])
+    _append_history(item.id, FEATURE_FIELD, old, new, actor or 'system')
+    _write_outbox_event(
+        project=item.project, event_type='work_item.updated', work_item_id=item.id,
+        payload={'id': str(item.id), 'changed': [FEATURE_FIELD]},
+    )
+    return get_work_item(item.id)
+
+
 @transaction.atomic
 def add_artifact_link(work_item_id, artifact_id, *, actor: Optional[str] = None) -> dict:
     """REQ-02. Appends one artifact link to the work item's ordered list.

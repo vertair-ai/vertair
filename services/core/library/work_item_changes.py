@@ -1,7 +1,7 @@
 """
 A person's change of a work item through the library API (Act on a Work Item
 REQ-03, REQ-04, REQ-06, REQ-07; Complete and File a Work Item REQ-01 to
-REQ-04):
+REQ-04; Features View REQ-01):
 
   POST   /api/work-items/<id>/change          the status, the two assignees, a
                                               story's fields and the declared
@@ -12,12 +12,14 @@ REQ-04):
                                               the session's person
 
 The body is ``{updatedAt, status?, assigneeAgentId?, assigneeUser?, story?,
-writesFiles?, writesServices?}``. An absent key leaves its field, and null
+writesFiles?, writesServices?, feature?}``. An absent key leaves its field, and null
 clears an assignee, so each key is tested for its presence and never for a
 true value. ``story`` is an object with one or more of the five story
 fields, each a text that may be empty; it is for a story only.
 ``writesFiles`` and ``writesServices`` are each a list of texts that are not
-blank, and an empty list clears the field. A status or an assignee equal to
+blank, and an empty list clears the field. ``feature`` is the id of a
+document, or null to remove a story's feature link; it is for a story only.
+A status or an assignee equal to
 the item's present one is left out before the store is called, and a part
 with nothing left to write calls nothing. The story fields and the lists are
 given to the store whenever one of their keys is present: the store leaves
@@ -26,17 +28,20 @@ when every value is equal.
 
 The refusals come in the order of REQ-03's table: the session
 (``library_view``), the permission, the body, the item, the open decision,
-the ``updatedAt`` comparison, ``story`` for an item that is not a story, the
-offered statuses, then the store. Each refusal with a code answers
+the ``updatedAt`` comparison, ``story`` and ``feature`` for an item that is
+not a story, the offered statuses, the offered feature
+(``FEATURE_NOT_OFFERED``, ``feature_refusal``), then the store. Each refusal with a code answers
 ``{"error": "<CODE>", "message": "<text>"}``.
 
 The item and its record tasks are locked (``decision_state``) and
 ``updatedAt`` is compared under that lock with the text the item's read gives
 for ``updated_at``. Then the assignees are written with one call of the
 store, the story fields and the lists with one more
-(``store.edit_work_item_fields``), and the status last, in the same
+(``store.edit_work_item_fields``), the feature with one more
+(``store.set_story_feature``), and the status last, in the same
 transaction, so that a move to ``ready`` sees the new assignee and the
-filled fields. A refusal by the store leaves the
+filled fields. A feature equal to the story's present one is left out, so
+its stored requirement stays. A refusal by the store leaves the
 ``transaction.atomic()`` block as an error and becomes an answer outside it,
 so that an assignment already written, its history row and its event are
 taken back (REQ-03; the shape of ``library.prd_reviews.review``).
@@ -65,12 +70,13 @@ from django.db.models import Q
 from django.http import JsonResponse
 from django.urls.converters import UUIDConverter
 
+from artifacts.models import FEATURE_TYPE, Artifact, ArtifactSupersession
 from workitems import store
-from workitems.models import WorkItem, WorkItemLink
+from workitems.models import WorkItem, WorkItemLink, WorkItemSpecificationLink
 from workitems.serializers import serialize_work_item
 from workitems.write_gate import Origins, WriteGateRejectedError
 
-from . import decision_state
+from . import decision_state, gitrepo
 from .decisions import AFFECTS_LINKS, Refused, _malformed
 from .views import _is_storable, _json_object, library_view
 from .work_item_choices import STORY, work_item_choices
@@ -84,10 +90,11 @@ USER = 'assigneeUser'
 STORY_KEY = 'story'
 WRITES_FILES = 'writesFiles'
 WRITES_SERVICES = 'writesServices'
+FEATURE = 'feature'
 # The keys that the store's ``edit_work_item_fields`` writes. Their values
 # are not texts, so the change body checks them apart from the others.
 FIELD_KEYS = {STORY_KEY, WRITES_FILES, WRITES_SERVICES}
-CHANGE_KEYS = {UPDATED_AT, STATUS, AGENT, USER, *FIELD_KEYS}
+CHANGE_KEYS = {UPDATED_AT, STATUS, AGENT, USER, *FIELD_KEYS, FEATURE}
 # The keys that may be null, to clear an assignee.
 NULLABLE_KEYS = {AGENT, USER}
 # The five story fields: the request's keys, and the story detail's columns.
@@ -134,6 +141,40 @@ def check_not_open_decision(item: WorkItem, tasks: list[WorkItem]) -> None:
 
 
 # ---------------------------------------------- value checks the create shares
+
+def _feature(body: dict) -> str | None:
+    """The ``feature`` of a body that has the key: the id of a document in
+    small letters, or None to remove the link. Whether the item is a story,
+    and whether the document may be chosen, are checked later."""
+    value = body[FEATURE]
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(UUIDConverter.regex, value.lower()):
+        raise _malformed(f'The key {FEATURE} takes the id of a document, or null.')
+    return value.lower()
+
+
+def feature_refusal(project: str, document_id) -> str | None:
+    """Features View REQ-01: why a story of ``project`` may not take this
+    document as its feature, in words, or None when it may. A document is
+    refused when it does not exist, is not a Feature Specification, is not a
+    file of the library repository of the project's name, or is replaced.
+    The change route, the create route and the fill share it. The document
+    the story already links is never refused: the caller decides that before
+    it calls this function."""
+    document = Artifact.objects.filter(id=document_id).first()
+    if document is None:
+        return f'There is no document {document_id}.'
+    if document.document_type_id != FEATURE_TYPE:
+        kind = document.document_type_id or 'untyped'
+        return f'The document {document_id} is not a {FEATURE_TYPE}; it is {kind}.'
+    location = gitrepo.split_record_path(document.path or '')
+    if location is None or location[0] != project:
+        return f'The document {document_id} is not in the library repository of the project {project}.'
+    if ArtifactSupersession.objects.filter(superseded_id=document.id).exists():
+        return f'The document {document_id} is replaced by another document.'
+    return None
+
 
 def _text(body: dict, key: str, *, blank: bool = True) -> str:
     """The key's value: a storable text, not blank unless ``blank``."""
@@ -192,12 +233,14 @@ def _change_body(request) -> dict:
         raise _malformed(f'The key {UPDATED_AT} is required.')
     if not set(body) - {UPDATED_AT}:
         raise _malformed(f'The request names no field to change: give {STATUS}, {AGENT}, {USER}, '
-                         f'{STORY_KEY}, {WRITES_FILES} or {WRITES_SERVICES}.')
+                         f'{STORY_KEY}, {WRITES_FILES}, {WRITES_SERVICES} or {FEATURE}.')
     _story_change(body)
     _declared(body, WRITES_FILES)
     _declared(body, WRITES_SERVICES)
+    if FEATURE in body:
+        _feature(body)
     for key, value in body.items():
-        if key in FIELD_KEYS:
+        if key in FIELD_KEYS or key == FEATURE:
             continue
         if value is None and key in NULLABLE_KEYS:
             continue
@@ -242,6 +285,30 @@ def _fields(body: dict) -> dict:
     return write
 
 
+# What ``_feature_change`` gives when the request writes no feature.
+UNCHANGED_FEATURE = object()
+
+
+def _feature_change(item: WorkItem, body: dict):
+    """The document to write as the story's feature, None to remove the
+    link, or ``UNCHANGED_FEATURE`` when the key is absent or names the link
+    the story has now, so that nothing is written and a stored requirement
+    stays. The present document is never refused; any other is refused 409
+    ``FEATURE_NOT_OFFERED`` (REQ-01)."""
+    if FEATURE not in body:
+        return UNCHANGED_FEATURE
+    wanted = _feature(body)
+    present = (WorkItemSpecificationLink.objects.filter(work_item_id=item.id)
+               .values_list('artifact_id', flat=True).first())
+    if wanted == (str(present) if present is not None else None):
+        return UNCHANGED_FEATURE
+    if wanted is not None:
+        reason = feature_refusal(item.project, wanted)
+        if reason is not None:
+            raise Refused(409, 'FEATURE_NOT_OFFERED', reason)
+    return wanted
+
+
 def _change(request, caller, work_item_id) -> JsonResponse:
     """The checks in the order of REQ-03's table, then the writes. Call it
     inside a transaction: every refusal leaves it as an error."""
@@ -259,9 +326,12 @@ def _change(request, caller, work_item_id) -> JsonResponse:
                       'This work item changed after you opened it. Read it again, then save again.')
     if STORY_KEY in body and item.type != STORY:
         raise _malformed(f'The key {STORY_KEY} is for a story only.')
+    if FEATURE in body and item.type != STORY:
+        raise _malformed(f'The key {FEATURE} is for a story only.')
     status = body[STATUS] if STATUS in body and body[STATUS] != item.status else None
     if status is not None and status not in work_item_choices(item.project, item.type)['statuses']:
         raise Refused(409, 'STATUS_NOT_OFFERED', f'The status {status!r} cannot be set on this work item here.')
+    feature = _feature_change(item, body)
 
     write = {'actor': caller.username, 'origin': Origins.ADMIN_UI}
     assignment = _assignment(item, body)
@@ -270,6 +340,8 @@ def _change(request, caller, work_item_id) -> JsonResponse:
     fields = _fields(body)
     if fields:
         store.edit_work_item_fields(item.id, **fields, **write)
+    if feature is not UNCHANGED_FEATURE:
+        store.set_story_feature(item.id, feature, **write)
     if status is not None:
         store.transition_status(item.id, status, **write)
     return JsonResponse(work_item_body(WorkItem.objects.get(id=item.id), caller))
@@ -277,8 +349,8 @@ def _change(request, caller, work_item_id) -> JsonResponse:
 
 @library_view(['POST'])
 def change(request, caller, work_item_id):
-    """REQ-03 and REQ-04, and Complete and File a Work Item REQ-01 to
-    REQ-04. The body is checked before the id, so the route
+    """REQ-03 and REQ-04, Complete and File a Work Item REQ-01 to
+    REQ-04, and Features View REQ-01. The body is checked before the id, so the route
     takes any id and this view refuses a malformed one. The store's refusal
     is caught outside the transaction, so nothing of the request stays
     written."""
