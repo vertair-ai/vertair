@@ -3,7 +3,7 @@ import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { announceWorkItem, parkedOf, postComment, readWorkItem, type TokenTotal, type WorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
 import { AcceptancePanel } from './AcceptancePanel';
-import { ItemChange } from './ItemChange';
+import { ItemChange, ItemFeature } from './ItemChange';
 import { ItemRecord } from './ItemRecord';
 import { ParkedPanel } from './ParkedPanel';
 import { PrdReviewPanel } from './PrdReviewPanel';
@@ -350,6 +350,7 @@ export function WorkItemModal({
         {item !== null && (
           <>
             <Details item={item} />
+            <ItemFeature item={item} onChanged={changed} onReread={() => load(true)} />
             {parkedOf(item) !== null && (
               <ParkedPanel
                 key={parkedOf(item)!.parkedAt}

@@ -196,6 +196,8 @@ export interface WorkItemChange {
   /** The declared paths and services: entries that are not blank. An empty list clears the field. */
   writesFiles?: string[];
   writesServices?: string[];
+  /** The story's feature (Features View REQ-01): a Feature Specification's id, or null to remove the link; for a story only. */
+  feature?: string | null;
 }
 
 /** A new link (Act REQ-06): its type, this item's end of it, and the other item's id. */

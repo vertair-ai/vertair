@@ -3,7 +3,7 @@ import { ApiError, GateError } from '../platform/api';
 import { createWorkItem, FILES_LABEL, FILES_TEXT, linesOf, readNewWorkItemOffer, SERVICES_LABEL, SERVICES_TEXT, STORY_FIELDS, type NewStory, type NewWorkItemOffer, type NewWorkItemProject, type NewWorkItemRequest } from '../platform/newWorkItem';
 import { newRequestId } from '../platform/prdRequests';
 import { formatRoute, type Route } from '../route';
-import { agentSentence } from '../components/ItemChange';
+import { agentSentence, FEATURES_UNREAD_TEXT, FeatureOptions, useFeatureChoices } from '../components/ItemChange';
 import { button } from '../components/WorkItemModal';
 
 /** What the form says when no answer arrived to a Save. The id is kept, so Save again cannot create a second item. */
@@ -97,6 +97,8 @@ export function NewWorkItemView({ project: addressed, go }: { project?: string; 
   const [agent, setAgent] = useState<string | null>(null);
   const [person, setPerson] = useState<string | null>(null);
   const [priority, setPriority] = useState(0);
+  // Features View REQ-03: null is "No feature", the default.
+  const [feature, setFeature] = useState<string | null>(null);
   const [files, setFiles] = useState('');
   const [services, setServices] = useState('');
   const [sending, setSending] = useState(false);
@@ -135,6 +137,9 @@ export function NewWorkItemView({ project: addressed, go }: { project?: string; 
   const agentShown = project !== undefined && agent !== null && project.agents.includes(agent) ? agent : null;
   const personShown = project !== undefined && person !== null && project.people.includes(person) ? person : null;
   const refused = project?.reason ?? null;
+  // The choices are read for a story only, and again for each project; an answer for an earlier project never shows.
+  const featureChoices = useFeatureChoices(isStory && project !== undefined ? project.project : undefined);
+  const featureShown = featureChoices.state === 'ok' && feature !== null && featureChoices.groups.some((g) => g.features.some((f) => f.id === feature)) ? feature : null;
 
   // REQ-06: every story field is asked for at every status, `proposed` included.
   const missing = [...(name.trim() === '' ? ['Name'] : []), ...(isStory ? STORY_FIELDS.filter((f) => story[f.key].trim() === '').map((f) => f.label) : [])];
@@ -145,6 +150,8 @@ export function NewWorkItemView({ project: addressed, go }: { project?: string; 
     const p = find(next);
     if (p === undefined) return;
     setChosenProject(next);
+    // REQ-03: a change of project clears the chosen feature, and the new project's choices are read.
+    if (next !== project?.project) setFeature(null);
     setStatus((s) => (s !== null && p.statuses.includes(s) ? s : null));
     setAgent((a) => (a !== null && p.agents.includes(a) ? a : null));
     setPerson((u) => (u !== null && p.people.includes(u) ? u : null));
@@ -154,6 +161,8 @@ export function NewWorkItemView({ project: addressed, go }: { project?: string; 
     const r: NewWorkItemRequest = { id, project: p.project, type, status: statusShown, name };
     if (description.trim() !== '') r.description = description;
     if (isStory) r.story = { ...story };
+    // Only a chosen feature is sent, and only for a story.
+    if (isStory && featureShown !== null) r.feature = featureShown;
     // Nobody is an absent key; the empty text would be a wrong form.
     if (agentShown !== null) r.assigneeAgentId = agentShown;
     if (personShown !== null) r.assigneeUser = personShown;
@@ -232,6 +241,24 @@ export function NewWorkItemView({ project: addressed, go }: { project?: string; 
               ))}
             </select>
           </Field>
+          {isStory && (
+            <Field id={`${ids}-feature`} label="Feature">
+              <select
+                id={`${ids}-feature`}
+                value={featureShown ?? ''}
+                onChange={(e) => setFeature(e.target.value === '' ? null : e.target.value)}
+                aria-describedby={featureChoices.state === 'failed' ? `${ids}-feature-unread` : undefined}
+                className={field}
+              >
+                <FeatureOptions choices={featureChoices} />
+              </select>
+              {featureChoices.state === 'failed' && (
+                <span id={`${ids}-feature-unread`} data-field="features-unread" className="break-words text-[13px] text-muted-foreground">
+                  {FEATURES_UNREAD_TEXT}
+                </span>
+              )}
+            </Field>
+          )}
           <Field id={`${ids}-name`} label="Name">
             <input id={`${ids}-name`} value={name} onChange={(e) => setName(e.target.value)} aria-required="true" className={field} />
           </Field>
