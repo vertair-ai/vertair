@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PERSON_STATUSES, type DocumentStatus } from '../platform/library';
+import { useSendFocus } from './useSendFocus';
 
 /** The recorded statuses a content hint is computed for (Definition Work Tracking REQ-13). */
 const HINTED = ['Draft', 'WIP', 'Ready for Audit'];
@@ -33,6 +34,15 @@ export function StatusPanel({
   const [choice, setChoice] = useState<string>(PERSON_STATUSES[0]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const hint = status === null ? null : hintText(status);
+  // The status read before the person pressed "Set status", or null when the person has not pressed it. The document view
+  // reads the status again after the request, and the button is disabled while it does, so the request has ended for the
+  // focus once a newer status has arrived. The focus then goes back to the button, unless the person moved it meanwhile.
+  const [pressed, setPressed] = useState<{ before: DocumentStatus | null } | null>(null);
+  const setButton = useRef<HTMLButtonElement>(null);
+  useSendFocus(pressed, busy || status === null, setButton);
+  useEffect(() => {
+    if (pressed !== null && !busy && status !== null && status !== pressed.before) setPressed(null);
+  }, [pressed, busy, status]);
   return (
     <section aria-label="Document status" className="score-ui flex flex-col gap-2 border-b border-border px-6 py-2">
       <div className="flex flex-wrap items-center gap-3">
@@ -47,7 +57,16 @@ export function StatusPanel({
             ))}
           </select>
         </label>
-        <button type="button" disabled={busy || status === null} onClick={() => onSet(choice)} className="cursor-pointer rounded-control border border-border bg-transparent px-2 py-0.5 text-foreground disabled:opacity-50">
+        <button
+          ref={setButton}
+          type="button"
+          disabled={busy || status === null}
+          onClick={() => {
+            setPressed({ before: status });
+            onSet(choice);
+          }}
+          className="cursor-pointer rounded-control border border-border bg-transparent px-2 py-0.5 text-foreground disabled:opacity-50"
+        >
           Set status
         </button>
         <button type="button" aria-expanded={historyOpen} onClick={() => setHistoryOpen((o) => !o)} className="cursor-pointer border-0 bg-transparent p-0 text-primary underline">

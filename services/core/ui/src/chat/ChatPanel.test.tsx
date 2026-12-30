@@ -3,9 +3,11 @@ import { mockApi, renderApp } from '../testing/mockApi';
 import { FakeEventSource, mockChat } from './mockChat';
 
 /** Chat Panel REQ-01, through the whole page against a mock of Core's chat routes (the contract's routes and statuses). */
-async function setup(options: { repos?: string[]; limit?: number } = {}) {
+async function setup(options: { repos?: string[]; limit?: number; before?: (api: ReturnType<typeof mockApi>) => void } = {}) {
   const repos = options.repos ?? ['library'];
   const api = mockApi({ repos, files: Object.fromEntries(repos.map((r) => [`git/${r}/docs/a.md`, '# A\n'])) });
+  // A hook on the requests that runs before the chat mock answers them.
+  options.before?.(api);
   const chat = mockChat(api, { repos, limit: options.limit });
   const user = renderApp('#/documents');
   const panel = await screen.findByRole('region', { name: 'Chat' });
@@ -26,7 +28,7 @@ describe('the Chat panel (REQ-01)', () => {
     const { panel } = await setup();
     const left = screen.getByRole('complementary', { name: 'Library' });
     expect(left).toContainElement(panel);
-    expect(within(left).getByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
+    expect(await within(left).findByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
   });
 
   it('offers start, send, interrupt and end session, and no send or interrupt before a session is open', async () => {
@@ -319,3 +321,122 @@ describe('the Chat panel (REQ-01)', () => {
   });
 });
 
+
+describe('the keyboard focus after a request (build brief 12, X35)', () => {
+  const sendButton = () => screen.getByRole('button', { name: 'Send' });
+  const interruptButton = () => screen.getByRole('button', { name: 'Interrupt' });
+  /** jsdom leaves the focus on a button that becomes disabled; a browser does not. Each test blurs it while the request runs. */
+  const blurWhile = (method: string, path: RegExp) => (api: ReturnType<typeof mockApi>) =>
+    api.on((req) => {
+      if (req.method === method && path.test(req.path)) (document.activeElement as HTMLElement | null)?.blur();
+      return undefined;
+    });
+  const START = /^\/api\/chat\/sessions$/;
+  const MESSAGE = /\/messages?$/;
+  const INTERRUPT = /\/interrupt$/;
+
+  it('does not take the focus when the panel first shows', async () => {
+    await setup();
+    expect(startButton()).not.toHaveFocus();
+    expect(document.activeElement).not.toBe(startButton());
+  });
+
+  it('after a refused "Start session" the focus is on it again', async () => {
+    const env = await setup({ before: blurWhile('POST', START) });
+    env.chat.refuseNext('start', 409, { error: 'You already have 3 chat sessions; end one first.' });
+    await env.user.click(startButton());
+    expect(await within(env.panel).findByRole('alert')).toHaveTextContent('You already have 3 chat sessions');
+    await waitFor(() => expect(startButton()).toHaveFocus());
+  });
+
+  it('after a started session the focus is on "Start session" again', async () => {
+    const env = await setup({ before: blurWhile('POST', START) });
+    await startAndOpen(env);
+    await waitFor(() => expect(startButton()).toHaveFocus());
+  });
+
+  it('after a refused "Send" the text is still there and the focus is on "Send"', async () => {
+    const env = await setup({ before: blurWhile('POST', MESSAGE) });
+    await startAndOpen(env);
+    env.chat.refuseNext('message', 409, { error: 'the session is busy' });
+    await env.user.type(message(), 'Hello');
+    await env.user.click(sendButton());
+    expect(await within(env.panel).findByRole('alert')).toHaveTextContent('the session is busy');
+    expect(message()).toHaveValue('Hello');
+    await waitFor(() => expect(sendButton()).toHaveFocus());
+  });
+
+  it('after a sent message the field is empty, "Send" is disabled, and the focus is in the field', async () => {
+    const env = await setup({ before: blurWhile('POST', MESSAGE) });
+    await startAndOpen(env);
+    await env.user.type(message(), 'Hello');
+    await env.user.click(sendButton());
+    await waitFor(() => expect(env.chat.messages).toEqual(['Hello']));
+    expect(message()).toHaveValue('');
+    expect(sendButton()).toBeDisabled();
+    await waitFor(() => expect(message()).toHaveFocus());
+  });
+
+  it('after a refused "Interrupt" the turn still runs and the focus stays on "Interrupt"', async () => {
+    const env = await setup();
+    const session = await startAndOpen(env);
+    await env.user.type(message(), 'First');
+    await env.user.click(sendButton());
+    env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
+    await screen.findByText('working');
+    env.chat.refuseNext('interrupt', 409, { error: 'no turn to interrupt' });
+    await env.user.click(interruptButton());
+    expect(await within(env.panel).findByRole('alert')).toHaveTextContent('no turn to interrupt');
+    expect(interruptButton()).toBeEnabled();
+    expect(interruptButton()).toHaveFocus();
+  });
+
+  it('when "Interrupt" was pressed and the turn ends, the focus goes to the field', async () => {
+    const env = await setup();
+    const session = await startAndOpen(env);
+    await env.user.type(message(), 'First');
+    await env.user.click(sendButton());
+    env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
+    await screen.findByText('working');
+    await env.user.click(interruptButton());
+    await waitFor(() => expect(env.chat.interrupts).toBe(1));
+    // The turn's end disables the button, and a browser takes the focus from it.
+    interruptButton().blur();
+    act(() => env.chat.emit(session.sessionId, { type: 'turn_end', reason: 'interrupted' }));
+    expect(await screen.findByText('Turn interrupted.')).toBeInTheDocument();
+    expect(interruptButton()).toBeDisabled();
+    await waitFor(() => expect(message()).toHaveFocus());
+  });
+
+  it('a turn that ends without "Interrupt" pressed does not move the focus', async () => {
+    const env = await setup();
+    const session = await startAndOpen(env);
+    await env.user.type(message(), 'First');
+    await env.user.click(sendButton());
+    env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
+    await screen.findByText('working');
+    // The focus is on the page's body, as a browser leaves it after a disabled button.
+    interruptButton().focus();
+    interruptButton().blur();
+    act(() => env.chat.emit(session.sessionId, { type: 'turn_end' }));
+    expect(await screen.findByText('Turn finished.')).toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('a person who moved to another control while a request ran keeps the focus there', async () => {
+    const env = await setup({
+      before: (api) =>
+        api.on((req) => {
+          if (req.method === 'POST' && MESSAGE.test(req.path)) screen.getByRole('button', { name: /^End session/ }).focus();
+          return undefined;
+        }),
+    });
+    await startAndOpen(env);
+    env.chat.refuseNext('message', 409, { error: 'the session is busy' });
+    await env.user.type(message(), 'Hello');
+    await env.user.click(sendButton());
+    await within(env.panel).findByRole('alert');
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(screen.getByRole('button', { name: /^End session/ })).toHaveFocus();
+  });
+});

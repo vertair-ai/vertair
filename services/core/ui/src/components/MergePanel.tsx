@@ -1,4 +1,6 @@
+import { useRef, useState } from 'react';
 import type { MergeResult } from '../platform/library';
+import { useSendFocus } from './useSendFocus';
 
 export interface RepoMergeState {
   busy: boolean;
@@ -18,6 +20,11 @@ export function MergePanel({
   states: Record<string, RepoMergeState | undefined>;
   onMerge: (repo: string) => void;
 }) {
+  // The repository whose button the person pressed last, and that button. The focus goes back only to it, once its own
+  // request has ended, so a request of another repository never moves the focus.
+  const [pressed, setPressed] = useState<string | null>(null);
+  const pressedButton = useRef<HTMLButtonElement | null>(null);
+  useSendFocus(pressed, pressed !== null && states[pressed]?.busy === true, pressedButton);
   return (
     <section aria-label="Merge to main" className="border-b border-border px-4 py-3">
       {repos.map(({ repo, unmerged }) => {
@@ -30,10 +37,14 @@ export function MergePanel({
                 {repo}: <span data-field="unmerged">{unmerged ?? '?'}</span> unmerged
               </span>
               <button
+                ref={repo === pressed ? pressedButton : undefined}
                 type="button"
                 aria-label={`Merge ${repo} to main`}
                 disabled={state?.busy === true}
-                onClick={() => onMerge(repo)}
+                onClick={() => {
+                  setPressed(repo);
+                  onMerge(repo);
+                }}
                 className="score-ui cursor-pointer rounded-control border border-primary bg-primary px-2 py-0.5 text-primary-foreground disabled:opacity-50"
               >
                 Merge to main
