@@ -28,6 +28,9 @@ export const HEADINGS: Record<DraftState, string> = {
 export const ACCEPT_CONFIRMATION =
   "The old specifications are marked as replaced, and the PRD's capability rows name the new ones. This does not approve the new specification.";
 
+/** What a left-out requirement says when its row names no passage of the PRD (Reshape Features REQ-06). */
+export const NO_PASSAGE = 'No PRD passage';
+
 export const UNNUMBERED = 'This specification has no numbered requirements, so Core did not compare it.';
 
 /** A plain link to a document, so the document view opens with one history entry and Back returns to this task. */
@@ -128,7 +131,11 @@ function Reshape({ reshape }: { reshape: ReshapeReview }) {
                 <span data-field="reason" className="whitespace-pre-wrap">
                   {l.reason}
                 </span>
-                {l.passage !== null && (
+                {l.passage === null ? (
+                  <span data-field="no-passage" className="text-muted-foreground">
+                    {NO_PASSAGE}
+                  </span>
+                ) : (
                   <blockquote data-field="passage" className="m-0 whitespace-pre-wrap break-words rounded-control border border-border bg-surface-sunken p-2">
                     {l.passage}
                   </blockquote>

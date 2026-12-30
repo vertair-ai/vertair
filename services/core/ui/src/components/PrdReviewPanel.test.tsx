@@ -285,6 +285,7 @@ describe('Reshape REQ-07: the parts of the panel', () => {
     feature({ leftOut: [{ ...RESHAPE_MERGE.leftOut[0], passage: null }], unnumbered: [{ id: null, path: 'repo/old.md' }], problem: PROBLEM, mayAccept: false });
     const p = await ready();
     expect(p.querySelector('[data-left-out="REQ-03"] [data-field="passage"]')).toBeNull();
+    expect(p.querySelector('[data-left-out="REQ-03"]')).toHaveTextContent('No PRD passage');
     expect(within(within(p).getByRole('list', { name: 'Specifications not compared' })).queryByRole('link')).toBeNull();
     expect(p.querySelector('[data-field="problem"]')).toHaveTextContent(PROBLEM);
   });
