@@ -115,8 +115,8 @@ def request_body(library, **changes) -> dict:
 
 
 def split_body(library, **changes) -> dict:
-    return request_body(library, action='split', features=[key(library['billing'])],
-                        text='Cards apart from bank transfers.', **changes)
+    return request_body(library, **{'action': 'split', 'features': [key(library['billing'])],
+                                    'text': 'Cards apart from bank transfers.', **changes})
 
 
 def ask(client: Client, body, *, token: str | None = None):
