@@ -13,7 +13,8 @@ A call setting Delivered must name two things beyond the status:
   it, and every such work item must be ``done`` (its status resolving to the
   ``done`` baseline, as Core's parent rollup reads it). Otherwise 409
   ``delivered-condition-not-met``, naming the work items not ``done`` and the
-  artifacts with none: ``require_basis_done``.
+  artifacts with none: ``require_basis_done``, which reads that answer from
+  ``basis_shortfall``, the one rule for a basis (Feature View REQ-15).
 
 Both read work items only, never another document's status. ``apply_metadata``
 calls them inside its own transaction, after the caller row and before the
@@ -59,17 +60,16 @@ def require_delivery_check_task(task_id, *, agent_id: str | None) -> None:
         raise refuse(f'work item {task_uuid} is not a delivery-check task')
 
 
-def require_basis_done(basis) -> None:
-    """409 ``delivered-condition-not-met`` unless every artifact in
-    ``basis`` has a linked work item and all of them are ``done``. A basis
-    that is missing or empty is a 400: it would hold vacuously."""
+def basis_shortfall(basis) -> tuple[list[str], list[str]]:
+    """Feature View REQ-15's one rule for a basis: the work items linked to
+    an artifact of ``basis`` that are not ``done``, each as ``<id>
+    (<status>)``, and the artifacts of ``basis`` that no work item links. A
+    basis passes when both lists are empty. ``require_basis_done`` refuses a
+    Delivered call from this answer, and the delivery check
+    (``workitems.delivery_check``) reads the same answer."""
     from workitems import project_config, status_vocabulary
     from workitems.models import WorkItemSpecificationLink
 
-    from .models import ERROR_DELIVERED_CONDITION_NOT_MET, MetadataRefused
-
-    if not basis:
-        raise MetadataRefused('basis (a non-empty list of artifact ids) is required to set Delivered')
     custom_by_project: dict[str, list] = {}
     unlinked: list[str] = []
     open_items: list[str] = []
@@ -86,6 +86,19 @@ def require_basis_done(basis) -> None:
                 custom_by_project[item.project] = project_config.get_custom_statuses(item.project)
             if status_vocabulary.baseline_of(item.status, custom_by_project[item.project]) != 'done':
                 open_items.append(f'{item.pk} ({item.status})')
+    return open_items, unlinked
+
+
+def require_basis_done(basis) -> None:
+    """409 ``delivered-condition-not-met`` unless every artifact in
+    ``basis`` has a linked work item and all of them are ``done``
+    (``basis_shortfall``). A basis that is missing or empty is a 400: it
+    would hold vacuously."""
+    from .models import ERROR_DELIVERED_CONDITION_NOT_MET, MetadataRefused
+
+    if not basis:
+        raise MetadataRefused('basis (a non-empty list of artifact ids) is required to set Delivered')
+    open_items, unlinked = basis_shortfall(basis)
     if open_items or unlinked:
         parts = []
         if open_items:

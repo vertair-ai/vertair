@@ -21,20 +21,78 @@ it. Nothing is created:
 - while a delivery-check task for the item is open, that is, not ``done``,
   ``cancelled`` or ``failed`` (REQ-11). An item moved out of ``done`` and
   back after its task closed gets a new one;
-- in a project in Jira mode, where Core creates no work item of its own.
+- in a project in Jira mode, where Core creates no work item of its own;
+- when the linked document cannot become Delivered at that moment (Feature
+  View REQ-15): the task is made only when the document is a Feature
+  Specification in status In Progress whose own basis passes, or when the
+  Major-version PRD that governs it (``governing_prd``) is not Delivered and
+  the basis of every Feature Specification it governs, a replaced one
+  included, passes. A basis passes as ``artifacts.delivered.basis_shortfall``
+  reads it, the rule ``require_basis_done`` applies to the Delivered call.
+  The check never refuses the move.
+
+Two moves at the same time: before it reads a basis, the check tries one
+transaction-level advisory lock, ``DELIVERY_CHECK_LOCK_KEY``, and never waits
+for it. A move that finds it held cannot see the holder's moves, so it creates
+the task without a check of the basis; the type and the status in the two
+conditions still apply. The lock is tried before the conditions of the
+project and of an open task are read, so that a move which creates nothing
+for one of those reasons still holds it, and is seen by the other move.
 """
 
 from __future__ import annotations
 
 import uuid
 
-from artifacts.delivered import DELIVERY_CHECK_LINK
+from django.db import connection
+
+from artifacts.delivered import DELIVERY_CHECK_LINK, basis_shortfall
+from artifacts.models import FEATURE_TYPE, PRD_TYPE, STATUS_DELIVERED, Artifact
 
 from . import project_config, status_vocabulary
 from .audit_story import ACTOR, RESPONSIBLE_AGENT, TASK_TYPE, records_in_local_mode, responsible_agent_for
 from .models import WorkItem, WorkItemLink, WorkItemSpecificationLink
 
 NAME_PREFIX = 'Delivered check: '
+
+# Feature View REQ-15: the key of the transaction-level advisory lock that
+# every delivery check tries before it reads a basis. Eight ASCII bytes read as
+# a signed 64-bit integer, in the form of ``store.DECISION_NUMBER_LOCK_KEY``.
+DELIVERY_CHECK_LOCK_KEY = int.from_bytes(b'delvchck', 'big', signed=True)
+FEATURE_IN_PROGRESS = 'In Progress'
+
+
+def _try_lock() -> bool:
+    """True when this transaction now holds ``DELIVERY_CHECK_LOCK_KEY``, or
+    held it already. Never waits."""
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_try_advisory_xact_lock(%s)', [DELIVERY_CHECK_LOCK_KEY])
+        return bool(cursor.fetchone()[0])
+
+
+def _passes(basis) -> bool:
+    open_items, unlinked = basis_shortfall(basis)
+    return not open_items and not unlinked
+
+
+def _can_become_delivered(document: Artifact, *, check_basis: bool) -> bool:
+    """REQ-15's two conditions. ``check_basis`` False is the case where
+    another delivery check holds the lock: only the type and the status
+    apply."""
+    if document.document_type_id == FEATURE_TYPE and document.status == FEATURE_IN_PROGRESS:
+        if not check_basis or _passes([document.pk]):
+            return True
+    prd = document.governing_prd
+    if prd is not None and prd.document_type_id == PRD_TYPE and prd.status != STATUS_DELIVERED:
+        if not check_basis:
+            return True
+        # A replaced Feature Specification counts: every one this field
+        # gives to the PRD is in the basis.
+        governed = list(Artifact.objects.filter(governing_prd_id=prd.pk, document_type_id=FEATURE_TYPE)
+                        .order_by('pk').values_list('pk', flat=True))
+        if governed and _passes(governed):
+            return True
+    return False
 
 
 def _open_task_exists(item: WorkItem) -> bool:
@@ -49,10 +107,11 @@ def _open_task_exists(item: WorkItem) -> bool:
 
 def _description(item: WorkItem, link: WorkItemSpecificationLink) -> str:
     artifact = link.artifact
+    # Feature View REQ-02: an empty requirement names the specification alone.
+    requirement = f', requirement {link.requirement_id}' if link.requirement_id else ''
     return (
         f'Delivered check for "{item.display_name}" ({item.id}), which reached done.\n'
-        f'Specification: {artifact.original_filename or artifact.path} ({artifact.id}), '
-        f'requirement {link.requirement_id}.\n'
+        f'Specification: {artifact.original_filename or artifact.path} ({artifact.id}){requirement}.\n'
         'Rule: the status call setting Delivered names this task as taskId and a basis (the Feature '
         'itself, or for a PRD the Features it governs). Core accepts it only if every artifact in the basis '
         'is linked by at least one work item through its specification link and every such work item is '
@@ -66,6 +125,10 @@ def after_status_change(item: WorkItem, new_status: str) -> None:
         return
     link = WorkItemSpecificationLink.objects.filter(work_item_id=item.id).select_related('artifact').first()
     if link is None:
+        return
+    # REQ-15: the lock before the present conditions and before any basis.
+    locked = _try_lock()
+    if not _can_become_delivered(link.artifact, check_basis=locked):
         return
     if not records_in_local_mode(item.project) or responsible_agent_for(item.project) is None:
         return
