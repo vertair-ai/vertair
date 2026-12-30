@@ -16,7 +16,7 @@ from django.test.utils import CaptureQueriesContext
 
 from artifacts.models import FEATURE_TYPE, PRD_TYPE, Artifact, ArtifactSupersession
 from library import features, gitrepo
-from tests.test_library_app_support import lib, person
+from tests.test_library_app_support import csrf, lib, person
 from tests.test_library_prd_projects import import_into
 from tests.test_library_work_item import PROJECT
 from workitems import project_config, store
@@ -48,19 +48,19 @@ def typed(path: str, document_type: str, *, prd: Artifact | None = None, status:
 def story(document: Artifact | None, status: str = 'proposed', *, type: str = 'story',
           project: str = PROJECT) -> str:
     item_id = str(uuid.uuid4())
-    fields = {'id': item_id, 'project': PROJECT, 'type': type, 'displayName': 'a story', 'status': status}
+    fields = {'id': item_id, 'project': PROJECT, 'type': type, 'displayName': 'a story', 'status': 'proposed'}
     if document is not None:
         fields['specificationLink'] = {'artifactId': str(document.id), 'requirementId': 'REQ-01'}
     store.create_work_item(fields, actor='tester')
-    if project != PROJECT:
-        # A story of another project, moved there as a migration test does: the
-        # write gate knows only the configured projects.
-        WorkItem.objects.filter(id=item_id).update(project=project)
+    # The status and another project are set directly: the write gate asks a
+    # story for its fields before it leaves 'proposed', and it knows only the
+    # configured projects.
+    WorkItem.objects.filter(id=item_id).update(status=status, project=project)
     return item_id
 
 
 def body(client: Client | None = None, **params) -> dict:
-    response = (client or person('alice')).get(URL, params or {'project': PROJECT})
+    response = (client or person(f'reader-{uuid.uuid4()}')).get(URL, params or {'project': PROJECT})
     assert response.status_code == 200, response.content
     return response.json()
 
@@ -163,7 +163,8 @@ def test_req08_without_the_parameter_the_first_project_is_used_and_an_unknown_on
 
 def test_req08_401_without_a_session_and_405_for_post(library):
     assert Client().get(URL, {'project': PROJECT}).status_code == 401
-    assert person('alice').post(URL).status_code == 405
+    alice = person('alice')
+    assert alice.post(URL, headers={'X-CSRFToken': csrf(alice)}).status_code == 405
 
 
 def test_req08_a_get_writes_no_row(library):
