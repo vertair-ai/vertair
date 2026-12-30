@@ -630,6 +630,142 @@ test('REQ-05: derive-env.sh leaves the three out of services/core/.env when the 
   }
 });
 
+// ---- Feature View REQ-10: the install's version and its releases project ----
+
+// The fixture root as a Git checkout of its own, with one commit. The
+// ceiling keeps git from finding a repository above the temporary root, so
+// a root that is not a checkout stays one with no Git folder wherever the
+// tests run.
+const GIT_TEST_ENV = {
+  GIT_CEILING_DIRECTORIES: os.tmpdir(),
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
+  GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+};
+
+function git(root, ...args) {
+  const result = spawnSync('git', ['-C', root, ...args], {
+    encoding: 'utf8', timeout: 15000, env: { ...process.env, ...GIT_TEST_ENV, HOME: root },
+  });
+  assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function commit(root, message) {
+  git(root, 'commit', '-q', '--allow-empty', '-m', message);
+}
+
+function gitRoot(overrides = {}) {
+  const root = deriveRoot(overrides);
+  git(root, 'init', '-q');
+  commit(root, 'first');
+  return root;
+}
+
+function runDeriveEnvWith(root, env = {}) {
+  return spawnSync('bash', [DERIVE_ENV], {
+    encoding: 'utf8',
+    timeout: 20000,
+    env: { ...process.env, ...GIT_TEST_ENV, VERTAIR_ROOT: root, VERTAIR_STATE_DIR: path.join(root, '.vertair'), ...env },
+  });
+}
+
+// Every line of services/core/.env that assigns the name.
+function coreAssignments(root, name) {
+  return read(path.join(root, 'services', 'core', '.env'))
+    .split('\n').filter((line) => line.startsWith(`${name}=`));
+}
+
+test('REQ-10: a checkout at a version tag writes that tag as VERTAIR_RELEASE', () => {
+  const root = gitRoot();
+  git(root, 'tag', 'v1.2.0');
+  const result = runDeriveEnvWith(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(coreAssignments(root, 'VERTAIR_RELEASE'), ['VERTAIR_RELEASE=v1.2.0']);
+});
+
+test('REQ-10: a checkout after a version tag writes the newest tag it contains, not a later one or a non-version one', () => {
+  const root = gitRoot();
+  git(root, 'tag', 'v1.2.0');
+  commit(root, 'second');
+  git(root, 'tag', '-a', 'v1.3.0', '-m', 'an annotated version tag');
+  commit(root, 'third');
+  // Neither is the answer: a tag that is not a version, and a newer version on
+  // a commit the running checkout does not contain.
+  git(root, 'tag', 'nightly');
+  const head = git(root, 'rev-parse', 'HEAD');
+  commit(root, 'fourth, on no branch the checkout runs');
+  git(root, 'tag', 'v9.0.0');
+  git(root, 'checkout', '-q', head);
+  const result = runDeriveEnvWith(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(coreAssignments(root, 'VERTAIR_RELEASE'), ['VERTAIR_RELEASE=v1.3.0']);
+});
+
+test('REQ-10: a checkout without a version tag writes VERTAIR_RELEASE empty, and the start goes on', () => {
+  const root = gitRoot();
+  git(root, 'tag', 'release-candidate');
+  const result = runDeriveEnvWith(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(coreAssignments(root, 'VERTAIR_RELEASE'), ['VERTAIR_RELEASE=']);
+});
+
+test('REQ-10: a root that is no Git folder writes VERTAIR_RELEASE empty, and the start goes on', () => {
+  const root = deriveRoot({});
+  const result = runDeriveEnvWith(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(coreAssignments(root, 'VERTAIR_RELEASE'), ['VERTAIR_RELEASE=']);
+});
+
+test('REQ-10: without git on the PATH, VERTAIR_RELEASE is written empty, and the start goes on', () => {
+  const root = gitRoot();
+  git(root, 'tag', 'v1.2.0');
+  // A PATH that has every command of this one except git.
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'vertair-no-git-'));
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    let entries = [];
+    try { entries = fs.readdirSync(dir); } catch { continue; }
+    for (const entry of entries) {
+      if (entry === 'git' || fs.existsSync(path.join(bin, entry))) continue;
+      fs.symlinkSync(path.join(dir, entry), path.join(bin, entry));
+    }
+  }
+  assert.ok(fs.existsSync(path.join(bin, 'bash')), 'the PATH without git still needs bash');
+  const result = runDeriveEnvWith(root, { PATH: bin });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(coreAssignments(root, 'VERTAIR_RELEASE'), ['VERTAIR_RELEASE=']);
+});
+
+test('REQ-10: the version read uses the same safe.directory option as start-memory.sh', () => {
+  const safeDirectory = '-c "safe.directory=$VERTAIR_ROOT" -C "$VERTAIR_ROOT"';
+  const memory = withoutShellComments(read(path.join(REPO_ROOT, 'scripts', 'startup', 'start-memory.sh')));
+  assert.ok(memory.includes(safeDirectory), 'start-memory.sh no longer reads git this way');
+  const derive = withoutShellComments(read(DERIVE_ENV));
+  assert.ok(derive.includes(safeDirectory), 'derive-env.sh reads git without the safe.directory option');
+  assert.match(derive, /describe --tags --abbrev=0 --match 'v\[0-9\]\*'/);
+});
+
+test('REQ-10: derive-env.sh copies VERTAIR_RELEASES_PROJECT into services/core/.env when it is set', () => {
+  const root = deriveRoot({ VERTAIR_RELEASES_PROJECT: 'vertair-source' });
+  const result = runDeriveEnvWith(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(coreAssignments(root, 'VERTAIR_RELEASES_PROJECT'), ['VERTAIR_RELEASES_PROJECT=vertair-source']);
+  assert.doesNotMatch(read(path.join(root, 'services', 'memory', '.env')), /VERTAIR_RELEASE/);
+});
+
+test('REQ-10: derive-env.sh leaves VERTAIR_RELEASES_PROJECT out of services/core/.env when it is not set', () => {
+  for (const overrides of [{}, { VERTAIR_RELEASES_PROJECT: '' }]) {
+    const root = deriveRoot(overrides);
+    const result = runDeriveEnvWith(root);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(coreAssignments(root, 'VERTAIR_RELEASES_PROJECT'), []);
+  }
+});
+
+test('REQ-10: .env.template ships VERTAIR_RELEASES_PROJECT empty', () => {
+  assert.equal(templateValue('VERTAIR_RELEASES_PROJECT'), '');
+});
+
 // Every service in Core's compose file except pm-agents, which step 9 starts
 // (Agent Runtime REQ-16); the next test reads the list against the file.
 const CORE_SERVICES_AT_STEP_3 = 'core-postgres migrate api relay consumers librarian library-reconcile';
