@@ -217,13 +217,33 @@ export interface PrdReview {
   documents: { id: string; title: string; path: string; status: string | null }[];
   /** Whether the reader is the task's assignee, the task is open, and the draft is not running. */
   mayAct: boolean;
+  /**
+   * The request of a feature draft (Reshape Features REQ-07): null for the review of a PRD draft. Core older than this release
+   * gives no field, which counts as null.
+   */
+  reshape?: ReshapeReview | null;
 }
 
-/** What a person does with a review task (New PRD REQ-06). */
-export type ReviewAction = { action: 'finish' } | { action: 'send-back'; text: string };
+/** What Core says of a merge or a split in its review (Reshape Features REQ-07). Paths are as the library shows them. */
+export interface ReshapeReview {
+  action: 'merge' | 'split';
+  /** Each feature of the request, in its order. `document` is null for a feature without a document. */
+  features: { key: string; name: string; document: { id: string; path: string } | null }[];
+  /** Each old specification without numbered requirements, which Core did not compare. `id` is null when Core knows none. */
+  unnumbered: { id: string | null; path: string }[];
+  /** Each old requirement that the draft leaves out: the specification's path, the number (`REQ-03`), the reason and the passage. */
+  leftOut: { specification: string; requirement: string; reason: string; passage: string | null }[];
+  /** True when the reader may act and Core's checks of the acceptance find no refusal. */
+  mayAccept: boolean;
+  /** The sentence of the first refusal for a draft that is `done`, or null. */
+  problem: string | null;
+}
+
+/** What a person does with a review task (New PRD REQ-06; `accept` for a feature draft, Reshape Features REQ-07). */
+export type ReviewAction = { action: 'finish' } | { action: 'send-back'; text: string } | { action: 'accept' };
 
 /**
- * Finishes a review or sends the draft back: `POST /api/work-items/<id>/review`. Resolves the review task as
+ * Finishes a review, sends the draft back or accepts a feature draft: `POST /api/work-items/<id>/review`. Resolves the review task as
  * `GET /api/work-items/<id>` gives it. A refusal rejects with an ApiError whose message is Core's reason.
  */
 export function reviewWorkItem(id: string, body: ReviewAction): Promise<WorkItemDetail> {

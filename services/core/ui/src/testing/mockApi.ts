@@ -9,7 +9,7 @@ import type { Feature, FeatureDetail, Features, ReshapeRequest } from '../platfo
 import type { PrdRequestProject } from '../platform/prdRequests';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
 import type { SearchAnswer } from '../platform/search';
-import type { PrdReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
+import type { PrdReview, ReshapeReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
 
 /**
  * An in-memory stand-in for Core's library API, installed as `fetch`. It answers the calls the UI makes with
@@ -182,6 +182,39 @@ const dec = new TextDecoder();
 
 let etagSeq = 0;
 const nextEtag = () => `"e${++etagSeq}"`;
+
+/**
+ * Examples of `reshape` in a review (Reshape Features REQ-07), as Core gives it: a merge of two features into one, with a
+ * requirement left out and an old specification without numbers, and a split of one feature with nothing left out. A test
+ * puts one into `details[id].prdReview.reshape`; no review has one by default.
+ */
+export const RESHAPE_MERGE: ReshapeReview = {
+  action: 'merge',
+  features: [
+    { key: '6a1f0c3e-2b4d-4e5f-8a9b-0c1d2e3f4a5b', name: 'Order history', document: { id: '6a1f0c3e-2b4d-4e5f-8a9b-0c1d2e3f4a5b', path: 'vertair-source/strategy/prds/orders/features/order-history.md' } },
+    { key: 'row:order-export', name: 'Order export', document: null },
+  ],
+  unnumbered: [{ id: '7b2e1d4f-3c5e-4f6a-9b0c-1d2e3f4a5b6c', path: 'vertair-source/strategy/prds/orders/features/order-notes.md' }],
+  leftOut: [
+    {
+      specification: 'vertair-source/strategy/prds/orders/features/order-history.md',
+      requirement: 'REQ-03',
+      reason: 'The export covers it.',
+      passage: 'The history MUST offer a download of the shown orders.',
+    },
+  ],
+  mayAccept: true,
+  problem: null,
+};
+
+export const RESHAPE_SPLIT: ReshapeReview = {
+  action: 'split',
+  features: [{ key: '8c3f2e5a-4d6f-4a7b-8c1d-2e3f4a5b6c7d', name: 'Checkout', document: { id: '8c3f2e5a-4d6f-4a7b-8c1d-2e3f4a5b6c7d', path: 'vertair-source/strategy/prds/orders/features/checkout.md' } }],
+  unnumbered: [],
+  leftOut: [],
+  mayAccept: true,
+  problem: null,
+};
 
 export function mockApi(options: MockOptions = {}) {
   const username = options.username ?? 'alice';
@@ -469,12 +502,25 @@ export function mockApi(options: MockOptions = {}) {
         return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send a JSON object.' } };
       }
       const sendBack = body.action === 'send-back';
-      if ((body.action !== 'finish' && !sendBack) || (sendBack && (typeof body.text !== 'string' || body.text.trim() === '')))
+      const accept = body.action === 'accept';
+      if ((body.action !== 'finish' && !sendBack && !accept) || (sendBack && (typeof body.text !== 'string' || body.text.trim() === '')))
         return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send {"action": "finish"}, or {"action": "send-back"} with a text that is not blank.' } };
       if (index < 0 || found === undefined) return { status: 404, body: { error: 'NOT_A_REVIEW_TASK', message: 'There is no PRD review task with this id.' } };
+      // Reshape Features REQ-07: only the review of a feature draft can be accepted.
+      if (accept && (found.reshape === undefined || found.reshape === null))
+        return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Only the review of a feature draft can be accepted.' } };
       const listed = workItems[index];
       if (listed.assignee_user !== username) return { status: 403, body: { error: 'NOT_THE_ASSIGNEE', message: `Only ${listed.assignee_user ?? 'its assignee'} can review this draft.` } };
       const detail = () => ({ ...DETAIL_DEFAULTS, ...options.details?.[id], ...workItems[index], comments: comments[id] ?? [], prdReview: reviews[id] }) as WorkItemDetail;
+      if (accept && found.reshape) {
+        if (['done', 'cancelled', 'failed'].includes(listed.status)) return { status: 409, body: { error: 'REVIEW_CLOSED', message: 'This review is closed, so the draft can no longer be accepted.' } };
+        if (!found.reshape.mayAccept)
+          return { status: 409, body: { error: 'DRAFT_REFUSED', message: found.reshape.problem ?? 'The draft cannot be accepted.' } };
+        reviews[id] = { ...found, mayAct: false, reshape: { ...found.reshape, mayAccept: false } };
+        workItems[index] = { ...listed, status: 'done' };
+        reviewWrites.push({ id, body: { action: 'accept' }, comment: null });
+        return { status: 200, body: detail() };
+      }
       if (['done', 'cancelled', 'failed'].includes(listed.status)) {
         if (!sendBack) return { status: 200, body: detail() };
         return { status: 409, body: { error: 'REVIEW_CLOSED', message: 'This review is already closed.' } };
