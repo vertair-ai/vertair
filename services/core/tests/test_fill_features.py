@@ -199,10 +199,10 @@ def test_a_story_that_the_store_refuses_is_reported_and_the_command_goes_on(seed
     s = seeded['stories']
     real = store.set_story_feature
 
-    def refusing(item_id, document_id, *, actor):
+    def refusing(item_id, document_id, *, actor, **options):
         if str(item_id) == s['rule1']:
             raise WriteGateRejectedError('project is in Jira mode')
-        return real(item_id, document_id, actor=actor)
+        return real(item_id, document_id, actor=actor, **options)
 
     monkeypatch.setattr(store, 'set_story_feature', refusing)
     lines = run('--apply')
@@ -211,6 +211,28 @@ def test_a_story_that_the_store_refuses_is_reported_and_the_command_goes_on(seed
     assert 'the store refused the link: project is in Jira mode' in line_of(lines, s['rule1'])
     assert linked(s['rule2']) == str(seeded['recall'].id)
     assert lines[0] == 'linked 3'
+
+
+def test_a_link_that_a_person_sets_while_the_fill_runs_stays(seeded, monkeypatch):
+    """REQ-05: the fill never changes a link that exists, also one set
+    between its read of the stories and its write."""
+    s = seeded['stories']
+    real = store.set_story_feature
+
+    def racing(item_id, document_id, *, actor, **options):
+        if str(item_id) == s['rule2']:
+            real(item_id, seeded['view'].id, actor='alice')
+        return real(item_id, document_id, actor=actor, **options)
+
+    monkeypatch.setattr(store, 'set_story_feature', racing)
+    lines = run('--apply')
+
+    assert linked(s['rule2']) == str(seeded['view'].id)
+    assert line_of(lines, s['rule2']) == f"{s['rule2']} rule two: {fill_features.GOT_FEATURE_MEANWHILE}"
+    rows = WorkItemHistory.objects.filter(work_item_id=s['rule2'], field='feature')
+    assert list(rows.values_list('actor', flat=True)) == ['alice']
+    assert lines[0] == 'linked 3'
+    assert linked(s['rule1']) == str(seeded['gate'].id)
 
 
 # -------------------------------------------------------- the rule for a text

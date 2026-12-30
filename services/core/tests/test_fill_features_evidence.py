@@ -25,7 +25,8 @@ from tests.test_fill_features import story, tables
 from tests.test_library_app_support import lib
 from tests.test_library_prd_projects import import_into
 from tests.test_library_work_item import PROJECT
-from workitems.models import WorkItem
+from workitems import store
+from workitems.models import WorkItem, WorkItemSpecificationLink
 
 __all__ = ['lib']
 
@@ -266,6 +267,30 @@ def test_a_document_that_changed_before_the_write_is_reported_and_not_set(seeded
     assert not ArtifactStatusChange.objects.filter(artifact_id=changed.id).exists()
     assert line_for(lines, 'changed').endswith(fill_features.NOT_SET.format(reason=delivered_fill.HAS_STATUS))
     assert status(seeded['specs']['shipped']) == STATUS_DELIVERED
+
+
+def test_a_story_that_a_person_links_while_the_fill_runs_counts_for_the_feature_it_has_now(seeded, monkeypatch):
+    """REQ-05 and REQ-06: the fill does not link the story, so its rule's
+    specification has no counted story and its entry sets Delivered; the
+    specification the person chose has the story and is not listed."""
+    story_id = seeded['stories']['linked-now']
+    chosen = seeded['specs']['no-entry']
+    real = store.set_story_feature
+
+    def racing(item_id, document_id, *, actor, **options):
+        if str(item_id) == story_id:
+            real(item_id, chosen.id, actor='alice')
+        return real(item_id, document_id, actor=actor, **options)
+
+    monkeypatch.setattr(store, 'set_story_feature', racing)
+    lines = run('--apply', evidence='-', stdin=json.dumps(seeded['evidence']))
+
+    assert str(WorkItemSpecificationLink.objects.get(work_item_id=story_id).artifact_id) == str(chosen.id)
+    assert lines[0] == 'linked 0'
+    assert f'{story_id} links in this run: {fill_features.GOT_FEATURE_MEANWHILE}' in lines
+    assert status(seeded['specs']['linked-now']) == STATUS_DELIVERED
+    assert 'set to Delivered' in line_for(lines, 'linked-now')
+    assert not [line for line in lines if line.startswith(f"{label('no-entry')}: ")]
 
 
 def test_one_passing_entry_is_enough_when_several_name_one_specification(seeded):

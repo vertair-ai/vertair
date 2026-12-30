@@ -140,6 +140,19 @@ class ExpectedStatusMismatchError(Exception):
     code = 'EXPECTED_STATUS_MISMATCH'
 
 
+class StoryHasFeatureError(Exception):
+    """Features View REQ-05 — `set_story_feature(..., only_if_none=True)`
+    found a link on the locked story, so it wrote nothing: no link, no
+    history row, no event and no new `updated_at`. The fill catches it, so
+    that a link a person set while the fill ran stays. `document_id` is the
+    id of the document the story is linked to."""
+    code = 'STORY_HAS_FEATURE'
+
+    def __init__(self, message: str, document_id: str):
+        super().__init__(message)
+        self.document_id = document_id
+
+
 def write_outbox_event(*, project: Optional[str] = None, event_type: Optional[str] = None,
                        work_item_id: Optional[str] = None, payload: Optional[dict] = None,
                        stream: Optional[str] = None, envelope: Optional[dict] = None,
@@ -1745,7 +1758,7 @@ FEATURE_FIELD = 'feature'
 
 
 def set_story_feature(item_id, document_id, *, actor: Optional[str],
-                      origin: str = write_gate.Origins.DIRECT) -> WorkItem:
+                      origin: str = write_gate.Origins.DIRECT, only_if_none: bool = False) -> WorkItem:
     """Features View REQ-01: sets, changes or removes a story's feature. It
     is the one write of the link for a person (the change and the create
     routes) and for the fill. `document_id` is the id of a document, or None
@@ -1763,17 +1776,23 @@ def set_story_feature(item_id, document_id, *, actor: Optional[str],
     stays. Otherwise one history row `feature` holds the old and the new
     document id, `updated_at` moves, and one `work_item.updated` event names
     `feature` in `changed`. `work_item.specification_link_recorded` is not
-    published."""
+    published.
+
+    With `only_if_none` (the fill, REQ-05: it never changes a link that
+    exists), a story that has a link when it is locked raises
+    `StoryHasFeatureError` and nothing is written, even when the link names
+    `document_id`."""
     item = get_work_item(item_id)
     if not item:
         raise ValidationError(f'setStoryFeature: no work item {item_id}')
     if write_gate.route(item.project, origin) != write_gate.RECORD:
         write_gate.refuse(origin, 'setting a story\'s feature')
-    return _set_story_feature_core(item_id, document_id, actor=actor)
+    return _set_story_feature_core(item_id, document_id, actor=actor, only_if_none=only_if_none)
 
 
 @transaction.atomic
-def _set_story_feature_core(item_id, document_id, *, actor: Optional[str]) -> WorkItem:
+def _set_story_feature_core(item_id, document_id, *, actor: Optional[str],
+                            only_if_none: bool = False) -> WorkItem:
     item = WorkItem.objects.select_for_update().filter(id=item_id).first()
     if not item:
         raise ValidationError(f'setStoryFeature: no work item {item_id}')
@@ -1782,6 +1801,8 @@ def _set_story_feature_core(item_id, document_id, *, actor: Optional[str]) -> Wo
 
     link = WorkItemSpecificationLink.objects.select_for_update().filter(work_item_id=item.id).first()
     old = str(link.artifact_id) if link is not None else None
+    if only_if_none and old is not None:
+        raise StoryHasFeatureError(f'setStoryFeature: the story {item.id} already has the feature {old}', old)
     new = str(document_id) if document_id is not None else None
     if old == new:
         return item

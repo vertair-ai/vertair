@@ -29,7 +29,10 @@ The rule:
    specification", in any letter case. Bold and code marks are ignored in
    every cell, and ``\\|`` is a character of a cell, not its border. No such
    table, more than one, or a data row with another number of cells than the
-   header makes the PRD not readable.
+   header makes the PRD not readable. A line without a pipe directly below
+   the delimiter or a row is a row with one cell, unless it begins another
+   block: a heading, a list item, a block quote, a fence, a thematic break
+   or an HTML comment, which ends the table.
 3. A row is planned only when its classification is "Required" or
    "Optional", in any letter case.
 4. A row's documents are the ``.md`` files in a folder named ``features``
@@ -56,6 +59,13 @@ import re
 __all__ = ['read']
 
 _FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+# A line that begins another block of Markdown, and so ends a table: a
+# heading, a list item, a block quote, a fence, a thematic break, or an HTML
+# comment, which PRDs carry.
+_BLOCK_START = re.compile(
+    r'^ {0,3}(?:#{1,6}(?:\s|$)|[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|>|`{3,}|~{3,}'
+    r'|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|<!--)'
+)
 _DELIMITER_CELL = re.compile(r'^:?-+:?$')
 _LINK = re.compile(r'!?\[((?:\\.|[^\]\\])*)\]\(\s*<?([^)\s>]*)>?(?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\)')
 _CODE = re.compile(r'(`+)(.+?)\1')
@@ -204,7 +214,12 @@ def _tables(lines):
             while j < len(lines) and lines[j][1].strip():
                 cells = _split_row(lines[j][1])
                 if cells is None:
-                    break
+                    # A line without a pipe, directly below the table, is
+                    # still a row with one cell, unless it begins another
+                    # block.
+                    if _BLOCK_START.match(lines[j][1]):
+                        break
+                    cells = [lines[j][1].strip()]
                 rows.append((lines[j][0], cells))
                 j += 1
             tables.append((header, rows))

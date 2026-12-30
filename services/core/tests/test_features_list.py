@@ -280,6 +280,11 @@ STATE_TABLE = [
     # A failed story has left proposed and is not done.
     (['failed', 'proposed'], None, True, 'in-progress', '0 of 2 stories are done.'),
     (['failed', 'done'], None, True, 'in-progress', '1 of 2 stories are done.'),
+    # A story whose status Core no longer knows (the baseline None) counts,
+    # has started and is not done (build audit F3).
+    ([None], None, True, 'in-progress', '0 of 1 story is done.'),
+    ([None, 'done'], None, True, 'in-progress', '1 of 2 stories are done.'),
+    ([None, 'cancelled'], 'Delivered', True, 'in-progress', '0 of 1 story is done.'),
 ]
 
 
@@ -290,6 +295,26 @@ def test_req09_the_state_table(stories, status, has_document, state, reason):
 
 def test_req09_the_counts_leave_cancelled_stories_out():
     assert features.story_counts(['cancelled', 'done', 'failed']) == {'done': 1, 'total': 2}
+
+
+def test_req09_the_counts_keep_a_story_without_a_baseline():
+    assert features.story_counts([None, 'done', 'cancelled']) == {'done': 1, 'total': 2}
+
+
+def test_req09_a_story_whose_custom_status_has_no_row_any_more_counts_and_is_not_done(library):
+    """Build audit F3: the specification leaves out only a deleted story and
+    a cancelled one, so the feature does not read Delivered too early."""
+    project_config.declare_custom_status(PROJECT, 'shipped', 'done')
+    story(library['view'], 'shipped')
+    story(library['view'], 'done')
+    assert project_config.remove_custom_status(PROJECT, 'shipped')
+
+    feature = by_key(body())[str(library['view'].id)]
+    assert feature['state'] == 'in-progress' and feature['stories'] == {'done': 1, 'total': 2}
+    assert feature['needsAttention'] is False and feature['shippedIn'] is None
+    response = person('alice').get(f"{URL}/{library['view'].id}")
+    assert response.status_code == 200, response.content
+    assert response.json()['stateReason'] == '1 of 2 stories are done.'
 
 
 def test_req09_a_deleted_story_is_not_a_member_so_the_feature_has_no_stories(library):
