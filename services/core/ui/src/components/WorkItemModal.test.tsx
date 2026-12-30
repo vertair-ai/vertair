@@ -986,7 +986,10 @@ describe('Features View REQ-03: the row "Feature" in the modal', () => {
     expect(link).toHaveAttribute('href', '#/features?project=alpha&open=doc-row-3');
     expect(row(d).closest('p')).toHaveTextContent(`Feature: ${FEATURE.name}`);
     await user.click(link);
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    // The work item modal closes, and the feature modal (Features View REQ-12) opens over the Features view in its place.
+    expect(await screen.findByRole('dialog', { name: 'Features View' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Story with a feature' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(window.location.hash).toBe('#/features?project=alpha&open=doc-row-3');
   });
 

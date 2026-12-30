@@ -1,5 +1,6 @@
 // The Features view's platform layer (Features View REQ-08's list, REQ-11): Core's read of a project's features under /api/.
 import { getJson } from './api';
+import type { TokenTotal } from './workItems';
 
 /** A feature's group (REQ-09). */
 export type FeatureState = 'planned' | 'in-progress' | 'delivered';
@@ -57,4 +58,47 @@ export interface Features {
 /** The features of `project`, or of the first project when none is named. */
 export function readFeatures(project?: string): Promise<Features> {
   return getJson<Features>(`/api/features${project === undefined ? '' : `?project=${encodeURIComponent(project)}`}`);
+}
+
+/** A cause of "Needs attention" (REQ-08, REQ-10), with the item that it names. */
+export interface FeatureCause {
+  kind: 'open-decision' | 'blocked' | 'failed-check';
+  item: { id: string; name: string };
+}
+
+/** A linked story in the task report (REQ-08's `storyList`). */
+export interface FeatureStory {
+  id: string;
+  name: string;
+  status: string;
+  subtasks: { id: string; name: string; status: string }[];
+  /** Each open decision of the story. */
+  decisions: { id: string; name: string }[];
+  /** Each pull request of the story and its subtasks, each address once. */
+  pullRequests: { url: string }[];
+  /** The story's last check, or null. */
+  check: { id: string; verdict: string } | null;
+}
+
+/** Another feature that a supersession link names. */
+export interface FeatureRef {
+  key: string;
+  name: string;
+}
+
+/** The answer of `GET /api/features/<key>` (REQ-08): the feature of the list, and what the single read adds. */
+export interface FeatureDetail extends Feature {
+  /** The sentence of REQ-09. */
+  stateReason: string;
+  causes: FeatureCause[];
+  storyList: FeatureStory[];
+  /** The total of REQ-13, or null for a feature without a document. */
+  tokens: TokenTotal | null;
+  replaces: FeatureRef[];
+  replacedBy: FeatureRef[];
+}
+
+/** One feature by its key; a key that names no feature answers 404. */
+export function readFeature(key: string): Promise<FeatureDetail> {
+  return getJson<FeatureDetail>(`/api/features/${encodeURIComponent(key)}`);
 }
