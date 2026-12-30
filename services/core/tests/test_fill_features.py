@@ -42,16 +42,14 @@ def story(name: str, *, description: str = '', assignee: str | None = None, link
     item_id = str(uuid.uuid4())
     fields = {'id': item_id, 'project': PROJECT, 'type': 'story', 'displayName': name, 'status': 'proposed',
               'description': description}
-    if assignee:
-        fields['assigneeAgentId'] = assignee
     store.create_work_item(fields, actor='tester')
     for artifact in links:
         store.add_artifact_link(item_id, artifact.id, actor='tester')
     if document is not None:
         WorkItemSpecificationLink.objects.create(work_item_id=item_id, artifact=document, requirement_id='')
     # Set directly: the write gate asks a story for its fields before it
-    # leaves 'proposed'.
-    WorkItem.objects.filter(id=item_id).update(status='in-progress')
+    # leaves 'proposed', and the store asks whether the project has the agent.
+    WorkItem.objects.filter(id=item_id).update(status='in-progress', assignee_agent_id=assignee)
     return item_id
 
 
