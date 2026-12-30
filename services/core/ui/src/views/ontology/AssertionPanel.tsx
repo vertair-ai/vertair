@@ -1,7 +1,7 @@
 // The assertions about a node, and the editor (Ontology View REQ-07): each assertion's state, text, evidence and
 // history; entering one about the node; promoting or rejecting an open one. A refused call shows Memory's error, and a
 // call that changed the record is drawn once it returns.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { GateError } from '../../platform/api';
 import {
   enterAssertion,
@@ -13,6 +13,7 @@ import {
   type LineRange,
 } from '../../platform/semantics';
 import { SourceList, sourceOfEvidence, type ListedDocument, type SourceRef } from './sources';
+import { useSendFocus } from '../../components/useSendFocus';
 
 interface EvidenceRow {
   artifactId: string;
@@ -40,7 +41,17 @@ function AssertionItem({ a, documents, onDecided }: { a: Assertion; documents: L
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const decide = async (act: () => Promise<Assertion>) => {
+  // The button the person pressed, null until then. After a refusal the focus goes back to it. After a success both buttons
+  // are gone, so it goes to the assertion's list item.
+  const [pressed, setPressed] = useState<'promote' | 'reject' | null>(null);
+  const item = useRef<HTMLLIElement>(null);
+  const promoteButton = useRef<HTMLButtonElement>(null);
+  const rejectButton = useRef<HTMLButtonElement>(null);
+  useSendFocus(pressed === 'promote' ? pressed : null, busy, promoteButton);
+  useSendFocus(pressed === 'reject' ? pressed : null, busy, rejectButton);
+  useSendFocus(pressed !== null && a.state !== 'open' ? pressed : null, busy, item);
+  const decide = async (which: 'promote' | 'reject', act: () => Promise<Assertion>) => {
+    setPressed(which);
     setBusy(true);
     setError(null);
     try {
@@ -53,7 +64,7 @@ function AssertionItem({ a, documents, onDecided }: { a: Assertion; documents: L
     }
   };
   return (
-    <li aria-label={`Assertion ${a.id}`} className="rounded-control border border-border p-2">
+    <li ref={item} tabIndex={-1} aria-label={`Assertion ${a.id}`} className="rounded-control border border-border p-2">
       <p className="m-0 mb-1">
         <span data-field="state" className="score-label mr-2 uppercase">
           {STATE_NAMES[a.state]}
@@ -70,7 +81,7 @@ function AssertionItem({ a, documents, onDecided }: { a: Assertion; documents: L
       )}
       {a.state === 'open' && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <button type="button" disabled={busy} onClick={() => void decide(() => promoteAssertion(a.id))} className="score-ui rounded-control border border-border px-2 py-1">
+          <button ref={promoteButton} type="button" disabled={busy} onClick={() => void decide('promote', () => promoteAssertion(a.id))} className="score-ui rounded-control border border-border px-2 py-1">
             Promote
           </button>
           <input
@@ -80,7 +91,7 @@ function AssertionItem({ a, documents, onDecided }: { a: Assertion; documents: L
             onChange={(e) => setReason(e.target.value)}
             className="rounded-control border border-border bg-surface-sunken px-2 py-1"
           />
-          <button type="button" disabled={busy} onClick={() => void decide(() => rejectAssertion(a.id, reason))} className="score-ui rounded-control border border-border px-2 py-1">
+          <button ref={rejectButton} type="button" disabled={busy} onClick={() => void decide('reject', () => rejectAssertion(a.id, reason))} className="score-ui rounded-control border border-border px-2 py-1">
             Reject
           </button>
         </div>
@@ -99,11 +110,16 @@ function Editor({ iri, documents, prefill, onEntered }: { iri: string; documents
   const [evidence, setEvidence] = useState<EvidenceRow[]>(initial);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Null until the person submits the form; after its request the focus goes back to the submit button.
+  const [submitted, setSubmitted] = useState<true | null>(null);
+  const submitButton = useRef<HTMLButtonElement>(null);
+  useSendFocus(submitted, busy, submitButton);
   const prefillKey = JSON.stringify(prefill);
   useEffect(() => setEvidence(initial()), [iri, prefillKey]);
 
   const change = (i: number, patch: Partial<EvidenceRow>) => setEvidence((rows) => rows.map((r, n) => (n === i ? { ...r, ...patch } : r)));
   const submit = async () => {
+    setSubmitted(true);
     setBusy(true);
     setError(null);
     const about = [iri, ...further.split('\n').map((s) => s.trim()).filter((s) => s !== '' && s !== iri)];
@@ -181,7 +197,7 @@ function Editor({ iri, documents, prefill, onEntered }: { iri: string; documents
           {error}
         </p>
       )}
-      <button type="submit" disabled={busy} className="score-ui self-start rounded-control bg-primary px-3 py-1 text-primary-foreground">
+      <button ref={submitButton} type="submit" disabled={busy} className="score-ui self-start rounded-control bg-primary px-3 py-1 text-primary-foreground">
         Enter assertion
       </button>
     </form>

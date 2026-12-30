@@ -3,6 +3,7 @@ import { GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { endSession, eventsUrl, interruptSession, listSessions, sendMessage, startSession, type ChatEvent, type ChatSession } from './api';
 import { applyEvent, emptyTranscript, withPrompt, type Entry, type Transcript } from './transcript';
+import { useSendFocus } from '../components/useSendFocus';
 
 /**
  * `EventSource.CLOSED`: the browser has given up. It does so for any answer but a stream: a 404 (the session is gone),
@@ -51,6 +52,15 @@ export function ChatPanel({ repos }: { repos: string[] }) {
   const openRef = useRef(open);
   openRef.current = open;
   const log = useRef<HTMLDivElement>(null);
+  // A pressed button is disabled while its request runs, so a browser gives the focus to the page's body. Each value is null
+  // until the person presses the control, so the panel never takes the focus by itself.
+  const startButton = useRef<HTMLButtonElement>(null);
+  const sendButton = useRef<HTMLButtonElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [startPressed, setStartPressed] = useState<true | null>(null);
+  const [sendOutcome, setSendOutcome] = useState<'sent' | 'refused' | null>(null);
+  // The session whose "Interrupt" the person pressed, until its turn ends.
+  const [interruptPressed, setInterruptPressed] = useState<string | null>(null);
 
   const fail = useCallback((e: unknown, set: (text: string) => void) => {
     // A gate replaces the whole page; every other refusal is shown in Core's words.
@@ -118,6 +128,18 @@ export function ChatPanel({ repos }: { repos: string[] }) {
     return () => source.close();
   }, [openId, refresh]);
 
+  // After "Start session" the focus goes back to it. After a refused send the text is still there, so it goes back to
+  // "Send"; after a sent message the field is empty and "Send" is disabled, so it goes to the field.
+  useSendFocus(startPressed, starting, startButton);
+  useSendFocus(sendOutcome === 'refused' ? sendOutcome : null, busy, sendButton);
+  useSendFocus(sendOutcome === 'sent' ? sendOutcome : null, busy, field);
+  // "Interrupt" is disabled once the turn has ended; when the person had pressed it, the focus goes to the field.
+  const interrupting = interruptPressed !== null && interruptPressed === openId ? interruptPressed : null;
+  useSendFocus(interrupting, transcript.running, field);
+  useEffect(() => {
+    if (interruptPressed !== null && (interruptPressed !== openId || !transcript.running)) setInterruptPressed(null);
+  }, [interruptPressed, openId, transcript.running]);
+
   // Keep the newest line in view.
   useEffect(() => {
     const el = log.current;
@@ -126,6 +148,7 @@ export function ChatPanel({ repos }: { repos: string[] }) {
 
   async function start() {
     setStarting(true);
+    setStartPressed(true);
     setRefusal(null);
     try {
       const made = await startSession(repos.length > 1 ? repoChoice : null);
@@ -146,12 +169,15 @@ export function ChatPanel({ repos }: { repos: string[] }) {
     if (open === null || message === '' || busy) return;
     const id = open.sessionId;
     setBusy(true);
+    setSendOutcome(null);
     setRefusal(null);
     try {
       await sendMessage(id, message);
       setText('');
       setTranscript((t) => withPrompt(t, message));
+      setSendOutcome('sent');
     } catch (err) {
+      setSendOutcome('refused');
       fail(err, setRefusal);
       void refresh();
     } finally {
@@ -161,10 +187,14 @@ export function ChatPanel({ repos }: { repos: string[] }) {
 
   async function interrupt() {
     if (open === null) return;
+    const id = open.sessionId;
     setRefusal(null);
+    setInterruptPressed(id);
     try {
-      await interruptSession(open.sessionId);
+      await interruptSession(id);
     } catch (err) {
+      // A refused interrupt did not end the turn, and the button keeps the focus.
+      setInterruptPressed((p) => (p === id ? null : p));
       fail(err, setRefusal);
     }
   }
@@ -198,7 +228,7 @@ export function ChatPanel({ repos }: { repos: string[] }) {
             </select>
           </label>
         )}
-        <button type="button" className={button} disabled={starting} onClick={() => void start()}>
+        <button ref={startButton} type="button" className={button} disabled={starting} onClick={() => void start()}>
           {starting ? 'Starting…' : 'Start session'}
         </button>
       </div>
@@ -248,6 +278,7 @@ export function ChatPanel({ repos }: { repos: string[] }) {
             <label className="flex flex-col gap-1">
               <span className="sr-only">Message</span>
               <textarea
+                ref={field}
                 value={text}
                 rows={2}
                 onChange={(e) => setText(e.target.value)}
@@ -258,7 +289,7 @@ export function ChatPanel({ repos }: { repos: string[] }) {
               />
             </label>
             <div className="flex gap-2">
-              <button type="submit" className={button} disabled={busy || text.trim() === ''}>
+              <button ref={sendButton} type="submit" className={button} disabled={busy || text.trim() === ''}>
                 Send
               </button>
               <button type="button" className={button} disabled={!transcript.running} onClick={() => void interrupt()}>
