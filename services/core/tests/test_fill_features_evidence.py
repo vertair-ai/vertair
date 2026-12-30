@@ -114,7 +114,6 @@ def seeded(lib):
         entry('has-status', '- Shipped features/has-status.md too.'),
         entry('has-story', '- Shipped features/has-story.md too.'),
         entry('linked-now', '- Shipped features/linked-now.md too.'),
-        entry('changed', '- Shipped features/changed.md too.'),
         entry('replaced', '- Shipped features/replaced.md too.'),
         {'feature': f'{FOLDER}/prds/ui/features/nothing.md', 'record': NOTES, 'line': 'x'},
     ]
@@ -235,7 +234,7 @@ def test_a_broken_list_ends_the_command_with_a_plain_message_before_any_write(se
     assert tables() == before
 
 
-def test_a_document_that_changed_before_the_write_is_reported_and_not_set(seeded, evidence_file, monkeypatch):
+def test_a_document_that_changed_before_the_write_is_reported_and_not_set(seeded, monkeypatch):
     changed = seeded['specs']['changed']
     real = delivered_fill.set_delivered
 
@@ -245,7 +244,8 @@ def test_a_document_that_changed_before_the_write_is_reported_and_not_set(seeded
         return real(document_id)
 
     monkeypatch.setattr(delivered_fill, 'set_delivered', racing)
-    lines = run('--apply', evidence=evidence_file)
+    lines = run('--apply', evidence='-', stdin=json.dumps(
+        [*seeded['evidence'], entry('changed', '- Shipped features/changed.md too.')]))
 
     assert status(changed) == 'In Progress'
     assert not ArtifactStatusChange.objects.filter(artifact_id=changed.id).exists()
