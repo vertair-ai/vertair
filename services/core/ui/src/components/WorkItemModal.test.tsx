@@ -504,6 +504,53 @@ describe('REQ-05 (UI half): the comment form', () => {
     await waitFor(() => expect(api.requests.filter((r) => r.path === '/api/work-items/a1').length).toBe(reads + 1));
     expect(within(d).getByRole('button', { name: 'Send comment' })).toBeEnabled();
   });
+
+  it.each([
+    ['a refusal', () => ({ status: 409, body: { error: 'WRITE_GATE_REJECTED', message: 'The gate refused the comment.' } })],
+    ['a lost answer', () => { throw new TypeError('Failed to fetch'); }],
+  ])('after %s the focus is on "Send comment" again, although a browser takes it from a disabled button', async (_, answer) => {
+    const { api, user } = setup('#/tasks?project=alpha&item=a1');
+    api.on((req) => {
+      if (req.method !== 'POST') return undefined;
+      // jsdom leaves the focus on a disabled button; a browser does not.
+      (document.activeElement as HTMLElement).blur();
+      return answer();
+    });
+    const d = await type(user, 'Keep me');
+    const send = within(d).getByRole('button', { name: 'Send comment' });
+    await user.click(send);
+    await within(d).findByRole('alert');
+    await waitFor(() => expect(send).toHaveFocus());
+  });
+
+  it('a person who moved to another control while the comment was sent keeps the focus there', async () => {
+    const { api, user } = setup('#/tasks?project=alpha&item=a1');
+    const field = () => screen.getByRole('textbox', { name: 'Comment' });
+    api.on((req) => {
+      if (req.method !== 'POST') return undefined;
+      field().focus();
+      return { status: 409, body: { error: 'WRITE_GATE_REJECTED', message: 'The gate refused the comment.' } };
+    });
+    const d = await type(user, 'Keep me');
+    const send = within(d).getByRole('button', { name: 'Send comment' });
+    await user.click(send);
+    await within(d).findByRole('alert');
+    await waitFor(() => expect(send).toBeEnabled());
+    expect(field()).toHaveFocus();
+  });
+
+  it('after a sent comment the focus is in the field, since the button stays disabled', async () => {
+    const { api, user } = setup('#/tasks?project=alpha&item=a1');
+    api.on((req) => {
+      // jsdom leaves the focus on a disabled button; a browser does not.
+      if (req.method === 'POST') (document.activeElement as HTMLElement).blur();
+      return undefined;
+    });
+    const d = await type(user, 'Thanks');
+    await user.click(within(d).getByRole('button', { name: 'Send comment' }));
+    await waitFor(() => expect(d.querySelectorAll('[data-comment]')).toHaveLength(3));
+    await waitFor(() => expect(within(d).getByRole('textbox', { name: 'Comment' })).toHaveFocus());
+  });
 });
 
 // Verdict Check and Rework REQ-10: the person writes with the modal's own comment form, then resumes; the modal keeps the comments.

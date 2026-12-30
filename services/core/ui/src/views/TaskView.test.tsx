@@ -576,6 +576,39 @@ describe('REQ-01: create a release', () => {
     await vi.waitFor(() => expect(api.requests.filter((r) => r.path === '/api/work-items?project=alpha').length).toBeGreaterThan(before));
   });
 
+  test.each([
+    ['a refusal', () => ({ status: 409, body: { error: 'conflict', message: 'A release is already open.' } })],
+    ['a lost answer', () => { throw new TypeError('Failed to fetch'); }],
+  ])('after %s the focus is on "Create release" again, although a browser takes it from a disabled button', async (_, answer) => {
+    const { api, user } = await open();
+    api.on((req) => {
+      if (req.path !== '/api/releases') return undefined;
+      // jsdom leaves the focus on a disabled button; a browser does not.
+      (document.activeElement as HTMLElement).blur();
+      return answer();
+    });
+    await user.click(newRelease());
+    await user.type(nameField(), 'Spring');
+    await user.click(createButton());
+    await screen.findByRole('alert');
+    await vi.waitFor(() => expect(createButton()).toHaveFocus());
+  });
+
+  test('a person who moved to another control while the request ran keeps the focus there', async () => {
+    const { api, user } = await open();
+    api.on((req) => {
+      if (req.path !== '/api/releases') return undefined;
+      nameField().focus();
+      return { status: 409, body: { error: 'conflict', message: 'A release is already open.' } };
+    });
+    await user.click(newRelease());
+    await user.type(nameField(), 'Spring');
+    await user.click(createButton());
+    await screen.findByRole('alert');
+    await vi.waitFor(() => expect(createButton()).toBeEnabled());
+    expect(nameField()).toHaveFocus();
+  });
+
   test('REQ-01: changing the project closes the form, and the request then carries the new project', async () => {
     const { api, user } = await open();
     await user.click(newRelease());

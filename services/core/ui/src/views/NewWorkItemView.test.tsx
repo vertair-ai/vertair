@@ -400,6 +400,37 @@ describe('REQ-07: after the save', () => {
     expect(sent[1]).toEqual(sent[0]);
   });
 
+  test.each([
+    ['a refusal', (): Answer => ({ status: 409, body: { error: 'ASSIGNMENT_REJECTED', message: 'coder is not enabled for alpha.' } })],
+    ['a lost answer', (): Answer => { throw new TypeError('Failed to fetch'); }],
+  ])('after %s the focus is on Save again, although a browser takes it from a disabled button', async (_, answer) => {
+    const { user } = await open({
+      answer: () => {
+        // jsdom leaves the focus on a disabled button; a browser does not.
+        (document.activeElement as HTMLElement).blur();
+        return answer();
+      },
+    });
+    await fillStory(user);
+    await user.click(save());
+    await screen.findByRole('alert');
+    await waitFor(() => expect(save()).toHaveFocus());
+  });
+
+  test('a person who moved to another control while the request ran keeps the focus there', async () => {
+    const { user } = await open({
+      answer: () => {
+        byLabel('Name').focus();
+        return { status: 409, body: { error: 'ASSIGNMENT_REJECTED', message: 'coder is not enabled for alpha.' } };
+      },
+    });
+    await fillStory(user);
+    await user.click(save());
+    await screen.findByRole('alert');
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(byLabel('Name')).toHaveFocus();
+  });
+
   test('two fast clicks send one request, and Save is disabled while it runs', async () => {
     let release: (a: Answer) => void = () => undefined;
     const { user, sent, opened } = await open({ answer: () => new Promise<Answer>((resolve) => (release = resolve)) });
