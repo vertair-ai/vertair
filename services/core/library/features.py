@@ -23,8 +23,13 @@ statements of ``work_items._governing_documents`` for
 ``storiesWithoutFeature``. The read writes no row: it does not go through
 ``readstore.list_work_items``, which logs each read.
 
-**The marks.** ``needsAttention`` is false and ``shippedIn`` null for every
-feature in this version; ``_marks`` is where track B3 fills them.
+**The marks** (REQ-10) are read for all features at once by ``read_marks``
+and given to ``_marks`` one feature at a time: ``feature_causes`` gives why
+a feature needs attention, and the single read uses it too, and
+``shipped_in`` the release that shipped it. Their statements are a fixed
+number too: the counted stories, the custom statuses, the subtasks and
+theirs, the open markers, the links of open decisions, those of
+``acceptance.current_checks``, and one for the releases.
 
 The access rule is that of every library read (``library_view``): a
 signed-in library account, else 401; any method but GET answers 405.
@@ -35,19 +40,25 @@ from __future__ import annotations
 import posixpath
 import re
 
+from django.conf import settings
 from django.http import JsonResponse
 
 from artifacts.models import FEATURE_TYPE, PRD_TYPE, STATUS_DELIVERED, Artifact, ArtifactSupersession
-from workitems import registry
-from workitems.models import ProjectStatusConfig, WorkItem
+from workitems import acceptance, parking, registry
+from workitems.models import ProjectStatusConfig, WorkItem, WorkItemLink, WorkItemReleaseDetail
+from workitems.release_check import UNSETTLED
+from workitems.releases import parse_version
 from workitems.status_vocabulary import baseline_of
 
 from . import capability_table, gitrepo
+from .decision_state import open_decisions
+from .decisions import AFFECTS_LINKS
 from .prd_requests import project_repository
 from .views import library_view
 from .work_items import _document, _governing_documents
 
-__all__ = ['read_main', 'feature_state', 'story_counts', 'list_features']
+__all__ = ['read_main', 'feature_state', 'story_counts', 'counted_stories', 'feature_causes', 'shipped_in',
+           'read_marks', 'list_features']
 
 STATE_PLANNED = 'planned'
 STATE_IN_PROGRESS = 'in-progress'
@@ -228,11 +239,166 @@ def _stories_without_feature(project: str) -> int:
 
 # ------------------------------------------------------------------ marks
 
-def _marks(feature: dict) -> dict:
-    """``needsAttention`` and ``shippedIn`` of one feature. Track B3 (REQ-10)
-    fills them here; until then a feature needs no attention and has shipped
-    in no release."""
-    return {'needsAttention': False, 'shippedIn': None}
+CAUSE_OPEN_DECISION = 'open-decision'
+CAUSE_BLOCKED = 'blocked'
+CAUSE_FAILED_CHECK = 'failed-check'
+_CAUSE_ORDER = (CAUSE_OPEN_DECISION, CAUSE_BLOCKED, CAUSE_FAILED_CHECK)
+# Core has no status named "blocked" (REQ-10): these baselines are blocked.
+_BLOCKED_BASELINES = ('needs-clarification', 'failed')
+
+
+def counted_stories(feature_ids) -> dict:
+    """Each feature's counted stories, by feature id, an empty list for a
+    feature without one: the stories, of any project and not deleted, whose
+    specification link names it and whose status has a baseline other than
+    ``cancelled``, as ``feature_state`` counts them. Each story is ``{'id', 'name', 'project', 'baseline'}``,
+    oldest first. Two statements: the stories, and the custom statuses of
+    their projects."""
+    if not feature_ids:
+        return {}
+    rows = list(WorkItem.objects.filter(type='story', specification_link__artifact_id__in=feature_ids)
+                .order_by('created_at', 'id')
+                .values_list('specification_link__artifact_id', 'id', 'display_name', 'status', 'project'))
+    custom = _custom_statuses({project for *_, project in rows})
+    out = {feature_id: [] for feature_id in feature_ids}
+    for artifact_id, item_id, name, status, project in rows:
+        baseline = baseline_of(status, custom.get(project, []))
+        if _counted([baseline]):
+            out[artifact_id].append(
+                {'id': item_id, 'name': name, 'project': project, 'baseline': baseline})
+    return out
+
+
+def _custom_statuses(projects) -> dict:
+    custom = {}
+    if projects:
+        for row in ProjectStatusConfig.objects.filter(project__in=list(projects)).values(
+                'project', 'status', 'baseline_status'):
+            custom.setdefault(row['project'], []).append(row)
+    return custom
+
+
+def feature_causes(stories_of: dict) -> dict:
+    """Why each feature needs attention (REQ-10), by feature id: a list of
+    ``{'kind', 'item': {'id', 'name'}}``, empty when nothing does.
+    ``stories_of`` is what ``counted_stories`` gives. The item is the story
+    or the subtask the cause holds for; the causes come story by story,
+    oldest first, the story before its subtasks, and in the order
+    open decision, blocked, failed check for one item.
+
+    - ``open-decision``: an open decision (``decision_state.open_decisions``)
+      has a link of a type in ``AFFECTS_LINKS`` to the item.
+    - ``blocked``: the item's parked marker is open
+      (``parking.open_markers``), or its status's baseline is
+      ``needs-clarification`` or ``failed``.
+    - ``failed-check``: a story that is not done, whose current check
+      (``acceptance.current_checks``) has a verdict in ``UNSETTLED``.
+
+    A subtask that is deleted or whose baseline is ``cancelled`` has no
+    cause. The statements are the same for one feature and for many: the
+    subtasks, the custom statuses of their projects, the open markers, the
+    links of open decisions, and those of ``acceptance.current_checks``."""
+    stories = [story for each in stories_of.values() for story in each]
+    out = {feature_id: [] for feature_id in stories_of}
+    if not stories:
+        return out
+    story_ids = list(dict.fromkeys(story['id'] for story in stories))
+    subtasks = list(WorkItem.objects.filter(parent_id__in=story_ids).order_by('created_at', 'id'))
+    custom = _custom_statuses({item.project for item in subtasks})
+    children = {}
+    for item in subtasks:
+        baseline = baseline_of(item.status, custom.get(item.project, []))
+        if baseline != 'cancelled':
+            children.setdefault(item.parent_id, []).append(
+                {'id': item.id, 'name': item.display_name, 'baseline': baseline})
+    items = [*story_ids, *(child['id'] for each in children.values() for child in each)]
+    parked = set(parking.open_markers([WorkItem(id=item_id) for item_id in items]))
+    decided = set(WorkItemLink.objects.filter(
+        to_work_item_id__in=items, link_type__in=AFFECTS_LINKS,
+        from_work_item_id__in=open_decisions().values('id')).values_list('to_work_item_id', flat=True))
+    checks = acceptance.current_checks(story_ids)
+
+    def causes_of(item_id, name, baseline, story: bool) -> list[dict]:
+        kinds = set()
+        if item_id in decided:
+            kinds.add(CAUSE_OPEN_DECISION)
+        if item_id in parked or baseline in _BLOCKED_BASELINES:
+            kinds.add(CAUSE_BLOCKED)
+        if story and baseline != 'done':
+            check = checks.get(item_id)
+            if check is not None and check.verdict in UNSETTLED:
+                kinds.add(CAUSE_FAILED_CHECK)
+        return [{'kind': kind, 'item': {'id': str(item_id), 'name': name}} for kind in _CAUSE_ORDER if kind in kinds]
+
+    for feature_id, each in stories_of.items():
+        for story in each:
+            out[feature_id] += causes_of(story['id'], story['name'], story['baseline'], True)
+            for child in children.get(story['id'], []):
+                out[feature_id] += causes_of(child['id'], child['name'], child['baseline'], False)
+    return out
+
+
+def _runs_here(version: str | None, project: str) -> bool | None:
+    """Whether this install runs ``version`` of ``project`` or a later one
+    (REQ-10), or None when Core cannot tell: the project is not the setting
+    ``VERTAIR_RELEASES_PROJECT``, or a version cannot be read."""
+    releases_project = getattr(settings, 'VERTAIR_RELEASES_PROJECT', '') or ''
+    if not releases_project or releases_project != project:
+        return None
+    named = parse_version(version) if version else None
+    running = parse_version(getattr(settings, 'VERTAIR_RELEASE', '') or '')
+    if named is None or running is None:
+        return None
+    return running >= named
+
+
+def shipped_in(stories_of: dict) -> dict:
+    """Each feature's ``shippedIn`` (REQ-10), by feature id: the release that
+    shipped the last of its counted stories, or None. A story ships in the
+    earliest release that names its id in ``contents.stories``, has a
+    ``deployed_at`` and is not deleted; the mark names the latest of those,
+    and only when every counted story shipped. One statement for the
+    releases, whatever the number of features."""
+    out = {feature_id: None for feature_id in stories_of}
+    if not any(stories_of.values()):
+        return out
+    releases = (WorkItemReleaseDetail.objects
+                .filter(deployed_at__isnull=False, work_item__deleted_at__isnull=True)
+                .order_by('deployed_at', 'work_item_id')
+                .values_list('work_item_id', 'work_item__project', 'tag', 'version', 'deployed_at', 'contents'))
+    first = {}
+    for release in releases:
+        contents = release[5]
+        entries = contents.get('stories') if isinstance(contents, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, dict) and isinstance(entry.get('id'), str):
+                first.setdefault(entry['id'], release)
+    for feature_id, each in stories_of.items():
+        found = [first.get(str(story['id'])) for story in each]
+        if not found or any(release is None for release in found):
+            continue
+        latest = max(found, key=lambda release: (release[4], str(release[0])))
+        release_id, project, tag, version = latest[:4]
+        named = tag or version or None
+        out[feature_id] = {'version': named, 'releaseId': str(release_id), 'runsHere': _runs_here(named, project)}
+    return out
+
+
+def read_marks(feature_ids) -> dict:
+    """What ``_marks`` needs for all of ``feature_ids``, read at once, by
+    the text of each feature's id, which is its ``key``."""
+    stories_of = counted_stories(feature_ids)
+    causes, shipped = feature_causes(stories_of), shipped_in(stories_of)
+    return {'causes': {str(key): value for key, value in causes.items()},
+            'shippedIn': {str(key): value for key, value in shipped.items()}}
+
+
+def _marks(feature: dict, marks: dict) -> dict:
+    """``needsAttention`` and ``shippedIn`` of one feature (REQ-10), from
+    ``read_marks``. A planned row of a capability table has no stories, so
+    it needs no attention and has shipped in no release."""
+    key = feature['key'] if feature['document'] is not None else None
+    return {'needsAttention': bool(marks['causes'].get(key)), 'shippedIn': marks['shippedIn'].get(key)}
 
 
 # ------------------------------------------------------------------- list
@@ -280,6 +446,7 @@ def features_of(project: str) -> dict:
         return {'id': str(record.id), 'name': label, 'title': _prd_title(text, label)}
 
     baselines = _story_baselines([s.id for s in specifications])
+    marks = read_marks([s.id for s in specifications])
     features = []
     for spec in specifications:
         stories = baselines.get(spec.id, [])
@@ -292,7 +459,7 @@ def features_of(project: str) -> dict:
             'state': state,
             'stories': story_counts(stories),
         }
-        feature.update(_marks(feature))
+        feature.update(_marks(feature, marks))
         feature['replaced'] = spec.id in replaced
         features.append(feature)
 
@@ -315,7 +482,7 @@ def features_of(project: str) -> dict:
             state, _reason = feature_state([], None, False)
             feature = {'key': f'{prd.id}:{planned["key_name"]}', 'name': planned['name'], 'document': None,
                        'prd': str(prd.id), 'state': state, 'stories': story_counts([])}
-            feature.update(_marks(feature))
+            feature.update(_marks(feature, marks))
             feature['replaced'] = False
             features.append(feature)
 

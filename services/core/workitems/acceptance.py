@@ -19,7 +19,8 @@ from typing import Any, Iterable, Mapping, Optional
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import OuterRef, Q, Subquery, TextField
+from django.db.models.functions import Cast
 
 from library.auth import PERSON_PERMISSION
 
@@ -256,6 +257,11 @@ def read_check(check_id: UUID, project: str) -> Optional[CurrentCheck]:
     ).first()
     if row is None:
         return None
+    return _check_of_row(check_id, row, custom_statuses)
+
+
+def _check_of_row(check_id: UUID, row: Mapping[str, Any], custom_statuses) -> CurrentCheck:
+    """The check that ``read_check``'s row gives."""
     baseline = status_vocabulary.baseline_of(row['status'], custom_statuses)
 
     def counts(recorded_at: Optional[datetime]) -> bool:
@@ -265,6 +271,95 @@ def read_check(check_id: UUID, project: str) -> Optional[CurrentCheck]:
         return CurrentCheck(check_id, row['status'], baseline, None, None, {})
     return CurrentCheck(check_id, row['status'], baseline, row['verdict'], row['verdict_at'],
                         _report_verdicts(row['report']) if counts(row['report_at']) else {})
+
+
+def current_checks(story_ids) -> dict:
+    """Each story's ``current_check``, by story id, with a fixed number of
+    statements for any number of stories (Features View REQ-10): the
+    stories, their subtasks, the custom statuses of their projects, the
+    subtasks' status history, the deployments that name a story without
+    subtasks, and one statement for every check, as ``read_check`` reads one.
+    A story that has no row is left out.
+
+    It follows ``story_gate.newest_delivery`` and ``read_check`` step by step:
+    a story with subtasks is delivered by its subtasks' newest move to `done`,
+    a story without by the newest deployment of its project that names it,
+    and the ready names are those of the story's project."""
+    from .models import ProjectStatusConfig
+    from .registry import normalize_project_name
+
+    ids = list(dict.fromkeys(story_ids))
+    if not ids:
+        return {}
+    stories = dict(WorkItem._base_manager.filter(id__in=ids).values_list('id', 'project'))
+    if not stories:
+        return {}
+    custom = {project: [] for project in set(stories.values())}
+    for row in ProjectStatusConfig.objects.filter(project__in=list(custom)).values(
+            'project', 'status', 'baseline_status', 'jira_status_name'):
+        custom[row.pop('project')].append(row)
+    children = {}
+    for child_id, parent_id in WorkItem.objects.filter(parent_id__in=list(stories)).values_list('id', 'parent_id'):
+        children.setdefault(parent_id, []).append(child_id)
+
+    deliveries = {}
+    parent_of = {child: parent for parent, kids in children.items() for child in kids}
+    if parent_of:
+        for row in (WorkItemHistory.objects.filter(work_item_id__in=list(parent_of), field='status')
+                    .order_by('-occurred_at', '-id')):
+            story_id = parent_of[row.work_item_id]
+            if story_id in deliveries:
+                continue
+            statuses = custom[stories[story_id]]
+            old = status_vocabulary.baseline_of(row.old_value, statuses)
+            new = status_vocabulary.baseline_of(row.new_value, statuses)
+            if new == 'done' and old != 'done':
+                deliveries[story_id] = row.id
+    childless = [story_id for story_id in stories if story_id not in children]
+    if childless:
+        projects = {normalize_project_name(stories[story_id]) for story_id in childless}
+        records = (BetaDeploymentRecord.objects.filter(
+            project__in=sorted(projects), work_item_ids__has_any_keys=[str(story_id) for story_id in childless])
+            .order_by('-recorded_at', '-id').values_list('id', 'project', 'work_item_ids'))
+        for record_id, project, named in records:
+            for story_id in childless:
+                if (story_id not in deliveries and project == normalize_project_name(stories[story_id])
+                        and isinstance(named, list) and str(story_id) in named):
+                    deliveries[story_id] = record_id
+
+    check_of = {story_id: story_gate._check_id(WorkItem(id=story_id), story_gate.Delivery(delivery, None))
+                for story_id, delivery in deliveries.items()}
+    out = {story_id: None for story_id in stories}
+    if not check_of:
+        return out
+    by_project = {}
+    for story_id, check_id in check_of.items():
+        by_project.setdefault(stories[story_id], set()).add(check_id)
+    # The history holds the custom statuses' own names, each project its own.
+    runs = []
+    for project, check_ids in by_project.items():
+        ready = ['ready', *(row['status'] for row in custom[project] if row['baseline_status'] == 'ready')]
+        runs.append(Q(work_item_id__in=list(check_ids), new_value__in=ready) & ~Q(old_value__in=ready))
+    run = runs[0]
+    for each in runs[1:]:
+        run |= each
+    moves = (WorkItemHistory.objects.filter(work_item_id=OuterRef('id'), field='status').filter(run)
+             .order_by('-occurred_at', '-id'))
+    verdict = ThreadValue.objects.filter(thread_id=Cast(OuterRef('id'), TextField()), key='qe-verdict')
+    report = ThreadValue.objects.filter(thread_id=Cast(OuterRef('id'), TextField()), key='qe-report')
+    rows = {row['id']: row for row in WorkItem.objects.filter(id__in=list(check_of.values())).values(
+        'id', 'status',
+        ready_at=Subquery(moves.values('occurred_at')[:1]),
+        verdict=Subquery(verdict.values('value')[:1]), verdict_at=Subquery(verdict.values('updated_at')[:1]),
+        report=Subquery(report.values('value')[:1]), report_at=Subquery(report.values('updated_at')[:1]),
+    )}
+    for story_id, check_id in check_of.items():
+        row = rows.get(check_id)
+        if row is None:
+            continue
+        check = _check_of_row(check_id, row, custom[stories[story_id]])
+        out[story_id] = check if check.baseline == 'done' and check.verdict is not None else None
+    return out
 
 
 def _report_verdicts(report: Any) -> dict[str, CriterionVerdict]:
