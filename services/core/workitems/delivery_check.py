@@ -26,10 +26,15 @@ it. Nothing is created:
   View REQ-15): the task is made only when the document is a Feature
   Specification in status In Progress whose own basis passes, or when the
   Major-version PRD that governs it (``governing_prd``) is not Delivered and
-  the basis of every Feature Specification it governs, a replaced one
-  included, passes. A basis passes as ``artifacts.delivered.basis_shortfall``
-  reads it, the rule ``require_basis_done`` applies to the Delivered call.
-  The check never refuses the move.
+  the basis of every Feature Specification it governs passes. A replaced
+  Feature Specification, one that is ``superseded`` in a row of
+  ``ArtifactSupersession``, does not count for its PRD (Reshape Features
+  REQ-12): it is left out of that basis, and a PRD whose every governed
+  specification is replaced has no basis and gets no task. The check of the
+  linked document itself does not look at its replacement. A basis passes
+  as ``artifacts.delivered.basis_shortfall`` reads it, the rule
+  ``require_basis_done`` applies to the Delivered call. The check never
+  refuses the move.
 
 Two moves at the same time: before it reads a basis, the check tries one
 transaction-level advisory lock, ``DELIVERY_CHECK_LOCK_KEY``, and never waits
@@ -47,7 +52,7 @@ import uuid
 from django.db import connection
 
 from artifacts.delivered import DELIVERY_CHECK_LINK, basis_shortfall
-from artifacts.models import FEATURE_TYPE, PRD_TYPE, STATUS_DELIVERED, Artifact
+from artifacts.models import FEATURE_TYPE, PRD_TYPE, STATUS_DELIVERED, Artifact, ArtifactSupersession
 
 from . import project_config, status_vocabulary
 from .audit_story import ACTOR, RESPONSIBLE_AGENT, TASK_TYPE, records_in_local_mode, responsible_agent_for
@@ -86,9 +91,12 @@ def _can_become_delivered(document: Artifact, *, check_basis: bool) -> bool:
     if prd is not None and prd.document_type_id == PRD_TYPE and prd.status != STATUS_DELIVERED:
         if not check_basis:
             return True
-        # A replaced Feature Specification counts: every one this field
-        # gives to the PRD is in the basis.
+        # Reshape Features REQ-12: a replaced Feature Specification does not
+        # count, so it is left out of the basis; with none left, the PRD has
+        # no basis.
+        replaced = ArtifactSupersession.objects.values('superseded_id')
         governed = list(Artifact.objects.filter(governing_prd_id=prd.pk, document_type_id=FEATURE_TYPE)
+                        .exclude(pk__in=replaced)
                         .order_by('pk').values_list('pk', flat=True))
         if governed and _passes(governed):
             return True
