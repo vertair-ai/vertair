@@ -1,7 +1,7 @@
 """
-The acceptance of a reshape draft (Reshape Features REQ-08): the checks that
-an ``accept`` of a feature review task makes, under the locks, before any
-write.
+The acceptance of a reshape draft (Reshape Features REQ-08 to REQ-10): the
+checks that an ``accept`` of a feature review task makes, under the locks,
+and the four writes that follow them.
 
 - ``judge(drafting, request)`` makes the checks of rows 6 to 12 of REQ-08's
   table, in their order, and returns a ``Judgement``: the first refusal, or
@@ -11,6 +11,9 @@ write.
 - ``accept(review_id, caller)`` makes the whole acceptance. It raises each
   refusal of rows 3 to 12 as ``prd_reviews.Refused``, so the transaction it
   is raised in rolls back, and it returns without a write for row 2.
+  ``prd_reviews.py`` calls it for the action ``accept``. That module imports
+  this one, so this one imports ``prd_reviews`` inside the functions that
+  use it.
 
 **The order of the locks.** First the library's lock
 (``gitrepo.git_lock``), then one ``transaction.atomic`` inside it, and in
@@ -20,14 +23,32 @@ with one call of ``lock_records``, the PRD, the old and the new documents.
 The link between the review task and the drafting task, the assignee and
 everything that rows 2 to 12 decide are read after these locks.
 
-**The writes.** After the last check, ``_write`` makes writes 1 to 3 of
-REQ-09 in the same transaction, with the person as actor: the metadata of
-each new document, the stories' links of REQ-11, and the review task to
-``done``. A failure of any of them rolls every write back. Track D3 adds
-write 4, the commit on ``main`` and its announcement, after them. No route
-calls ``accept`` until track E calls it from ``prd_reviews.py``. That module
-will import this one, so this one imports ``prd_reviews`` inside the
-functions that use it.
+**The writes** (REQ-09), with the person as actor, after the last check and
+in the same transaction:
+
+1. ``_write``: the metadata of each new document,
+2. the stories' links of REQ-11,
+3. the review task to ``done``;
+4. ``_commit``: one commit on ``main`` that changes only the cells
+   "Detailed specification" of the request's capability rows
+   (``capability_table.replace_files``), built from ``main``'s tree with a
+   temporary index, so that no saved work of another person goes in. Then,
+   in the same transaction, the PRD's change is announced
+   (``announce.announce_change``), and ``work`` moves on to ``main`` when it
+   has no commit that ``main`` lacks (``merge._catch_up``).
+
+The rows of the request are looked up in the PRD's table before write 1
+(``_prd_plan``): after it, a new document that has the path of a missing
+file that a row named is a Feature Specification, and the reader no longer
+returns that row. Write 4 comes after the database writes, so that a failure
+of one of them leaves ``main`` unchanged. When no cell has to change, no
+commit is made and nothing is announced.
+
+**A repeated acceptance** (REQ-10). A failure after the commit rolls the
+transaction back and leaves the commit on ``main``. The next ``accept`` runs
+every check again, finds the cells already rewritten, so makes no second
+commit, and makes writes 1 to 3. No record of the interruption is stored;
+the reconcile pass announces a commit that the acceptance did not.
 
 Every text that is compared is read from ``main`` with ``features.read_main``.
 Core does not ask Memory here: the library is locked in that time.
@@ -35,7 +56,10 @@ Core does not ask Memory here: the library is locked in that time.
 
 from __future__ import annotations
 
+import os
 import posixpath
+import shutil
+import tempfile
 import uuid
 from dataclasses import dataclass, field
 
@@ -48,9 +72,9 @@ from workitems import store, write_gate
 from workitems.models import WorkItem, WorkItemArtifactLink, WorkItemSpecificationLink
 from workitems.prd_review import STOPPED_BASELINES
 
-from . import feature_requests, gitrepo, reshape_draft
+from . import announce, capability_table, feature_requests, gitrepo, merge, reshape_draft
 from .capability_table import _capability_table, _named_files
-from .features import STATE_DELIVERED, STATE_IN_PROGRESS, STATE_PLANNED, read_main
+from .features import STATE_DELIVERED, STATE_IN_PROGRESS, STATE_PLANNED, _feature_name, read_main
 from .prd_requests import project_repository
 
 __all__ = ['Refusal', 'Judgement', 'judge', 'accept']
@@ -475,9 +499,122 @@ def _write(passed: Passed, caller) -> None:
     store.transition_status(passed.review.id, DONE, actor=actor, origin=ORIGIN)
 
 
+@dataclass(frozen=True)
+class PrdPlan:
+    """What write 4 needs, read before write 1: the PRD's path in the
+    repository, its text on ``main`` and its new text."""
+    path: str
+    text: str
+    new_text: str
+
+
+def _table_features(repo, prd_id) -> list:
+    """The list of the project's Feature Specifications that
+    ``features._features_of`` gives ``capability_table.read`` for this PRD:
+    each one's path in the repository and whether this PRD governs it."""
+    records = (Artifact.objects.filter(file__startswith=repo.record_path(''), document_type_id=FEATURE_TYPE)
+               .order_by('file', 'id'))
+    prd_uuid = _uuid_or_none(prd_id)
+    found = []
+    for record in records:
+        relative = _relative(record, repo)
+        if relative is not None:
+            found.append({'path': relative, 'governed': record.governing_prd_id == prd_uuid})
+    return found
+
+
+def _rows(request, judgement, repo, prd_text, prd_relative) -> list:
+    """The ``rows`` of ``capability_table.replace_files``: a feature with a
+    document by its path, a feature without one by the paths its row names
+    when it names files, else by its key name. A key name that the table no
+    longer has is given as it is; ``replace_files`` then finds no row."""
+    rows = []
+    planned = None
+    for feature in request.features:
+        if feature.path is not None:
+            record = judgement.old.get(str(_uuid_or_none(feature.key)))
+            relative = _relative(record, repo) if record is not None else None
+            if relative is not None:
+                rows.append({'path': relative})
+            continue
+        key_name = feature.key.split(':', 1)[1] if ':' in feature.key else feature.key
+        if planned is None:
+            read = capability_table.read(prd_text, prd_relative, _table_features(repo, request.prd_id))
+            planned = {entry['key_name']: entry for entry in read['planned']}
+        entry = planned.get(key_name)
+        if entry is not None and entry['paths']:
+            rows.extend({'path': path} for path in entry['paths'])
+        else:
+            rows.append({'key_name': key_name})
+    return rows
+
+
+def _prd_plan(passed: Passed) -> PrdPlan | None:
+    """The PRD's text on ``main`` and its new text, read before write 1;
+    None when the PRD is no file of the project's repository."""
+    request, judgement = passed.request, passed.judgement
+    repo = project_repository(passed.drafting.project)
+    prd_relative = _prd_relative(request, repo)
+    if prd_relative is None:
+        return None
+    new_paths = [path for path in (_relative(document, repo) for document in judgement.documents) if path]
+    texts = read_main(repo, [prd_relative, *new_paths])
+    text = texts.get(prd_relative)
+    if text is None:
+        return None
+    rows = _rows(request, judgement, repo, text, prd_relative)
+    links = [{'title': _feature_name(texts.get(path), path), 'path': path} for path in new_paths]
+    new_text = capability_table.replace_files(text, prd_relative, rows, links)
+    return PrdPlan(prd_relative, text, new_text)
+
+
+def _commit(passed: Passed, plan: PrdPlan | None, caller) -> str | None:
+    """Write 4 of REQ-09: the commit on ``main``, then the announcement of
+    the PRD's change, then ``work`` on to ``main`` when it is only behind.
+    Returns the commit, or None when no cell changes. Nothing here is
+    caught: a failure rolls the database writes back, and a commit that is
+    on ``main`` already is found again by a repeated acceptance."""
+    if plan is None or plan.new_text == plan.text:
+        return None
+    request = passed.request
+    repo = project_repository(passed.drafting.project)
+    main_before = repo.rev(gitrepo.MAIN_BRANCH)
+    work_before = None
+    if repo.has_work_tree():
+        behind = repo.git('merge-base', '--is-ancestor', gitrepo.WORK_BRANCH, main_before, check=False)
+        if behind.returncode == 0:
+            work_before = repo.rev(gitrepo.WORK_BRANCH)
+
+    blob = repo.git('hash-object', '-w', '--stdin', stdin=plan.new_text.encode('utf-8')).stdout
+    blob = blob.decode('utf-8').strip()
+    listed = repo.out('ls-tree', main_before, '--', plan.path)
+    mode = listed.split()[0]
+    folder = tempfile.mkdtemp(prefix='reshape-accept-')
+    try:
+        env = {'GIT_INDEX_FILE': os.path.join(folder, 'index')}
+        repo.git('read-tree', main_before, env=env)
+        repo.git('update-index', '--cacheinfo', f'{mode},{blob},{plan.path}', env=env)
+        tree = repo.git('write-tree', env=env).stdout.decode('utf-8').strip()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    commit = repo.out('commit-tree', tree, '-p', main_before, '-m',
+                      gitrepo.commit_message('Accept ' + request.title, caller.username))
+    repo.git('merge', '--quiet', '--ff-only', commit)
+
+    # The PRD's record as it is after the locks.
+    prd = Artifact.objects.get(id=_uuid_or_none(request.prd_id))
+    announce.announce_change(prd, commit=commit)
+
+    if work_before is not None:
+        # False when the working copy could not move without touching an
+        # edit: the next merge joins the two sides.
+        merge._catch_up(repo, work_before=work_before, snapshot=work_before, target=commit)
+    return commit
+
+
 def accept(review_id, caller) -> None:
-    """REQ-08: the library's lock, one transaction inside it, the row
-    locks, then rows 2 to 12, then writes 1 to 3 of REQ-09 in the same
+    """REQ-08 to REQ-10: the library's lock, one transaction inside it, the
+    row locks, then rows 2 to 12, then writes 1 to 4 of REQ-09 in the same
     transaction. ``caller`` is the person, with a ``username``. A refusal is
     raised as ``prd_reviews.Refused`` and rolls the transaction back. Row 2
     returns without a write."""
@@ -486,4 +623,6 @@ def accept(review_id, caller) -> None:
             passed = _checks(review_id, caller)
             if passed is None:
                 return
+            plan = _prd_plan(passed)
             _write(passed, caller)
+            _commit(passed, plan, caller)
