@@ -656,3 +656,12 @@ describe('the New work item control (Write a Story REQ-04)', () => {
     expect(screen.getByLabelText('Project')).toHaveValue('beta');
   });
 });
+
+test('each filter list and its label may grow no wider than the view, so a long path stays inside a narrow page', async () => {
+  await open();
+  for (const name of ['Project', 'Type', 'PRD', 'Feature']) {
+    const list = screen.getByRole('combobox', { name });
+    expect(list).toHaveClass('max-w-full');
+    expect(list.closest('label')).toHaveClass('min-w-0', 'max-w-full');
+  }
+});
