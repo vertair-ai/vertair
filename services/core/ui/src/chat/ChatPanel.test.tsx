@@ -28,7 +28,7 @@ describe('the Chat panel (REQ-01)', () => {
     const { panel } = await setup();
     const left = screen.getByRole('complementary', { name: 'Library' });
     expect(left).toContainElement(panel);
-    expect(within(left).getByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
+    expect(await within(left).findByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
   });
 
   it('offers start, send, interrupt and end session, and no send or interrupt before a session is open', async () => {
