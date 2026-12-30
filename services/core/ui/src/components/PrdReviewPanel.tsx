@@ -117,8 +117,8 @@ function Reshape({ reshape }: { reshape: ReshapeReview }) {
         <div className="flex min-w-0 flex-col gap-1">
           <h4 className="m-0 text-[13px] font-semibold">Requirements left out</h4>
           <ul aria-label="Requirements left out" className="m-0 flex list-none flex-col gap-2 p-0">
-            {reshape.leftOut.map((l) => (
-              <li key={`${l.specification} ${l.requirement}`} data-left-out={l.requirement} className="flex min-w-0 flex-col gap-1 break-words">
+            {reshape.leftOut.map((l, i) => (
+              <li key={`${i} ${l.specification} ${l.requirement}`} data-left-out={l.requirement} className="flex min-w-0 flex-col gap-1 break-words">
                 <span>
                   <span data-field="requirement" className="font-semibold">
                     {l.requirement}

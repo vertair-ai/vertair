@@ -290,6 +290,29 @@ describe('Reshape REQ-07: the parts of the panel', () => {
     expect(p.querySelector('[data-field="problem"]')).toHaveTextContent(PROBLEM);
   });
 
+  it('two left-out rows of one requirement: both show, each with its own reason and passage, and React warns of no equal keys', async () => {
+    const error = vi.spyOn(console, 'error');
+    try {
+      const entry = RESHAPE_MERGE.leftOut[0];
+      const other = { ...entry, reason: 'The import covers it.', passage: null };
+      feature({ leftOut: [entry, other] });
+      const p = await ready();
+      const rows = within(p).getByRole('list', { name: 'Requirements left out' }).querySelectorAll('[data-left-out="REQ-03"]');
+      expect(rows).toHaveLength(2);
+      expect(rows[0].querySelector('[data-field="specification"]')).toHaveTextContent(entry.specification);
+      expect(rows[0].querySelector('[data-field="reason"]')).toHaveTextContent(entry.reason);
+      expect(rows[0].querySelector('[data-field="passage"]')).toHaveTextContent(entry.passage!);
+      expect(rows[0].querySelector('[data-field="no-passage"]')).toBeNull();
+      expect(rows[1].querySelector('[data-field="specification"]')).toHaveTextContent(entry.specification);
+      expect(rows[1].querySelector('[data-field="reason"]')).toHaveTextContent(other.reason);
+      expect(rows[1].querySelector('[data-field="passage"]')).toBeNull();
+      expect(rows[1]).toHaveTextContent('No PRD passage');
+      expect(error.mock.calls.filter((c) => c.map(String).join(' ').includes('same key'))).toEqual([]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it('opens a feature document from its link', async () => {
     const { user } = feature();
     const p = await ready();
