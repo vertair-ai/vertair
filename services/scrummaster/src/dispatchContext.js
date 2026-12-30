@@ -80,7 +80,10 @@ function buildQuery(issue) {
   parts.push(clip(issue.acceptanceCriteria, FIELD_MAX_CHARS));
   if (issue.parent) parts.push(`parent ${issue.parent}`);
   if (issue.specificationLink) {
-    parts.push(`specification ${issue.specificationLink.artifactId} ${issue.specificationLink.requirementId}`);
+    // Features View REQ-02: an empty requirement is the whole specification,
+    // so the part names the specification alone, with no trailing space.
+    const { artifactId, requirementId } = issue.specificationLink;
+    parts.push(requirementId ? `specification ${artifactId} ${requirementId}` : `specification ${artifactId}`);
   }
   if (issue.artifactLinks && issue.artifactLinks.length > 0) parts.push(issue.artifactLinks.join(' '));
   return parts.filter(Boolean).join('\n').slice(0, QUERY_MAX_CHARS);
