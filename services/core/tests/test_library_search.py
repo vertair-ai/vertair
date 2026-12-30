@@ -603,13 +603,13 @@ def test_req08_two_statements_of_three_seconds_each_reach_the_work_item_limit(he
     client, other = held
     real_rows, finished = search._work_item_rows, []
 
-    def slow_rows(whole, words, limit):
+    def slow_rows(whole, words, number, limit):
         with transaction.atomic(), connection.cursor() as cursor:
             for _ in range(2):
                 search._limit_next_statement(limit)
                 cursor.execute('SELECT pg_sleep(3)')
                 finished.append(1)
-        return real_rows(whole, words, limit)
+        return real_rows(whole, words, number, limit)
 
     monkeypatch.setattr(search, '_work_item_rows', slow_rows)
     body, seconds = _timed(client)
@@ -647,7 +647,7 @@ def test_req08_a_file_that_cannot_be_read_gives_the_documents_group_its_error(li
 
 def test_req08_a_failed_query_gives_an_error_and_the_log_does_not_hold_the_searched_text(
         library, alice, monkeypatch, caplog):
-    monkeypatch.setattr(search, '_WORK_ITEMS', 'SELECT %s, %s nonsense {name_holds_every_word} '
+    monkeypatch.setattr(search, '_WORK_ITEMS', 'SELECT %s, %s, %s nonsense {name_holds_every_word} '
                                                '{body_holds_every_word} {decisions} {open_decisions} %s')
     with caplog.at_level(logging.DEBUG, logger='library.search'):
         body = answer(alice, 'marmots')
