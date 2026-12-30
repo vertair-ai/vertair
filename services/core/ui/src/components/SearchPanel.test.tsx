@@ -434,6 +434,35 @@ describe('REQ-07: the display', () => {
     expect(d).not.toHaveTextContent(/null/);
   });
 
+  test('a decision with a number shows "Decision N" first in its line of details, before the external key', async () => {
+    setup(`${TASKS}&search=14`, {
+      search: { ...ANSWER, decisions: { total: 1, results: [{ ...DECISION, external_key: 'ALPHA-3', decisionNumber: 14 }] } },
+    });
+    const decision = (await within(await panel()).findByRole('link', { name: 'Where do backups go?' })).closest('li')!;
+    const number = decision.querySelector('[data-field="decision_number"]')!;
+    expect(number.tagName).toBe('SPAN');
+    expect(number).toHaveTextContent(/^Decision 14$/);
+    expect(number.parentElement!.firstElementChild).toBe(number);
+    expect(number.nextElementSibling).toBe(decision.querySelector('[data-field="external_key"]'));
+  });
+
+  test('an item whose number is null, and one from a Core that sends no number, show no decision number', async () => {
+    setup(`${TASKS}&search=backup`, {
+      search: {
+        ...ANSWER,
+        decisions: { total: 1, results: [{ ...DECISION, decisionNumber: null }] },
+        workItems: { total: 1, results: [STORY] },
+      },
+    });
+    const d = await panel();
+    const decision = (await within(d).findByRole('link', { name: 'Where do backups go?' })).closest('li')!;
+    const story = within(d).getByRole('link', { name: 'Backup story' }).closest('li')!;
+    expect('decisionNumber' in STORY).toBe(false);
+    expect(decision.querySelector('[data-field="decision_number"]')).toBeNull();
+    expect(story.querySelector('[data-field="decision_number"]')).toBeNull();
+    expect(d).not.toHaveTextContent(/Decision \d/);
+  });
+
   test('the dialog is named Search, holds one labelled field, a submit button and Close, and only the results scroll', async () => {
     setup(`${TASKS}&search=backup`);
     const d = await panel();
