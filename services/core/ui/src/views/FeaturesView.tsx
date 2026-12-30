@@ -21,7 +21,7 @@ const GROUPS: { state: FeatureState; label: string }[] = [
 // The chosen group button: the shared button with its one background swapped, since two
 // background classes in one string are decided by the stylesheet's order, not the string's.
 const chosenButton = `${button.replace('bg-transparent', 'bg-inverse')} text-on-inverse`;
-const select = 'w-fit rounded-control border border-border bg-surface-sunken px-2 py-1';
+const select = 'w-fit max-w-full rounded-control border border-border bg-surface-sunken px-2 py-1';
 
 /** "3 of 5 stories done", "1 of 1 story done" or "No stories". */
 function storiesText({ done, total }: Feature['stories']): string {
@@ -145,7 +145,7 @@ export function FeaturesView({ route, go }: { route: FeaturesRoute; go: (next: R
         <>
           <div className="score-ui mb-4 flex flex-wrap items-end gap-4">
             {data.projects.length > 1 && project !== null && (
-              <label className="flex flex-col gap-1">
+              <label className="flex min-w-0 max-w-full flex-col gap-1">
                 Project
                 <select value={project} onChange={(e) => go({ view: 'features', project: e.target.value, group: route.group, replaced: route.replaced })} className={select}>
                   {data.projects.map((p) => (
@@ -154,7 +154,7 @@ export function FeaturesView({ route, go }: { route: FeaturesRoute; go: (next: R
                 </select>
               </label>
             )}
-            <label className="flex flex-col gap-1">
+            <label className="flex min-w-0 max-w-full flex-col gap-1">
               PRD
               <select value={prd ?? ''} onChange={(e) => set({ prd: e.target.value === '' ? undefined : e.target.value })} className={select}>
                 <option value="">All</option>

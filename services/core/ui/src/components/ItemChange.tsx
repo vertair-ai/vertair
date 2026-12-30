@@ -9,7 +9,7 @@ import { formatRoute } from '../route';
  * them). Each value is a choice from the item's own `choices`, with one "Save" that sends only what the person changed.
  */
 
-const field = 'h-8 rounded-control border border-border bg-surface-sunken px-2 text-[13px]';
+const field = 'h-8 max-w-full rounded-control border border-border bg-surface-sunken px-2 text-[13px]';
 const saveButton = 'h-8 rounded-control border border-border bg-transparent px-3 text-[13px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
 /** The values that decide whether a save starts or keeps back an agent. A new item's present values are both null. */
@@ -57,7 +57,7 @@ const valueOf = (v: string) => (v === '' ? null : v);
 
 function Select({ label, value, options, nobody = false, onChange }: { label: string; value: string | null; options: string[]; nobody?: boolean; onChange: (v: string | null) => void }) {
   return (
-    <label className="flex flex-col gap-1 text-[13px]">
+    <label className="flex min-w-0 max-w-full flex-col gap-1 text-[13px]">
       {label}
       <select value={optionOf(value)} onChange={(e) => onChange(valueOf(e.target.value))} className={field}>
         {nobody && <option value="">Nobody</option>}
@@ -166,7 +166,7 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
 
   return (
     <form aria-label="Change the status and assignees" onSubmit={save} className="flex flex-col gap-2">
-      <fieldset disabled={sending} className="m-0 flex flex-wrap gap-3 border-0 p-0">
+      <fieldset disabled={sending} className="m-0 flex min-w-0 flex-wrap gap-3 border-0 p-0">
         {statusShown && (
           <Select label="Status" value={chosen.status} options={optionsFor(choices.statuses, item.status, chosen.status)} onChange={(v) => choose('status', v ?? item.status, item.status)} />
         )}
@@ -355,8 +355,8 @@ function StoryFeature({ item, onChanged, onReread }: { item: WorkItemDetail; onC
       </p>
       {item.choices !== null && editing && (
         <form aria-label="Change the feature" onSubmit={save} className="flex flex-col gap-2">
-          <fieldset disabled={sending} className="m-0 flex flex-wrap items-end gap-3 border-0 p-0">
-            <label className="flex flex-col gap-1 text-[13px]">
+          <fieldset disabled={sending} className="m-0 flex min-w-0 flex-wrap items-end gap-3 border-0 p-0">
+            <label className="flex min-w-0 max-w-full flex-col gap-1 text-[13px]">
               Feature
               <select value={chosenId ?? ''} onChange={(e) => setChosen(e.target.value === '' ? null : e.target.value)} className={field}>
                 <FeatureOptions choices={choices} present={present} />

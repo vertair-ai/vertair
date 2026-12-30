@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { readWorkItem, type WorkItemDetail } from '../platform/workItems';
 import { mockApi, type Recorded } from '../testing/mockApi';
-import { agentSentence, ItemChange, ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT, LOST_TEXT, LOST_UNREAD_TEXT } from './ItemChange';
+import { agentSentence, ItemChange, ItemFeature, ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT, LOST_TEXT, LOST_UNREAD_TEXT } from './ItemChange';
 
 /** Act on a Work Item REQ-08 (the status and assignee control), REQ-04, REQ-09 and REQ-10, with canned answers in the shapes of Core's. */
 
@@ -342,5 +342,26 @@ describe('agentSentence', () => {
     ['a new item at proposed', v(null, null), v('proposed', 'coder')],
   ])('no sentence for %s', (_case, present, chosen) => {
     expect(agentSentence(present, chosen)).toBeNull();
+  });
+});
+
+describe('a long title in a list', () => {
+  it('keeps the status, agent and person lists, their labels and their fieldset no wider than the modal', () => {
+    setup(item());
+    for (const name of ['Status', 'Agent', 'Person']) {
+      expect(box(name)).toHaveClass('max-w-full');
+      expect(box(name).closest('label')).toHaveClass('min-w-0', 'max-w-full');
+      expect(box(name).closest('fieldset')).toHaveClass('min-w-0');
+    }
+  });
+
+  it('keeps the feature list, its label and its fieldset no wider than the modal', async () => {
+    mockApi();
+    const user = userEvent.setup();
+    render(<ItemFeature item={item({ type: 'story' })} onChanged={() => {}} onReread={() => {}} />);
+    await user.click(screen.getByRole('button', { name: 'Change feature' }));
+    expect(box('Feature')).toHaveClass('max-w-full');
+    expect(box('Feature').closest('label')).toHaveClass('min-w-0', 'max-w-full');
+    expect(box('Feature').closest('fieldset')).toHaveClass('min-w-0');
   });
 });

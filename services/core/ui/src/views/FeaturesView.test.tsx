@@ -314,3 +314,12 @@ test('it offers no drag, no due date, no percentage, no timeline and no control 
   expect(within(view).getAllByRole('checkbox')).toHaveLength(1);
   expect(within(view).getAllByRole('button').map((b) => b.textContent)).toEqual(['Planned 4', 'In progress 4', 'Delivered 3', 'List them']);
 });
+
+test('each list and its label may grow no wider than the view, so a long title stays inside a phone window', async () => {
+  await open();
+  for (const name of ['Project', 'PRD']) {
+    const list = screen.getByRole('combobox', { name });
+    expect(list).toHaveClass('max-w-full');
+    expect(list.closest('label')).toHaveClass('min-w-0', 'max-w-full');
+  }
+});

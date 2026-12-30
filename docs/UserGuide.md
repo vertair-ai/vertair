@@ -1005,7 +1005,7 @@ Click a feature's name to open its modal over the view. It shows, from the top:
 - Each cause of **Needs attention**, as "Blocked: `<item>`". Click the item to open it.
 - **Specification** and **PRD**. Each opens its document over the modal. A feature with no specification shows "No specification yet".
 - **Replaces** and **Replaced by**: the features that this one replaces, or that replace it. Click one to open it.
-- **Stories**: each counted story with its status, its subtasks and their statuses, its open decisions, its pull requests, and the verdict of its last check. Click a story, a subtask, a decision or a verdict to open that item over the modal.
+- **Stories**: each story, cancelled ones included, with its status, its subtasks and their statuses, its open decisions, its pull requests, and the verdict of its last check. Click a story, a subtask, a decision or a verdict to open that item over the modal.
 - The tokens that the feature's stories and their subtasks used: "Tokens: 120,000 input, 8,000 output, 15,000 cache write, 900,000 cache read." A planned row of a capability table shows no tokens.
 
 A change you save in an item's modal reads the feature again. **Close**, Escape or the browser's Back button closes the feature's modal.
