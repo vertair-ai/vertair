@@ -10,7 +10,8 @@ none while one is open.
 Feature View REQ-15: the task is made only when the linked document can
 become Delivered at that moment, a Feature Specification In Progress whose
 own basis passes or a governing Major-version PRD, not Delivered, the basis of
-whose Feature Specifications passes. ``story()`` gives the fixture's feature
+whose Feature Specifications passes. Reshape Features REQ-12: a replaced
+Feature Specification is left out of that basis. ``story()`` gives the fixture's feature
 the type and the status of the first case unless a test shapes its document
 itself. The tests with two database connections run with real transactions.
 
@@ -214,16 +215,46 @@ def test_req15_a_prd_whose_features_are_all_done_gets_one(audit_env, feature_sta
     assert len(delivered_tasks(moved)) == 1
 
 
+def replace(document: Artifact) -> None:
+    """``document`` superseded by a new document without a type."""
+    ArtifactSupersession.objects.create(superseding=new_document(type_=None), superseded=document, actor='tester')
+
+
 @pytest.mark.parametrize('replaced', [False, True])
 @pytest.mark.parametrize('feature_status', [None, STATUS_DELIVERED])
 def test_req15_a_prd_with_a_feature_without_a_story_gets_none(audit_env, feature_status, replaced):
+    """Reshape Features REQ-12: a replaced specification without a story no
+    longer holds its PRD back, so only the one that is not replaced gives
+    none."""
     prd, feature = governed_by_prd(audit_env, feature_status)
     finished(audit_env, new_document(prd=prd), 'Other feature')
     without = new_document(prd=prd)
     if replaced:
-        ArtifactSupersession.objects.create(superseding=new_document(type_=None), superseded=without,
-                                            actor='tester')
+        replace(without)
     moved = moved_to_done(audit_env, feature)
+    assert len(delivered_tasks(moved)) == (1 if replaced else 0)
+
+
+def test_req12_a_prd_whose_new_feature_is_done_and_whose_two_replaced_features_have_no_story_gets_one(
+        audit_env):
+    """Reshape Features REQ-12's Acceptance: the new feature has only done
+    stories, and the two old features it replaces have none."""
+    prd, new = governed_by_prd(audit_env, None)
+    for _ in range(2):
+        replace(new_document(prd=prd))
+    finished(audit_env, new, 'Earlier story of the new feature')
+    moved = moved_to_done(audit_env, new)
+    assert len(delivered_tasks(moved)) == 1
+
+
+def test_req12_a_prd_whose_every_feature_is_replaced_has_no_basis_and_gets_none(audit_env):
+    prd, feature = governed_by_prd(audit_env, None)
+    other = new_document(prd=prd)
+    finished(audit_env, other, 'Story of the other feature')
+    replace(feature)
+    replace(other)
+    moved = moved_to_done(audit_env, feature)
+    assert item(moved).status == 'done'
     assert delivered_tasks(moved) == []
 
 
