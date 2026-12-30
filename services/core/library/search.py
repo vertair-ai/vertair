@@ -143,7 +143,7 @@ WITH item_text AS MATERIALIZED (
     SELECT item.id, item.external_key, item.display_name, item.type, item.status, item.project, item.updated_at,
            item.decision_number,
            CASE WHEN item.id::text = %s OR lower(item.external_key COLLATE "C") = %s
-                     OR item.decision_number = %s::integer THEN 0
+                     OR %s::integer = item.decision_number THEN 0
                 WHEN {name_holds_every_word} THEN 1
                 WHEN {body_holds_every_word} THEN 2 END AS matched
     FROM work_item item JOIN item_text ON item_text.id = item.id
