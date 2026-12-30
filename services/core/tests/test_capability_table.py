@@ -9,6 +9,8 @@ for each line of REQ-07's Acceptance list.
 
 from __future__ import annotations
 
+import pytest
+
 from library.capability_table import read
 
 PRD = 'prds/work-in-the-ui/PRD.md'
@@ -272,3 +274,54 @@ def test_a_header_with_two_capability_cells_is_not_a_capability_table():
     text = ('| Capability | Capability owner | Classification | Detailed specification |\n'
             '|---|---|---|---|\n| Gate | Core | Required | `features/gate.md` |\n')
     assert 'no capability table' in read(text, PRD, [])['unreadable']
+
+
+# -- a line without a pipe below a table's rows (build audit F4) ----------
+
+def test_a_line_without_a_pipe_between_two_rows_is_a_row_of_one_cell_and_not_readable():
+    text = ('# PRD\n\n## Capabilities\n\n' + HEADER
+            + '| A | | Required | `features/a.md` |\n'
+            + 'B, Required, features/b.md\n'
+            + '| C | | Required | `features/c.md` |\n')
+    result = read(text, PRD, [])
+    assert result['planned'] == []
+    assert result['unreadable'] == "the capability table's row on line 8 has 1 cells and its header has 4"
+
+
+def test_a_line_without_a_pipe_directly_below_the_delimiter_is_a_row_of_one_cell():
+    text = '# PRD\n\n' + HEADER + 'B, Required, features/b.md\n'
+    assert 'row on line 5 has 1 cells' in read(text, PRD, [])['unreadable']
+
+
+@pytest.mark.parametrize('line', [
+    '## Next section',
+    '#',
+    '- a list item',
+    '* a list item',
+    '+ a list item',
+    '1. a numbered item',
+    '2) a numbered item',
+    '> a block quote',
+    '```',
+    '~~~',
+    '---',
+    '***',
+    '_ _ _',
+    '<!-- a comment -->',
+])
+def test_a_line_that_begins_another_block_ends_the_table(line):
+    text = ('# PRD\n\n' + HEADER
+            + '| Gate | | Required | `features/gate.md` |\n'
+            + line + '\n'
+            + 'Some text after it.\n')
+    result = read(text, PRD, [])
+    assert result['unreadable'] is None
+    assert _keys(result) == ['gate']
+
+
+def test_a_line_without_a_pipe_below_another_table_is_not_reported():
+    text = (_table(('Gate', '', 'Required', '`features/gate.md`'))
+            + '| Name | Value |\n| --- | --- |\n| a | 1 |\nB, Required, features/b.md\n')
+    result = read(text, PRD, [])
+    assert result['unreadable'] is None
+    assert _keys(result) == ['gate']

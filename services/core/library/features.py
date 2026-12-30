@@ -173,8 +173,11 @@ def _feature_name(text: str | None, path: str) -> str:
 
 # ------------------------------------------------------------------ state
 
-def _counted(stories) -> list[str]:
-    return [baseline for baseline in stories if baseline is not None and baseline != 'cancelled']
+def _counted(stories) -> list[str | None]:
+    """The counted members of ``stories``: every baseline but
+    ``cancelled``. A story whose status Core no longer knows (the baseline
+    None) counts, is not done and has left ``proposed``."""
+    return [baseline for baseline in stories if baseline != 'cancelled']
 
 
 def story_counts(stories) -> dict:
@@ -196,8 +199,9 @@ def feature_state(stories, status, has_document) -> tuple[str | None, str]:
       its feature link and is not deleted: the baseline of that story's
       status (``status_vocabulary.baseline_of``), such as ``'done'`` for a
       custom status whose baseline is ``done``. A story of the baseline
-      ``cancelled``, or whose status has no baseline (None), is not counted,
-      so a feature whose stories are all cancelled has no stories. A task or
+      ``cancelled`` is not counted, so a feature whose stories are all
+      cancelled has no stories. A story whose status has no baseline (None)
+      is counted as a story that has started and is not done. A task or
       a bug is never a member: the caller passes stories only.
     - ``status`` is the document's status, or None when it is empty.
     - ``has_document`` is false for a planned row of a capability table.
@@ -271,8 +275,9 @@ _BLOCKED_BASELINES = ('needs-clarification', 'failed')
 def counted_stories(feature_ids) -> dict:
     """Each feature's counted stories, by feature id, an empty list for a
     feature without one: the stories, of any project and not deleted, whose
-    specification link names it and whose status has a baseline other than
-    ``cancelled``, as ``feature_state`` counts them. Each story is ``{'id', 'name', 'project', 'baseline'}``,
+    specification link names it and whose status's baseline is not
+    ``cancelled``, as ``feature_state`` counts them; a status without a
+    baseline counts, with the baseline None. Each story is ``{'id', 'name', 'project', 'baseline'}``,
     oldest first. Two statements: the stories, and the custom statuses of
     their projects."""
     if not feature_ids:

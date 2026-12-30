@@ -18,7 +18,9 @@ A story assigned to ``quality-engineer-agent`` is reported as a check of
 another story, unless rule 1 applies. A story whose specification link names
 a document that is not a Feature Specification is reported with that
 document. A link that exists is never changed, so a second run writes
-nothing.
+nothing: the write passes ``only_if_none``, so a story that a person links
+while the fill runs keeps that link, and is reported as one that got a
+feature while the fill ran.
 
 Before each write ``work_item_changes.feature_refusal`` says whether the
 document may be chosen; a replaced specification or one of another project's
@@ -90,6 +92,7 @@ SEVERAL_IN_BRIEFS = 'the Build Briefs it links name several specifications: {nam
 BRIEF_UNREADABLE = 'the Build Brief {brief} cannot be read from main'
 REFUSED = 'rule {rule} finds {document}, which is not linked: {reason}'
 STORE_REFUSED = 'rule {rule} finds {document}, and the store refused the link: {reason}'
+GOT_FEATURE_MEANWHILE = 'it got a feature while the fill ran'
 
 # REQ-06: the records that can prove a feature shipped, by file name.
 RECORD_PATTERNS = ('RELEASE_NOTES*.md', '*DOC_VS_CODE_AUDIT*.md', 'BUILD_AUDIT*.md')
@@ -298,7 +301,10 @@ class Command(BaseCommand):
                 continue
             if apply:
                 try:
-                    store.set_story_feature(item.id, spec.id, actor=ACTOR)
+                    store.set_story_feature(item.id, spec.id, actor=ACTOR, only_if_none=True)
+                except store.StoryHasFeatureError:
+                    lines.append(self._line(item, GOT_FEATURE_MEANWHILE))
+                    continue
                 except (WriteGateRejectedError, store.ValidationError, store.UnresolvedArtifactError) as err:
                     lines.append(self._line(item, STORE_REFUSED.format(rule=rule, document=spec.label, reason=err)))
                     continue
@@ -458,7 +464,10 @@ class Command(BaseCommand):
     def _counted(own, would_link) -> set[str]:
         """The specifications with a counted story: those that the stories
         on record count (``features.counted_stories``), and those that a
-        story this run links, or would link, counts."""
+        story this run links, or would link, counts. The read of the record
+        comes after the writes, so a story that a person linked while the
+        fill ran counts for the feature it has now, and ``would_link`` does
+        not hold it."""
         stories_of = features.counted_stories([uuid.UUID(spec.id) for spec in own])
         out = {str(key) for key, stories in stories_of.items() if stories}
         projects = {item.project for items in would_link.values() for item in items}

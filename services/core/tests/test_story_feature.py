@@ -119,6 +119,35 @@ def test_none_for_a_story_without_a_link_writes_nothing(lib):
     assert stored(story) == before
 
 
+def test_only_if_none_writes_a_story_without_a_link_and_nothing_for_one_with_a_link(lib):
+    """REQ-05: the fill never changes a link that exists. With
+    ``only_if_none`` a story without a link is written as without it; a
+    story with a link raises ``StoryHasFeatureError`` and nothing is
+    written, whichever document is asked for."""
+    without, with_link = new_item(type='story'), new_item(type='story')
+    spec, other = document('features/one.md'), document('features/two.md')
+    store.set_story_feature(with_link, other.id, actor='alice')
+    OutboxEvent.objects.all().delete()
+    before = WorkItem.objects.get(id=without).updated_at
+
+    item = store.set_story_feature(without, spec.id, actor='feature-fill', only_if_none=True)
+
+    assert linked(without) == (str(spec.id), '')
+    assert feature_rows(without) == [(None, str(spec.id), 'feature-fill')]
+    [event] = updated_events(without)
+    assert event.payload == {'id': without, 'changed': ['feature']}
+    assert item.updated_at > before
+
+    kept = stored(with_link)
+    for document_id in (spec.id, other.id):
+        with pytest.raises(store.StoryHasFeatureError) as raised:
+            store.set_story_feature(with_link, document_id, actor='feature-fill', only_if_none=True)
+        assert raised.value.document_id == str(other.id)
+        assert stored(with_link) == kept
+    assert feature_rows(with_link) == [(None, str(other.id), 'alice')]
+    assert updated_events(with_link) == []
+
+
 def test_a_link_to_a_prd_is_replaced_and_its_id_is_the_old_value(lib):
     story = new_item(type='story')
     prd = document('PRD.md', PRD_TYPE)
