@@ -60,6 +60,7 @@ export function ReshapeForm({
   const busy = useRef(false);
   const live = useRef(true);
   const textField = useRef<HTMLTextAreaElement>(null);
+  const sendButton = useRef<HTMLButtonElement>(null);
   const done = useRef<HTMLParagraphElement>(null);
   const ids = useId();
   useEffect(() => {
@@ -71,6 +72,11 @@ export function ReshapeForm({
   useEffect(() => {
     if (task !== null) done.current?.focus();
   }, [task]);
+  useEffect(() => {
+    // The button is disabled while the request runs, so a browser takes the focus from it. After a refusal or a lost answer
+    // the keyboard goes on at the button, unless the person has moved the focus meanwhile.
+    if (notice !== null && !sending && document.activeElement === document.body) sendButton.current?.focus();
+  }, [notice, sending]);
 
   const blank = action === 'split' && text.trim() === '';
 
@@ -133,7 +139,7 @@ export function ReshapeForm({
             />
           </div>
           <div className="flex flex-wrap gap-2">
-            <button type="submit" disabled={sending || blank} className={button}>
+            <button ref={sendButton} type="submit" disabled={sending || blank} className={button}>
               {SUBMIT_LABELS[action]}
             </button>
             <button type="button" onClick={onCancel} className={button}>

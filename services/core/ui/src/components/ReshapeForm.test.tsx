@@ -180,6 +180,35 @@ describe('the keyboard and the width', () => {
     expect(within(form).getByRole('button', { name: 'Close' })).toHaveFocus();
   });
 
+  test.each([
+    ['a refusal', () => ({ status: 409, body: { error: 'FEATURES_OF_TWO_PRDS', message: 'They belong to two PRDs.' } })],
+    ['a lost answer', () => { throw new TypeError('Failed to fetch'); }],
+  ])('after %s the focus is on the button again, although a browser takes it from a disabled button', async (_, answer) => {
+    const { user, form, send } = setup('merge', {
+      reshape: () => {
+        // jsdom leaves the focus on a disabled button; a browser does not.
+        (document.activeElement as HTMLElement).blur();
+        return answer();
+      },
+    });
+    await user.click(send());
+    await within(form).findByRole('alert');
+    await waitFor(() => expect(send()).toHaveFocus());
+  });
+
+  test('a person who moved to another control while the request ran keeps the focus there', async () => {
+    const { user, form, text, send } = setup('merge', {
+      reshape: () => {
+        text().focus();
+        return { status: 409, body: { error: 'FEATURES_OF_TWO_PRDS', message: 'They belong to two PRDs.' } };
+      },
+    });
+    await user.click(send());
+    await within(form).findByRole('alert');
+    await waitFor(() => expect(send()).toBeEnabled());
+    expect(text()).toHaveFocus();
+  });
+
   test('a long name wraps inside the form at 360 pixels', () => {
     const long = 'A'.repeat(200);
     const { form } = setup('split', {}, [{ key: 'row-5', name: long }]);
