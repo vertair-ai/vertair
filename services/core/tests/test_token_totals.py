@@ -320,3 +320,59 @@ def test_3_6_the_lists_answer_is_the_same_byte_for_byte(lib):
     assert response.status_code == 200
     assert response.content == LIST_FIXTURE
     assert tokens_of(alice, LIST_SUBTASK)['item'] == total(1, 2, 3, 4, unknownSteps=1)
+
+
+# ---------------------------------------------------------------------------
+# Features View REQ-13: the sum of the story totals of many stories
+# ---------------------------------------------------------------------------
+
+def test_req13_the_sum_of_many_stories_is_the_sum_of_their_own_totals(lib):
+    first, (a, b) = story_with_subtasks(2)
+    second, (c,) = story_with_subtasks(1)
+    step(thread_of(first), counts(1, 2, 3, 4))
+    step(child_of(thread_of(a)), counts(10, 20, 30, 40))
+    step(thread_of(b), None)
+    step(thread_of(c), counts(100, 200, 300, 400, complete=False))
+    step(thread_of(second), counts(1000, 1000, 1000, 1000))
+
+    own = [token_totals.story_total(WorkItem.objects.get(id=item)) for item in (first, second)]
+    expected = {name: own[0][name] + own[1][name] for name in ZERO}
+    assert token_totals.stories_total([first, second]) == expected == total(1111, 1222, 1333, 1444, 2)
+
+
+def test_req13_a_step_counts_once_when_one_story_stands_below_another(lib):
+    upper, (subtask,) = story_with_subtasks(1)
+    lower = new_item(type='story')
+    # The parent is set directly: the test is of the sum, not of the write.
+    WorkItem.objects.filter(id=lower).update(parent_id=upper)
+    below = new_item(type='task', parentId=lower)
+    step(thread_of(upper), counts(1, 1, 1, 1))
+    step(thread_of(subtask), counts(2, 2, 2, 2))
+    step(thread_of(lower), counts(10, 10, 10, 10))
+    step(thread_of(below), counts(100, 100, 100, 100))
+
+    assert token_totals.stories_total([upper, lower]) == total(113, 113, 113, 113)
+    assert token_totals.stories_total([lower, upper, upper]) == total(113, 113, 113, 113)
+
+
+def test_req13_no_story_gives_zeros_without_a_query(lib):
+    with CaptureQueriesContext(connection) as captured:
+        assert token_totals.stories_total([]) == ZERO
+    assert len(captured.captured_queries) == 0
+
+
+def _stories_queries(n: int) -> int:
+    stories = []
+    for _ in range(n):
+        story, (subtask,) = story_with_subtasks(1)
+        thread = thread_of(subtask)
+        step(thread, counts(1, 1, 1, 1))
+        step(child_of(thread), counts(2, 2, 2, 2))
+        stories.append(story)
+    with CaptureQueriesContext(connection) as captured:
+        assert token_totals.stories_total(stories) == total(3 * n, 3 * n, 3 * n, 3 * n)
+    return len(captured.captured_queries)
+
+
+def test_req13_the_number_of_queries_is_the_same_for_2_and_for_20_stories(lib):
+    assert _stories_queries(2) == _stories_queries(20)

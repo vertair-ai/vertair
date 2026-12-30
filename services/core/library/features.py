@@ -1,7 +1,9 @@
 """
-The features of a project — Features View REQ-08 (the list), REQ-09.
+The features of a project — Features View REQ-08, REQ-09, and Core's part
+of REQ-13.
 
   GET /api/features?project=<name>   the list
+  GET /api/features/<key>            one feature (``read_feature``)
 
 A *feature* is a document of the type Feature Specification in the
 project's library repository, replaced ones included, or a planned row of a
@@ -31,6 +33,20 @@ number too: the counted stories, the custom statuses, the subtasks and
 theirs, the open markers, the links of open decisions, those of
 ``acceptance.current_checks``, and one for the releases.
 
+**The single read** answers with the feature as the list gives it, built by
+the same code (``_features_of``), and adds ``stateReason``, ``causes``,
+``storyList``, ``tokens``, ``replaces`` and ``replacedBy``
+(``feature_details``). Its key is the one of the list: a Feature
+Specification's id, or ``<PRD id>:<name>`` for a planned row. The document
+of the key names the project, by the repository of its record; a key that
+the list of that project does not hold answers 404. Its statements are a
+fixed number too: those of the list, one for the key's document, and those
+of ``feature_details``: the linked stories, their subtasks, the open
+decisions that affect a story, the pull requests, those of
+``acceptance.current_checks``, those of ``token_totals.stories_total``, which
+depend on the depth of the tree and not on its width, and one for the
+supersession links.
+
 The access rule is that of every library read (``library_view``): a
 signed-in library account, else 401; any method but GET answers 405.
 """
@@ -39,16 +55,21 @@ from __future__ import annotations
 
 import posixpath
 import re
+import uuid
 
 from django.conf import settings
+from django.db.models import Q
 from django.http import JsonResponse
 
 from artifacts.models import FEATURE_TYPE, PRD_TYPE, STATUS_DELIVERED, Artifact, ArtifactSupersession
-from workitems import acceptance, parking, registry
-from workitems.models import ProjectStatusConfig, WorkItem, WorkItemLink, WorkItemReleaseDetail
+from workitems import acceptance, parking, registry, token_totals
+from workitems.models import (
+    ProjectStatusConfig, WorkItem, WorkItemArtifact, WorkItemLink, WorkItemReleaseDetail,
+)
 from workitems.release_check import UNSETTLED
 from workitems.releases import parse_version
 from workitems.status_vocabulary import baseline_of
+from workitems.store import normalize_reference
 
 from . import capability_table, gitrepo
 from .decision_state import open_decisions
@@ -58,7 +79,7 @@ from .views import library_view
 from .work_items import _document, _governing_documents
 
 __all__ = ['read_main', 'feature_state', 'story_counts', 'counted_stories', 'feature_causes', 'shipped_in',
-           'read_marks', 'list_features']
+           'read_marks', 'list_features', 'feature_details', 'read_feature']
 
 STATE_PLANNED = 'planned'
 STATE_IN_PROGRESS = 'in-progress'
@@ -422,6 +443,13 @@ def _sort_key(title: str | None, name: str, key: str) -> tuple:
 def features_of(project: str) -> dict:
     """The body of REQ-08's list for a project that has a library repository,
     without ``projects`` and ``project``."""
+    return _features_of(project)[0]
+
+
+def _features_of(project: str) -> tuple[dict, dict]:
+    """``features_of``'s body, and what the single read adds to one of its
+    features, by key: ``reasons``, each feature's ``stateReason``, and
+    ``causes``, each Feature Specification's causes (``feature_causes``)."""
     repo = project_repository(project)
     records = list(Artifact.objects.filter(file__startswith=repo.record_path(''),
                                            document_type_id__in=(PRD_TYPE, FEATURE_TYPE))
@@ -448,9 +476,10 @@ def features_of(project: str) -> dict:
     baselines = _story_baselines([s.id for s in specifications])
     marks = read_marks([s.id for s in specifications])
     features = []
+    reasons = {}
     for spec in specifications:
         stories = baselines.get(spec.id, [])
-        state, _reason = feature_state(stories, spec.status, True)
+        state, reasons[str(spec.id)] = feature_state(stories, spec.status, True)
         feature = {
             'key': str(spec.id),
             'name': _feature_name(texts.get(relative[spec.id]), relative[spec.id]),
@@ -479,9 +508,10 @@ def features_of(project: str) -> dict:
             unreadable.append({'prd': str(prd.id), 'reason': table['unreadable']})
             continue
         for planned in table['planned']:
-            state, _reason = feature_state([], None, False)
+            state, reason = feature_state([], None, False)
             feature = {'key': f'{prd.id}:{planned["key_name"]}', 'name': planned['name'], 'document': None,
                        'prd': str(prd.id), 'state': state, 'stories': story_counts([])}
+            reasons[feature['key']] = reason
             feature.update(_marks(feature, marks))
             feature['replaced'] = False
             features.append(feature)
@@ -494,8 +524,9 @@ def features_of(project: str) -> dict:
     titles = {p['id']: p['title'] for p in prd_entries}
     features.sort(key=lambda f: _sort_key(titles.get(f['prd']) if f['prd'] else None, f['name'], f['key']))
 
-    return {'prds': prd_entries, 'features': features, 'unreadable': unreadable,
+    body = {'prds': prd_entries, 'features': features, 'unreadable': unreadable,
             'storiesWithoutFeature': _stories_without_feature(project)}
+    return body, {'reasons': reasons, 'causes': marks['causes']}
 
 
 @library_view(['GET'])
@@ -512,3 +543,127 @@ def list_features(request, caller):
         return JsonResponse({'projects': projects, 'project': None, 'prds': [], 'features': [], 'unreadable': [],
                              'storiesWithoutFeature': 0})
     return JsonResponse({'projects': projects, 'project': project, **features_of(project)})
+
+
+# ------------------------------------------------------------ single read
+
+def _story_list(document_id) -> list[dict]:
+    """``storyList`` of REQ-08: each story, of any project and not deleted,
+    whose specification link names the document, cancelled ones included,
+    oldest first. A subtask is a live work item whose parent is the story;
+    a cancelled one shows with its status. ``decisions`` are the open
+    decisions with a link of a type in ``AFFECTS_LINKS`` to the story.
+    ``pullRequests`` are the ``pull_request`` associations of the story and
+    of its subtasks, each address once (``store.normalize_reference``), in
+    the order they were recorded. ``check`` is the story's current check
+    (``acceptance.current_checks``). The statements are the same for any
+    number of stories and subtasks."""
+    stories = list(WorkItem.objects.filter(type='story', specification_link__artifact_id=document_id)
+                   .order_by('created_at', 'id').values_list('id', 'display_name', 'status'))
+    if not stories:
+        return []
+    story_ids = [item_id for item_id, _, _ in stories]
+    subtasks = {}
+    parent_of = {item_id: item_id for item_id in story_ids}
+    for item_id, parent_id, name, status in (WorkItem.objects.filter(parent_id__in=story_ids)
+                                             .order_by('created_at', 'id')
+                                             .values_list('id', 'parent_id', 'display_name', 'status')):
+        subtasks.setdefault(parent_id, []).append({'id': str(item_id), 'name': name, 'status': status})
+        parent_of.setdefault(item_id, parent_id)
+    decisions = {}
+    for story_id, decision_id, name in (WorkItemLink.objects
+                                        .filter(to_work_item_id__in=story_ids, link_type__in=AFFECTS_LINKS,
+                                                from_work_item_id__in=open_decisions().values('id'))
+                                        .order_by('from_work_item__created_at', 'from_work_item_id')
+                                        .values_list('to_work_item_id', 'from_work_item_id',
+                                                     'from_work_item__display_name')):
+        entries = decisions.setdefault(story_id, {})
+        entries.setdefault(str(decision_id), {'id': str(decision_id), 'name': name})
+    pull_requests = {}
+    for item_id, reference in (WorkItemArtifact.objects
+                               .filter(work_item_id__in=list(parent_of), artifact_type='pull_request')
+                               .order_by('created_at', 'id').values_list('work_item_id', 'reference')):
+        entries = pull_requests.setdefault(parent_of[item_id], {})
+        entries.setdefault(normalize_reference(reference), {'url': reference})
+    checks = acceptance.current_checks(story_ids)
+
+    def check_of(story_id):
+        check = checks.get(story_id)
+        return None if check is None else {'id': str(check.id), 'verdict': check.verdict}
+
+    return [{'id': str(item_id), 'name': name, 'status': status, 'subtasks': subtasks.get(item_id, []),
+             'decisions': list(decisions.get(item_id, {}).values()),
+             'pullRequests': list(pull_requests.get(item_id, {}).values()), 'check': check_of(item_id)}
+            for item_id, name, status in stories]
+
+
+def _supersessions(document_id, listed: dict) -> tuple[list[dict], list[dict]]:
+    """``replaces`` and ``replacedBy``: the documents that the supersession
+    links name on either side of this one, as ``key`` and ``name``, and only
+    those that ``listed``, the list's features by key, holds. One
+    statement."""
+    replaces, replaced_by = [], []
+    for superseding, superseded in (ArtifactSupersession.objects
+                                    .filter(Q(superseding_id=document_id) | Q(superseded_id=document_id))
+                                    .order_by('id').values_list('superseding_id', 'superseded_id')):
+        if superseding == superseded:
+            continue
+        mine = superseding == document_id
+        other = listed.get(str(superseded if mine else superseding))
+        if other is None:
+            continue
+        entry = {'key': other['key'], 'name': other['name']}
+        target = replaces if mine else replaced_by
+        if entry not in target:
+            target.append(entry)
+    return replaces, replaced_by
+
+
+def feature_details(feature: dict, listed: dict, extra: dict) -> dict:
+    """What the single read adds to ``feature``, one of the list's features
+    (REQ-08). ``listed`` is the list's features by key, and ``extra`` what
+    ``_features_of`` gives beside the body. A planned row has no stories,
+    no causes, no tokens and no supersession links."""
+    key = feature['key']
+    details = {'stateReason': extra['reasons'][key], 'causes': [], 'storyList': [], 'tokens': None,
+               'replaces': [], 'replacedBy': []}
+    if feature['document'] is None:
+        return details
+    document_id = uuid.UUID(key)
+    story_list = _story_list(document_id)
+    replaces, replaced_by = _supersessions(document_id, listed)
+    details.update({
+        'causes': extra['causes'].get(key, []),
+        'storyList': story_list,
+        'tokens': token_totals.stories_total([uuid.UUID(story['id']) for story in story_list]),
+        'replaces': replaces,
+        'replacedBy': replaced_by,
+    })
+    return details
+
+
+def _project_of(key: str) -> str | None:
+    """The project whose list may hold the key: that of the repository of the
+    key's document, the Feature Specification or, for a planned row, its
+    PRD. None when the key names no document of a library repository."""
+    try:
+        document_id = uuid.UUID(key.split(':', 1)[0])
+    except ValueError:
+        return None
+    record = Artifact.objects.filter(id=document_id).first()
+    parts = gitrepo.split_record_path(record.path) if record is not None else None
+    if parts is None or parts[0] not in library_projects():
+        return None
+    return parts[0]
+
+
+@library_view(['GET'])
+def read_feature(request, caller, key: str):
+    project = _project_of(key)
+    if project is not None:
+        body, extra = _features_of(project)
+        listed = {feature['key']: feature for feature in body['features']}
+        feature = listed.get(key)
+        if feature is not None:
+            return JsonResponse({**feature, **feature_details(feature, listed, extra)})
+    return JsonResponse({'error': f'no feature {key!r}'}, status=404)
