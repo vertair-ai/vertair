@@ -3,8 +3,9 @@
 // and edits a draft a person sent back (New PRD REQ-07), and the Adjudicating
 // Agent records a relayed answer and an outside session's decision (Decision
 // Card REQ-11) and finds the requester when no version item is above (New PRD
-// REQ-07). A test reads the section the agent follows for that step, so a rule
-// in the wrong place fails.
+// REQ-07). The Drafting Agent also merges and splits features (Reshape Features
+// REQ-04, REQ-13). A test reads the section the agent follows for that step, so
+// a rule in the wrong place fails.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -113,7 +114,7 @@ test('drafting: a sent-back task\'s prompt has its description under TICKET CONT
 
 test('drafting: each task of a requested PRD matches exactly one row of the dispatch table (New PRD REQ-07)', () => {
   const rows = dispatchRows();
-  assert.equal(Object.keys(rows).length, 13, 'the table has its thirteen rows');
+  assert.equal(Object.keys(rows).length, 14, 'the table has its fourteen rows');
   // The drafting task has a parent, the step item, and the name
   // `Draft Major-version PRD: <title>`: no row for a parentless task or for a
   // display-name prefix takes it.
@@ -137,6 +138,92 @@ test('drafting: each task of a requested PRD matches exactly one row of the disp
   // that task to Apply a replacement.
   assert.match(rows['Apply a replacement'], /^The description's first line is `Question key: <uuid>`/);
   assert.match(rows['Edit a document'], /^The description's first line is not `Question key: <uuid>`, and /);
+});
+
+// The first lines of the descriptions Core writes: a reshape drafting task
+// (Reshape Features REQ-03), a PRD request's drafting task, and a version's.
+const RESHAPE = request => `Produced type: Feature Specification\nRequest: ${request}\nFolder: vertair-source/prds/work-in-the-ui/features\nGoverning PRD: 5b0c | vertair-source/prds/work-in-the-ui/PRD.md\n- Feature: billing | vertair-source/prds/work-in-the-ui/features/billing.md\n- Feature: export | no document\n\nThe person gave no further text.`;
+const PRD_REQUEST = 'Produced type: Major-version PRD\nTitle: Work in the UI\nFolder: vertair-source/prds/work-in-the-ui\n\nA brief.';
+const VERSION_TASK = 'Produced type: Major-version PRD\nFolder: vertair-source/prds/v12';
+
+test('drafting: the merge-or-split row comes directly before Create a document and is recognised by the second description line (Reshape Features REQ-13)', () => {
+  const rows = dispatchRows();
+  const names = Object.keys(rows);
+  assert.equal(names.indexOf('Merge or split features') + 1, names.indexOf('Create a document'), 'the new row stands directly before Create a document');
+  const recognise = rows['Merge or split features'];
+  assert.match(recognise, /^A step entry under `## LIFECYCLE ENTRY`, and the description's second line starts with `Request: `\./);
+  assert.match(recognise, /A sent-back task has its description under `## TICKET CONTEXT`, and matches there too$/);
+  const line = fs.readFileSync(path.join(dir, DRAFTING), 'utf8').split('\n').find(l => l.startsWith('| Merge or split features |'));
+  assert.match(line, /\| \[Merging or splitting features\]\(#merging-or-splitting-features\) \|$/);
+});
+
+test('drafting: a merge task and a split task take the new row first; a PRD request and a version\'s drafting task do not (Reshape Features REQ-13)', () => {
+  const rows = dispatchRows();
+  const names = Object.keys(rows);
+  const second = text => text.split('\n')[1];
+  const isReshape = text => second(text).startsWith('Request: ');
+  // Each row before the new one needs no parent, a display-name prefix, an
+  // "Open ..." lifecycle entry or a first line `Question key:`. A reshape
+  // drafting task has the step item as parent, the name
+  // `Draft Feature Specification: <title>`, a step entry, and a first line
+  // `Produced type:`, so none of them takes it.
+  const name = 'Draft Feature Specification: Merge Billing + Export';
+  for (const row of names.slice(0, names.indexOf('Merge or split features'))) {
+    const recognise = rows[row];
+    const prefix = recognise.match(/^The display name starts with `([^`]+)`$/);
+    const taken = /^No parent/.test(recognise) ? false
+      : prefix ? name.startsWith(prefix[1])
+      : /says this is an `"Open (version|feature)"` task$/.test(recognise) ? false
+      : /^The description's first line is `Question key: <uuid>`/.test(recognise) ? RESHAPE('merge').startsWith('Question key: ')
+      : assert.fail(`${row} is read`);
+    assert.equal(taken, false, `${row} does not take a reshape drafting task`);
+  }
+  for (const request of ['merge', 'split']) assert.ok(isReshape(RESHAPE(request)), `a ${request} task matches the new row`);
+  // A PRD request's and a version's drafting task fail the new row's second
+  // line, so they reach Create a document as before.
+  assert.ok(!isReshape(PRD_REQUEST), 'a PRD request does not match the new row');
+  assert.ok(!isReshape(VERSION_TASK), 'a version\'s drafting task does not match the new row');
+  assert.match(rows['Create a document'], /^A step entry under `## LIFECYCLE ENTRY`, and either the document does not exist yet/);
+});
+
+test('drafting: the merge-or-split section gives its six steps in order (Reshape Features REQ-04, REQ-13)', () => {
+  const step = part(DRAFTING, '## Merging or Splitting Features', '## Editing a Document');
+  const order = ['1. **Read** the PRD, every old specification and the person\'s text', '2. **Write the files.**', '3. **Fill the header rows**', '4. **List where each old requirement went.**', '5. **Merge, link, and set no status.**', '6. **Ask, and stop,**'].map(s => step.indexOf(s));
+  assert.ok(order.every((at, i) => at !== -1 && (i === 0 || order[i - 1] < at)), 'the six steps stand in the order of REQ-13');
+  assert.match(step, /Request: merge Folder: vertair-source\/prds\/work-in-the-ui\/features Governing PRD: <PRD id> \| vertair-source\/prds\/work-in-the-ui\/PRD\.md - Feature: <key> \| vertair-source\/prds\/work-in-the-ui\/features\/billing\.md - Feature: <key> \| no document/);
+  assert.match(step, /Write exactly one file for a merge, and two or more for a split\. Give each a file name that ends in `\.md` and that no file in that folder has/);
+  assert.match(step, /You MUST NOT change an old specification or the PRD/);
+  assert.match(step, /`Governing PRD` included/);
+  assert.match(step, /Claim every identifier `GOAL-<n>`, `SUCCESS-<n>` and `AC-<n>` that an old specification claims in its `Supports` header row or its line `Claims PRD acceptance criteria`/);
+  assert.match(step, /section with the heading `Where the old requirements went`, with exactly one table/);
+  assert.match(step, /\| Old specification \| Requirement \| Where it went \| Reason and PRD passage \| \| --- \| --- \| --- \| --- \| \| \[Billing\]\(billing\.md\) \| REQ-01 \| REQ-01, REQ-02 \| \| \| \[Billing\]\(billing\.md\) \| REQ-02 \| Left out \| The export replaces it\. PRD: "Each invoice is printed\." \|/);
+  assert.match(step, /Leave a requirement out only when the person's text or a contradiction asks for it/);
+  assert.match(step, /no `documentTypes` and no `governingPrds`/);
+  assert.match(step, /You MUST NOT give a new document a type, a governing PRD in Core or a status: make no metadata call on it, and skip \[Setting a status\]\(#setting-a-status\)/);
+  assert.match(step, /Send `add-artifact-link` with `--work-item` the step item \(your task's parent\) and `--artifact` each new document's id/);
+  assert.match(step, /when the PRD would lose a requirement, or when the split is not clear: ask your question as \[Raising a question\]\(#raising-a-question\) says, and stop/);
+  assert.match(step, /You MUST write no story, brief or decision for the request/);
+});
+
+test('drafting: a sent-back merge or split follows the section again, and fewer documents changes nothing (Reshape Features REQ-04, REQ-13)', () => {
+  const step = part(DRAFTING, '### A sent-back drafting task', '## Applying a Replacement');
+  assert.match(step, /A task that \[Merging or splitting features\]\(#merging-or-splitting-features\) takes follows that section again, on the documents that the newest comment names/);
+  assert.match(step, /edit those documents as the comment asks and merge them again/);
+  assert.match(step, /For a split, you may add a document when the comment asks for that/);
+  assert.match(step, /you MUST NOT promise to take a document away/);
+  assert.match(step, /When the comment asks for fewer documents, change nothing: report `completed`, and say in its text that the person must close the review and request the split again/);
+});
+
+test('drafting: the delivery check skips a specification that Core reports as superseded (Reshape Features REQ-12, REQ-13)', () => {
+  const step = part(DRAFTING, '2. **Each PRD that governs F.**', '3. **The status call.**');
+  const [find, skip, set] = ['Find every Feature that PRD governs', 'Skip each of those Features that Core reports as superseded', 'Set the PRD Delivered'].map(s => step.indexOf(s));
+  assert.ok(find !== -1 && find < skip && skip < set, 'the skip stands between finding the Features and setting the PRD');
+  assert.match(step, /has an entry in `supersededBy`/);
+});
+
+test('drafting: the pinned hash names Reshape Features REQ-13 (Reshape Features REQ-13)', () => {
+  const fixture = JSON.parse(fs.readFileSync(path.join(dir, '..', 'test', 'fixtures', 'role-files-058ea63.json'), 'utf8'));
+  assert.match(fixture.carried[DRAFTING], /; Reshape Features REQ-13 then added the merge and the split of features, and the delivery check that skips a replaced specification$/);
 });
 
 test('adjudicating: without a version item, the requester is the first actor of the topmost step item (New PRD REQ-07)', () => {
