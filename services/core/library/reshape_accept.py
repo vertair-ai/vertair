@@ -20,11 +20,14 @@ with one call of ``lock_records``, the PRD, the old and the new documents.
 The link between the review task and the drafting task, the assignee and
 everything that rows 2 to 12 decide are read after these locks.
 
-**Not built yet.** The writes of REQ-09 belong to the tracks D2 and D3 of
-the brief: until then ``accept`` raises ``NotImplementedError`` after its
-last check. No route calls this module yet; track E will call it from
-``prd_reviews.py``. That module will import this one, so this one imports
-``prd_reviews`` inside the functions that use it.
+**The writes.** After the last check, ``_write`` makes writes 1 to 3 of
+REQ-09 in the same transaction, with the person as actor: the metadata of
+each new document, the stories' links of REQ-11, and the review task to
+``done``. A failure of any of them rolls every write back. Track D3 adds
+write 4, the commit on ``main`` and its announcement, after them. No route
+calls ``accept`` until track E calls it from ``prd_reviews.py``. That module
+will import this one, so this one imports ``prd_reviews`` inside the
+functions that use it.
 
 Every text that is compared is read from ``main`` with ``features.read_main``.
 Core does not ask Memory here: the library is locked in that time.
@@ -38,9 +41,11 @@ from dataclasses import dataclass, field
 
 from django.db import transaction
 
-from artifacts.models import FEATURE_TYPE, Artifact, ArtifactSupersession, lock_records
-from workitems import write_gate
-from workitems.models import WorkItem, WorkItemArtifactLink
+from artifacts.models import (
+    CALLER_PERSON, FEATURE_TYPE, Artifact, ArtifactSupersession, apply_metadata, lock_records,
+)
+from workitems import store, write_gate
+from workitems.models import WorkItem, WorkItemArtifactLink, WorkItemSpecificationLink
 from workitems.prd_review import STOPPED_BASELINES
 
 from . import feature_requests, gitrepo, reshape_draft
@@ -53,6 +58,10 @@ __all__ = ['Refusal', 'Judgement', 'judge', 'accept']
 ORIGIN = write_gate.Origins.ADMIN_UI
 DONE = 'done'
 MARKDOWN = '.md'
+DRAFT = 'Draft'
+STORY = 'story'
+# REQ-11, word for word: the comment on a story of a split without one target.
+SPLIT_COMMENT = "This story's feature was split. Choose its new feature."
 
 # Row 8: its codes in the order of the row. When features fail with
 # different codes, the one that stands first answers.
@@ -353,9 +362,22 @@ def _accepted(request, documents) -> bool:
     return bool(documents) and all(document.document_type_id == FEATURE_TYPE for document in documents)
 
 
-def _checks(review_id, caller) -> Judgement | None:
+@dataclass(frozen=True)
+class Passed:
+    """What ``_checks`` hands to the writes, read under its locks: the
+    drafting task, the review task, the request, the locked stories that
+    link an old specification (deleted ones and other types included), and
+    the ``Judgement``."""
+    drafting: WorkItem
+    review: WorkItem
+    request: object
+    linked_items: list
+    judgement: Judgement
+
+
+def _checks(review_id, caller) -> Passed | None:
     """The row locks in the order of REQ-08, then rows 2 to 12. Returns
-    None for row 2, else the ``Judgement`` of a draft that passes."""
+    None for row 2, else what a draft that passes gives the writes."""
     from . import prd_reviews  # that module will import this one
 
     if _uuid_or_none(review_id) is None:
@@ -368,8 +390,9 @@ def _checks(review_id, caller) -> Judgement | None:
         raise prd_reviews._malformed('The action accept is only for the review of a feature draft.')
     old_ids = _old_ids(request)
     # The stories that link an old specification, in the order of their ids.
-    list(WorkItem.all_objects.select_for_update(of=('self',))
-         .filter(specification_link__artifact_id__in=old_ids).order_by('id').only('id'))
+    linked_items = list(WorkItem.all_objects.select_for_update(of=('self',))
+                        .filter(specification_link__artifact_id__in=old_ids).order_by('id')
+                        .only('id', 'type', 'deleted_at'))
     linked = [document.id for document in _step_documents(request.step.id)]
     # The PRD, the old and the new documents, with one call.
     lock_records([_uuid_or_none(request.prd_id), *old_ids, *linked])
@@ -399,19 +422,68 @@ def _checks(review_id, caller) -> Judgement | None:
     judgement = judge(drafting, request)
     if judgement.refusal is not None:
         raise judgement.refusal.refused()
-    return judgement
+    return Passed(drafting, review, request, linked_items, judgement)
+
+
+def _target(request, story_link, old_paths, new_ids, comparison):
+    """REQ-11: the new document of one story, or None for a story of a
+    split whose old requirement did not go to exactly one new document.
+    ``old_paths`` gives each old specification's path by its id, and
+    ``new_ids`` each new document's id by its path. A merge has one new
+    document (row 7)."""
+    if request.action == feature_requests.MERGE:
+        [only] = new_ids.values()
+        return only
+    match = reshape_draft._REQ_ID.match((story_link.requirement_id or '').strip())
+    old_path = old_paths.get(story_link.artifact_id)
+    if match is None or old_path is None:
+        return None
+    paths = (comparison.targets if comparison is not None else {}).get((old_path, int(match.group(1))), [])
+    return new_ids.get(paths[0]) if len(paths) == 1 else None
+
+
+def _write(passed: Passed, caller) -> None:
+    """Writes 1 to 3 of REQ-09, in the caller's transaction, with the
+    person as actor. A ``MetadataRefused`` is not caught: the checks have
+    excluded it, so it is a fault and rolls everything back."""
+    request, judgement = passed.request, passed.judgement
+    actor = caller.username
+    repo = project_repository(passed.drafting.project)
+    old_ids = _old_ids(request)
+
+    # Write 1: the documents.
+    for document in judgement.documents:
+        apply_metadata(document.id, actor=actor, caller=CALLER_PERSON, document_type=FEATURE_TYPE, status=DRAFT,
+                       governing_prd=request.prd_id, supersedes=old_ids)
+
+    # Write 2: the stories. A deleted story and an item that is no story
+    # keep their link; the old requirement is read before the change.
+    stories = [item.id for item in passed.linked_items if item.deleted_at is None and item.type == STORY]
+    links = {link.work_item_id: link for link in WorkItemSpecificationLink.objects.filter(work_item_id__in=stories)}
+    old_paths = {record.id: _relative(record, repo) for record in judgement.old.values()}
+    new_ids = {_relative(document, repo): document.id for document in judgement.documents}
+    for story_id in stories:
+        link = links.get(story_id)
+        if link is None:
+            continue
+        target = _target(request, link, old_paths, new_ids, judgement.comparison)
+        store.set_story_feature(story_id, target, actor=actor, origin=ORIGIN)
+        if target is None:
+            store.append_comment(story_id, actor, SPLIT_COMMENT, origin=ORIGIN)
+
+    # Write 3: the review task. The step item closes by Core's parent rule.
+    store.transition_status(passed.review.id, DONE, actor=actor, origin=ORIGIN)
 
 
 def accept(review_id, caller) -> None:
     """REQ-08: the library's lock, one transaction inside it, the row
-    locks, then rows 2 to 12. ``caller`` is the person, with a
-    ``username``. A refusal is raised as ``prd_reviews.Refused`` and rolls
-    the transaction back. Row 2 returns without a write."""
+    locks, then rows 2 to 12, then writes 1 to 3 of REQ-09 in the same
+    transaction. ``caller`` is the person, with a ``username``. A refusal is
+    raised as ``prd_reviews.Refused`` and rolls the transaction back. Row 2
+    returns without a write."""
     with gitrepo.git_lock():
         with transaction.atomic():
-            judgement = _checks(review_id, caller)
-            if judgement is None:
+            passed = _checks(review_id, caller)
+            if passed is None:
                 return
-            raise NotImplementedError(
-                'Every check of the acceptance passed, but its writes are not built yet: track D2 of the '
-                'Reshape Features brief adds them.')
+            _write(passed, caller)
