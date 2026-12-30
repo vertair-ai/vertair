@@ -269,6 +269,31 @@ describe('one group at a time below 768 pixels', () => {
     expect(group('in-progress')).not.toHaveClass('hidden');
   });
 
+  test('at each choice the pressed button has one background, bg-inverse, with text-on-inverse, and the others have no bg-inverse', async () => {
+    const { user } = await open();
+    const buttons = within(screen.getByRole('group', { name: 'Group' }));
+    const names = ['Planned 4', 'In progress 3', 'Delivered 3'];
+    const check = (chosen: string) => {
+      for (const name of names) {
+        const b = buttons.getByRole('button', { name });
+        if (name === chosen) {
+          expect(b).toHaveAttribute('aria-pressed', 'true');
+          expect(b).toHaveClass('bg-inverse', 'text-on-inverse', 'h-8', 'border', 'border-border', 'focus-visible:ring-2');
+          expect(b).not.toHaveClass('bg-transparent');
+        } else {
+          expect(b).toHaveAttribute('aria-pressed', 'false');
+          expect(b).not.toHaveClass('bg-inverse');
+        }
+      }
+    };
+    check('In progress 3');
+    for (const name of ['Planned 4', 'Delivered 3', 'In progress 3']) {
+      await user.click(buttons.getByRole('button', { name }));
+      await waitFor(() => expect(buttons.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true'));
+      check(name);
+    }
+  });
+
   test('a link with a group shows that group, and an unknown group shows the default', async () => {
     await open('#/features?group=delivered');
     expect(group('delivered')).not.toHaveClass('hidden');

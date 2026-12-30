@@ -317,7 +317,7 @@ export function FeatureModal({ featureKey, route, covered, onClose }: { featureK
         className="flex max-h-full w-full max-w-[760px] flex-col gap-4 overflow-y-auto rounded-container border border-border bg-surface p-4 outline-none [box-shadow:var(--shadow-dialog)] sm:p-5"
       >
         <div className="flex items-start justify-between gap-4">
-          <h2 id="feature-title" className="score-title m-0 break-words">
+          <h2 id="feature-title" className="score-title m-0 min-w-0 break-words">
             {title}
           </h2>
           <button type="button" onClick={onClose} className={`${button} shrink-0`}>
