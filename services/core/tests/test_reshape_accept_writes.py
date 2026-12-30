@@ -6,7 +6,7 @@ transaction, with the person as actor.
 The set-up is the one of ``test_reshape_accept_checks``: a request made
 through its route, a draft imported to ``main`` and linked to the step item,
 and the review task Core creates when the drafting task stops. Write 4, the
-commit on ``main``, belongs to track D3, so ``main`` stays as it is here.
+commit on ``main``, is proved in ``test_reshape_accept_commit``.
 """
 
 from __future__ import annotations
@@ -256,7 +256,8 @@ def test_req11_a_linked_item_that_is_no_story_keeps_its_link(lib, library, sessi
 
 # ------------------------------------------------------ REQ-09, write 3
 
-def test_req09_the_review_task_and_the_step_item_are_done_and_main_is_unchanged(lib, library, session):  # noqa: F811
+def test_req09_the_review_task_and_the_step_item_are_done_and_main_has_one_commit_more(
+        lib, library, session):  # noqa: F811
     draft = drafted(lib, session, library)
     rev = main_rev()
 
@@ -264,7 +265,8 @@ def test_req09_the_review_task_and_the_step_item_are_done_and_main_is_unchanged(
 
     assert WorkItem.objects.get(id=draft['review']).status == 'done'
     assert WorkItem.objects.get(id=draft['step']).status == 'done'
-    assert main_rev() == rev
+    # Write 4 commits the PRD's new cells on main (REQ-09).
+    assert gitrepo.Repo(PROJECT).out('rev-parse', f'{gitrepo.MAIN_BRANCH}^') == rev
 
 
 def test_req10_a_second_accept_after_a_finished_one_writes_nothing(lib, library, session):  # noqa: F811
