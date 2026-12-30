@@ -25,6 +25,12 @@ AUDIT_STEP_IRI = STEP_NAMESPACE + 'lifecycleStep6'
 PRD_STEP_IRI = STEP_NAMESPACE + 'lifecycleStep2'
 PRD_STEP_NAME_PREFIX = '2 Draft the PRD: '
 
+# The feature step's IRI (Reshape Features REQ-01): a person's request to
+# merge or split planned features creates a step item of this type, without
+# a parent, named with this prefix before the title.
+FEATURE_STEP_IRI = STEP_NAMESPACE + 'lifecycleStep4'
+FEATURE_STEP_NAME_PREFIX = '4 Draft feature docs: '
+
 # New PRD REQ-01: the link from the drafting task that a PRD request created
 # to its step item. Core recognises that task by it; a later task under the
 # same step item has no such link. ``reviews`` is the link type of a PRD's
