@@ -940,7 +940,7 @@ Above the cards are these controls:
 | **PRD** | Shows only the features of one PRD. **All** shows every feature, and **No PRD** the features that no PRD governs. |
 | **Show replaced features** | Also shows the features whose specification another document replaces. They carry the mark **Replaced**. Without it, they stand in no group and in no count. |
 
-The view only shows. It has no control that sets a feature's state.
+No control in the view sets a feature's state. A person who may request can ask for a merge or a split of planned features; see [Merging and splitting features](#merging-and-splitting-features).
 
 Two notes can show above the cards:
 
@@ -1151,6 +1151,114 @@ New projects start without the PM agents. The form then refuses the request: it 
 | A person who may ask | An account that may change documents and add work items, and is in the group `assignable-users` (see [Accounts](#accounts)). | The form refuses the request. |
 
 A project with an external tracker cannot take a request either, because Core does not record its work items.
+
+---
+
+## Merging and splitting features
+
+You can ask the PM Drafting Agent to merge planned features into one, or to split one planned feature into several. The agent writes the new Feature Specifications, and you review them. Nothing changes before you accept the draft.
+
+### Who sees the buttons
+
+The buttons **Merge features** and **Split feature** show only to a person who may request a new PRD for the project. The project needs what a PRD request needs; see [What a project needs first](#what-a-project-needs-first). Without it, the buttons do not show.
+
+A feature can be chosen only when it is **Planned** and not replaced. The features of one request must belong to the same PRD, and that PRD's capability table must be readable.
+
+### Merging features
+
+1. Open the **Features** view and choose the project.
+2. Click **Merge features**. The selection turns on: each Planned card that is not replaced gets a checkbox, and a bar says how many features are chosen.
+3. Tick the features to merge. **Continue** is enabled once two or more are chosen. **Cancel** ends the selection.
+4. Click **Continue**. The form **Merge features** names the chosen features.
+5. In **What should the merged feature achieve?**, write what you want, or leave it empty. The field is optional.
+6. Click **Request the merge**. **Cancel** returns to the selection, with your choice.
+
+### Splitting a feature
+
+1. Click a Planned feature's name to open its modal.
+2. Click **Split feature** at the bottom of the modal. The form **Split feature** names the feature.
+3. In **How should it be divided?**, write how the feature should be divided. The field is required, so **Request the split** stays disabled while it is empty.
+4. Click **Request the split**. **Cancel** closes the form.
+
+### After the merge or split request
+
+When Core accepts the request, the form says "The agent is drafting. You get a review task when it stops." **Open the drafting task** opens it, and **Close** closes the form.
+
+1. Core creates one drafting task, `Draft Feature Specification: <title>`, for the PM Drafting Agent. The title is `Merge <feature> + <feature>` or `Split <feature>`.
+2. The agent writes the new specifications in the folder `features` beside the PRD. It may also ask a question, or stop.
+3. When the drafting task stops, you get one review task, `Feature draft: <title>`, assigned to you.
+
+Until you accept the draft, nothing changes: the old specifications, their metadata and the PRD stay as they are. The new documents wait in the library as documents without a type.
+
+A refused request keeps your choice and your text, and shows Core's sentence. The common refusals:
+
+| Core says | What to do |
+|---|---|
+| The feature is not Planned, or is replaced by a newer specification. | Choose another feature. Only Planned features that are not replaced can be merged or split. |
+| The features belong to more than one PRD, or a feature has no PRD. | Choose features of one PRD. |
+| The capability table of the PRD cannot be read. | Repair the PRD's capability table, then send the request again. |
+| The feature is in another open request. | Finish that request first. **Open the drafting task** opens it. |
+
+If no answer arrives, the form says so. Send the request again: the same request is sent, and it does not make a second one.
+
+A request and each send-back start a paid agent turn.
+
+### Reviewing a feature draft
+
+The review task shows in the project's **Tasks** view, assigned to you. Open it to see its panel in the work item modal.
+
+The panel shows:
+
+- Where the draft stands, and a link to the drafting task with its status.
+- The agent's last comment, when it asked a question or stopped.
+- What was asked: a merge of these features into one, or a split of this feature.
+- The features of the request. A feature with a specification links to it, and a planned row with no specification shows "(no document)".
+- Each old specification that has no numbered requirements, with "This specification has no numbered requirements, so Core did not compare it."
+- **Requirements left out**: each old requirement that the draft does not carry over, with its specification, the reason, and the PRD passage that the draft names for it, or "No PRD passage".
+- **New documents**: the new specifications, each a link that opens it in the **Documents** view.
+- The first reason why the draft cannot be accepted, when there is one.
+
+Each new specification has a section "Where the old requirements went". Its table says, for each numbered requirement of the old specifications, which new document takes it, or why it is left out. Core compares this table with the old specifications.
+
+### The three actions
+
+The actions show only to you. **Send back** and **Close without accepting** show once the agent has stopped. **Accept** shows only while Core finds nothing that stops the acceptance.
+
+- **Accept** asks for a confirmation: "The old specifications are marked as replaced, and the PRD's capability rows name the new ones. This does not approve the new specification." Click **Accept** again to accept, or **Cancel**.
+- **Send back** opens a box: **What should change?** for a ready draft, **Your answer** for a question or a stopped draft. When the panel shows a reason why the draft cannot be accepted, the box starts with that sentence, and you can change it. Click **Send to the agent**. The drafting task starts again, and when the agent stops again, you get a new review task.
+- **Close without accepting** closes the review task. It changes no document. The draft stays in the library as a document without a type.
+
+### When the draft cannot be accepted
+
+When Core finds a reason not to accept, the panel shows the sentence and does not show **Accept**. The same check runs again when you click **Accept**, so a refusal can also show after the click. The reasons, in plain words:
+
+| Reason | What to do |
+|---|---|
+| The agent is still working on the draft. | Wait until the drafting task stops. |
+| The drafting task stopped without a finished draft. | Send it back with your answer, or close without accepting. |
+| The draft is not complete: a merge needs exactly one new document, a split two or more, and each must be a Markdown file on `main`, without a type, in the request's folder. | Send it back. The box starts with Core's sentence. |
+| A requirement of an old specification is missing from the tables "Where the old requirements went", or a row of them is wrong. | Send it back. |
+| The PRD still holds what the draft drops: a goal or an acceptance criterion that no new specification claims, or the passage of a left-out requirement. | Amend the PRD first, then accept. Or send the draft back. |
+| A feature of the request is no longer Planned, is replaced, or belongs to another PRD now. | Close without accepting. Request again if you still want the change. |
+| The capability table of the PRD cannot be read. | Repair the PRD's capability table, then accept. |
+| The library's working copy holds edits that are not merged. | Merge them or undo them first, then accept. |
+| The documents changed while the acceptance waited. | Click **Accept** again. |
+| This review is closed without an acceptance. | Nothing can be accepted here any more. Request again if you still want the change. |
+
+### What an acceptance changes
+
+An acceptance makes these changes together, and closes the review task:
+
+- The new documents become Feature Specifications with the status Draft, governed by the PRD.
+- The old specifications are marked as replaced by the new ones. Their features show the mark **Replaced** in the **Features** view.
+- The PRD's capability table names the new specifications in place of the old ones. Core commits this change to `main`.
+- The stories move to the new features. After a merge, every story of the old features names the new feature.
+
+The acceptance does not approve the new specifications. Review and approve them as you would any draft.
+
+### Stories of a split feature
+
+After a split, a story goes to the new feature that took its requirement. A story whose requirement did not go to exactly one new feature loses its feature. It gets the comment "This story's feature was split. Choose its new feature." Open the story and choose its new feature; see [Changing a story's feature](#changing-a-storys-feature).
 
 ---
 
