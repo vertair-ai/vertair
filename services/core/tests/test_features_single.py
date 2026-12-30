@@ -228,7 +228,10 @@ def test_req13_a_feature_without_a_step_has_zeros_and_a_planned_row_null(library
 def test_req08_replaces_and_replaced_by_name_features_of_the_list_only(library):
     ArtifactSupersession.objects.create(superseding=library['lone'], superseded=library['view'], actor='tester')
     ArtifactSupersession.objects.create(superseding=library['view'], superseded=library['recall'], actor='tester')
-    # A PRD is no feature, so a link to it does not show.
+    planned = one(planned_key(library))
+    assert planned['replaces'] == [] and planned['replacedBy'] == []
+    # A PRD is no feature, so a link to it does not show. A replaced PRD gives
+    # no planned rows, so the planned row is read before this link.
     ArtifactSupersession.objects.create(superseding=library['view'], superseded=library['ui'], actor='tester')
     answer = one(str(library['view'].id))
     assert answer['replaces'] == [{'key': str(library['recall'].id), 'name': 'Recall'}]
@@ -236,8 +239,6 @@ def test_req08_replaces_and_replaced_by_name_features_of_the_list_only(library):
     lone = one(str(library['lone'].id))
     assert lone['replaces'] == [{'key': str(library['view'].id), 'name': 'Features View'}]
     assert lone['replacedBy'] == []
-    planned = one(planned_key(library))
-    assert planned['replaces'] == [] and planned['replacedBy'] == []
 
 
 # ------------------------------------------------------- 404, 401 and 405
