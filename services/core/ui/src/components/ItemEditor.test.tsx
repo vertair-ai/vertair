@@ -337,3 +337,41 @@ describe('REQ-07: a refusal keeps what the person typed', () => {
     expect(saveButton()).toBeDisabled();
   });
 });
+
+describe('the keyboard focus of Edit', () => {
+  const edit = () => screen.getByRole('button', { name: EDITOR_NAMES.story });
+
+  it('gives the focus to the first text area when the editor opens', async () => {
+    const { user } = setup(item());
+    await open(user);
+    expect(area('Behavior')).toHaveFocus();
+  });
+
+  it('gives the focus back to Edit after Cancel', async () => {
+    const { user } = setup(item());
+    await open(user);
+    await user.click(within(form()).getByRole('button', { name: 'Cancel' }));
+    expect(edit()).toHaveFocus();
+  });
+
+  it('gives the focus back to Edit after a successful save', async () => {
+    const { user } = setup(item());
+    await open(user);
+    await user.type(area('Constraints'), ' Two disks.');
+    await user.click(saveButton());
+    await waitFor(() => expect(edit()).toHaveFocus());
+  });
+
+  it('does not take the focus from a place the person chose while the save ran', async () => {
+    let answer: (a: Answer) => void = () => {};
+    const { user } = setup(item(), 'story', () => new Promise<Answer>((r) => (answer = r)));
+    await open(user);
+    await user.type(area('Constraints'), ' Two disks.');
+    await user.click(saveButton());
+    const elsewhere = screen.getByRole('button', { name: 'Read the item' });
+    elsewhere.focus();
+    answer({ status: 200, body: item() });
+    await waitFor(() => expect(edit()).toBeInTheDocument());
+    expect(elsewhere).toHaveFocus();
+  });
+});

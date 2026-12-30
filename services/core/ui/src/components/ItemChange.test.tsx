@@ -365,3 +365,56 @@ describe('a long title in a list', () => {
     expect(box('Feature').closest('fieldset')).toHaveClass('min-w-0');
   });
 });
+
+describe('the keyboard focus of "Change feature"', () => {
+  const FEATURE = { id: '9c0d1e2f-3a4b-4c5d-8e6f-7a8b9c0d1e2f', name: 'Orders survive a restart' };
+
+  /** The row inside a stand-in for the modal, over a stand-in for Core whose answer to the change is `answer`. */
+  function featureSetup(answer: WorkItemDetail) {
+    const api = mockApi();
+    api.on((req) => (req.path === `/api/work-items/${ID}/change` ? { status: 200, body: answer } : undefined));
+    function Harness() {
+      const [shown, setShown] = useState(item({ type: 'story', feature: FEATURE }));
+      return (
+        <div role="dialog" aria-label="Work item" tabIndex={-1}>
+          <ItemFeature item={shown} onChanged={setShown} onReread={() => {}} />
+        </div>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    return { user };
+  }
+
+  const change = () => screen.getByRole('button', { name: 'Change feature' });
+
+  it('gives the focus to the select "Feature" when the form opens', async () => {
+    const { user } = featureSetup(item({ type: 'story' }));
+    await user.click(change());
+    expect(box('Feature')).toHaveFocus();
+  });
+
+  it('gives the focus back to "Change feature" after Cancel', async () => {
+    const { user } = featureSetup(item({ type: 'story' }));
+    await user.click(change());
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(change()).toHaveFocus();
+  });
+
+  it('gives the focus back to "Change feature" after a successful save', async () => {
+    const { user } = featureSetup(item({ type: 'story', feature: null }));
+    await user.click(change());
+    await user.selectOptions(box('Feature'), 'No feature');
+    await user.click(save());
+    await waitFor(() => expect(change()).toHaveFocus());
+  });
+
+  it('gives the focus to the modal when the button is not there after the save', async () => {
+    const { user } = featureSetup(item({ type: 'story', feature: null, choices: null }));
+    await user.click(change());
+    await user.selectOptions(box('Feature'), 'No feature');
+    await user.click(save());
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Work item' })).toHaveFocus());
+    expect(screen.queryByRole('button', { name: 'Change feature' })).toBeNull();
+  });
+});

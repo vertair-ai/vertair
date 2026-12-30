@@ -3,6 +3,7 @@ import { ApiError, GateError } from '../platform/api';
 import { readFeatures, type Features } from '../platform/features';
 import { changeWorkItem, type GoverningDocument, type WorkItemChange, type WorkItemDetail } from '../platform/workItems';
 import { formatRoute } from '../route';
+import { useSwapFocus } from './useSwapFocus';
 
 /**
  * The control for a work item's status and its two assignees (Act on a Work Item REQ-08, with REQ-04, REQ-09 and REQ-10 for
@@ -300,6 +301,9 @@ function StoryFeature({ item, onChanged, onReread }: { item: WorkItemDetail; onC
   }, []);
   useEffect(() => setNotice((n) => (n !== null && n.unread ? null : n)), [item]);
   const choices = useFeatureChoices(editing ? item.project : undefined);
+  const fieldRef = useRef<HTMLSelectElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  useSwapFocus(editing, fieldRef, buttonRef);
 
   const present = item.feature ?? null;
   const presentId = present?.id ?? null;
@@ -348,7 +352,7 @@ function StoryFeature({ item, onChanged, onReread }: { item: WorkItemDetail; onC
           </span>
         </span>
         {item.choices !== null && !editing && (
-          <button type="button" onClick={() => setEditing(true)} className={saveButton}>
+          <button ref={buttonRef} type="button" onClick={() => setEditing(true)} className={saveButton}>
             Change feature
           </button>
         )}
@@ -358,7 +362,7 @@ function StoryFeature({ item, onChanged, onReread }: { item: WorkItemDetail; onC
           <fieldset disabled={sending} className="m-0 flex min-w-0 flex-wrap items-end gap-3 border-0 p-0">
             <label className="flex min-w-0 max-w-full flex-col gap-1 text-[13px]">
               Feature
-              <select value={chosenId ?? ''} onChange={(e) => setChosen(e.target.value === '' ? null : e.target.value)} className={field}>
+              <select ref={fieldRef} value={chosenId ?? ''} onChange={(e) => setChosen(e.target.value === '' ? null : e.target.value)} className={field}>
                 <FeatureOptions choices={choices} present={present} />
               </select>
             </label>

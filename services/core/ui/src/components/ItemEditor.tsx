@@ -3,6 +3,7 @@ import { ApiError, GateError } from '../platform/api';
 import { FILES_LABEL, FILES_TEXT, linesOf, SERVICES_LABEL, SERVICES_TEXT, STORY_FIELDS, type NewStory } from '../platform/newWorkItem';
 import { changeWorkItem, type StoryDetail, type WorkItemChange, type WorkItemDetail } from '../platform/workItems';
 import { rereadSucceeded, type Reread } from './ItemChange';
+import { useSwapFocus } from './useSwapFocus';
 
 /**
  * The editor of a work item's story fields or of its declared files and services, in the modal (Complete and File a Work Item
@@ -125,6 +126,9 @@ export function ItemEditor({
   }, []);
   // A newer item makes a notice that it could not be read again untrue; every other notice, and the typed texts, stay.
   useEffect(() => setNotice((n) => (n !== null && n.unread ? null : n)), [item]);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  useSwapFocus(open, fieldRef, buttonRef);
 
   const name = EDITOR_NAMES[kind];
   // An open editor stays open when the item becomes `done` or `cancelled`: the typed texts stay, and Core refuses the save.
@@ -134,7 +138,7 @@ export function ItemEditor({
         {children}
         {editable && (
           <div>
-            <button type="button" aria-label={name} className={actButton} onClick={() => setOpen(true)}>
+            <button ref={buttonRef} type="button" aria-label={name} className={actButton} onClick={() => setOpen(true)}>
               Edit
             </button>
           </div>
@@ -196,14 +200,14 @@ export function ItemEditor({
   return (
     <form aria-label={name} onSubmit={save} className="flex flex-col gap-2 rounded-control border border-border p-2">
       <fieldset disabled={sending} className="m-0 flex flex-col gap-2 border-0 p-0">
-        {fields.map((f) => {
+        {fields.map((f, i) => {
           const edit = editOf(f, edits[f.key]);
           const moved = edit !== undefined && normal(f, edit.started) !== normal(f, f.stored);
           return (
             <div key={f.key} data-edit-field={f.key} className="flex flex-col gap-1">
               <label className="flex flex-col gap-1 text-[13px]">
                 {f.label}
-                <textarea value={edit?.text ?? f.stored} onChange={(e) => type(f, e.target.value)} rows={f.list ? 3 : 4} className={area} />
+                <textarea ref={i === 0 ? fieldRef : undefined} value={edit?.text ?? f.stored} onChange={(e) => type(f, e.target.value)} rows={f.list ? 3 : 4} className={area} />
               </label>
               {f.hint !== undefined && <p className="m-0 text-[12px] text-muted-foreground">{f.hint}</p>}
               {moved && (
