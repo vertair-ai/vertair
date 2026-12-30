@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
-import type { PrdReview, WorkItem } from '../platform/workItems';
-import { mockApi, renderApp } from '../testing/mockApi';
+import type { PrdReview, ReshapeReview, WorkItem } from '../platform/workItems';
+import { mockApi, renderApp, RESHAPE_MERGE, RESHAPE_SPLIT } from '../testing/mockApi';
+import { ACCEPT_CONFIRMATION, UNNUMBERED } from './PrdReviewPanel';
 
 /** New PRD REQ-05 and REQ-06, the interface halves: the review panel in the work item modal, against the mocked Core. */
 
@@ -233,5 +234,269 @@ describe('REQ-06: Finish review and Send back', () => {
     await user.click(within(p).getByRole('button', { name: 'Send to the agent' }));
     expect(await within(p).findByRole('alert')).toHaveTextContent('may or may not have changed');
     expect(within(p).getByRole('textbox', { name: 'What should change?' })).toHaveValue('Maybe');
+  });
+});
+
+/** Reshape Features REQ-07, the panel: the review of a feature draft, with Accept, Send back and Close without accepting. */
+
+const feature = (r: Partial<ReshapeReview> = {}, review: Partial<PrdReview> = {}) =>
+  setup({ documents: [NEW_DOC], lastComment: null, ...review, reshape: { ...RESHAPE_MERGE, ...r } });
+const NEW_DOC = { id: '9d4e3f2a-1b0c-4d5e-8f6a-7b8c9d0e1f2a', title: 'Order records', path: 'vertair-source/strategy/prds/orders/features/order-records.md', status: null };
+const PROBLEM = 'The draft leaves out REQ-04 of order-history.md without a reason.';
+const ready = () => panel('The draft is ready to review');
+
+describe('Reshape REQ-07: the parts of the panel', () => {
+  it('a merge: what is asked, each feature by name with its link, the new documents, the left-out requirement and the unnumbered specification', async () => {
+    feature();
+    const p = await ready();
+    expect(p.querySelector('[data-field="reshape-action"]')).toHaveTextContent('Asked: a merge of these features into one.');
+    const features = within(p).getByRole('list', { name: 'Features' });
+    const [withDoc, without] = RESHAPE_MERGE.features;
+    expect(within(features).getByRole('link', { name: withDoc.name })).toHaveAttribute('href', `#/documents?ref=${withDoc.document!.id}`);
+    expect(features.querySelector(`[data-feature="${withDoc.key}"]`)).toHaveTextContent(withDoc.document!.path);
+    const plain = features.querySelector(`[data-feature="${without.key}"]`)!;
+    expect(plain).toHaveTextContent(`${without.name} (no document)`);
+    expect(within(plain as HTMLElement).queryByRole('link')).toBeNull();
+    const docs = within(p).getByRole('list', { name: 'New documents' });
+    expect(within(docs).getByRole('link', { name: NEW_DOC.title })).toHaveAttribute('href', `#/documents?ref=${NEW_DOC.id}`);
+    const left = within(p).getByRole('list', { name: 'Requirements left out' }).querySelector('[data-left-out="REQ-03"]')!;
+    const entry = RESHAPE_MERGE.leftOut[0];
+    expect(left.querySelector('[data-field="specification"]')).toHaveTextContent(entry.specification);
+    expect(left.querySelector('[data-field="reason"]')).toHaveTextContent(entry.reason);
+    expect(left.querySelector('[data-field="passage"]')).toHaveTextContent(entry.passage!);
+    const un = within(p).getByRole('list', { name: 'Specifications not compared' });
+    expect(un).toHaveTextContent(`${RESHAPE_MERGE.unnumbered[0].path}: ${UNNUMBERED}`);
+    expect(UNNUMBERED).toBe('This specification has no numbered requirements, so Core did not compare it.');
+    expect(within(un).getByRole('link', { name: RESHAPE_MERGE.unnumbered[0].path })).toHaveAttribute('href', `#/documents?ref=${RESHAPE_MERGE.unnumbered[0].id}`);
+    expect(p.querySelector('[data-field="problem"]')).toBeNull();
+  });
+
+  it('a split: what is asked and its one feature, with nothing left out', async () => {
+    setup({ documents: [NEW_DOC], reshape: RESHAPE_SPLIT });
+    const p = await ready();
+    expect(p.querySelector('[data-field="reshape-action"]')).toHaveTextContent('Asked: a split of this feature.');
+    expect(within(within(p).getByRole('list', { name: 'Features' })).getByRole('link', { name: 'Checkout' })).toBeInTheDocument();
+    expect(within(p).getByRole('list', { name: 'New documents' })).toBeInTheDocument();
+    expect(within(p).queryByRole('list', { name: 'Requirements left out' })).toBeNull();
+    expect(within(p).queryByRole('list', { name: 'Specifications not compared' })).toBeNull();
+  });
+
+  it('a left-out requirement without a passage, an unnumbered specification without an id, and the problem', async () => {
+    feature({ leftOut: [{ ...RESHAPE_MERGE.leftOut[0], passage: null }], unnumbered: [{ id: null, path: 'repo/old.md' }], problem: PROBLEM, mayAccept: false });
+    const p = await ready();
+    expect(p.querySelector('[data-left-out="REQ-03"] [data-field="passage"]')).toBeNull();
+    expect(p.querySelector('[data-left-out="REQ-03"]')).toHaveTextContent('No PRD passage');
+    expect(within(within(p).getByRole('list', { name: 'Specifications not compared' })).queryByRole('link')).toBeNull();
+    expect(p.querySelector('[data-field="problem"]')).toHaveTextContent(PROBLEM);
+  });
+
+  it('opens a feature document from its link', async () => {
+    const { user } = feature();
+    const p = await ready();
+    await user.click(within(p).getByRole('link', { name: 'Order history' }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/documents?ref=${RESHAPE_MERGE.features[0].document!.id}`));
+  });
+
+  it('a long name, path and passage wrap inside the panel at 360 pixels', async () => {
+    const long = 'x'.repeat(300);
+    feature({ features: [{ key: 'k', name: long, document: { id: 'd', path: `${long}.md` } }], leftOut: [{ specification: long, requirement: 'REQ-01', reason: long, passage: long }] });
+    const p = await ready();
+    p.style.width = '360px';
+    expect(p).toHaveClass('min-w-0');
+    expect(p.querySelector('[data-feature="k"]')).toHaveClass('break-words');
+    expect(p.querySelector('[data-feature="k"] [data-field="path"]')).toHaveClass('break-all');
+    expect(p.querySelector('[data-field="specification"]')).toHaveClass('break-all');
+    expect(p.querySelector('[data-field="passage"]')).toHaveClass('break-words');
+    expect(p.querySelector('[data-left-out="REQ-01"]')).toHaveClass('break-words');
+  });
+
+  it('an item without the field reshape is the review of a PRD draft', async () => {
+    setup();
+    const p = await ready();
+    expect(p.querySelector('[data-reshape]')).toBeNull();
+    expect(within(p).getByRole('list', { name: 'Documents' })).toBeInTheDocument();
+    expect(within(p).getByRole('button', { name: 'Finish review' })).toBeInTheDocument();
+    expect(within(p).queryByRole('button', { name: 'Accept' })).toBeNull();
+    expect(within(p).queryByRole('button', { name: 'Close without accepting' })).toBeNull();
+  });
+
+  it('reshape null is the review of a PRD draft, and accept on it answers 400 INVALID_REQUEST', async () => {
+    setup({ reshape: null });
+    const p = await ready();
+    expect(within(p).getByRole('button', { name: 'Finish review' })).toBeInTheDocument();
+    expect(within(p).queryByRole('button', { name: 'Accept' })).toBeNull();
+    const answer = await fetch('/api/work-items/r1/review', { method: 'POST', body: JSON.stringify({ action: 'accept' }) });
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ error: 'INVALID_REQUEST' });
+  });
+});
+
+describe('Reshape REQ-07: the three actions', () => {
+  it('mayAccept false hides Accept and keeps the other two', async () => {
+    feature({ mayAccept: false, problem: PROBLEM });
+    const p = await ready();
+    expect(within(p).queryByRole('button', { name: 'Accept' })).toBeNull();
+    expect(within(p).getByRole('button', { name: 'Send back' })).toBeInTheDocument();
+    expect(within(p).getByRole('button', { name: 'Close without accepting' })).toBeInTheDocument();
+  });
+
+  it('mayAct false hides all three', async () => {
+    feature({ mayAccept: false }, { mayAct: false });
+    const p = await ready();
+    expect(within(p).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('Accept asks for the confirmation, word for word, and sends nothing before the second Accept', async () => {
+    const { api, user } = feature();
+    const p = await ready();
+    await user.click(within(p).getByRole('button', { name: 'Accept' }));
+    const confirm = within(p).getByRole('group', { name: 'Accept the feature draft' });
+    expect(confirm.querySelector('[data-field="confirmation"]')!.textContent).toBe(
+      "The old specifications are marked as replaced, and the PRD's capability rows name the new ones. This does not approve the new specification.",
+    );
+    expect(ACCEPT_CONFIRMATION).toBe(
+      "The old specifications are marked as replaced, and the PRD's capability rows name the new ones. This does not approve the new specification.",
+    );
+    expect(within(confirm).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    expect(posts(api)).toHaveLength(0);
+    await user.click(within(confirm).getByRole('button', { name: 'Accept' }));
+    const d = screen.getByRole('dialog');
+    await waitFor(() => expect(d.querySelector('[data-field="status"]')).toHaveTextContent('done'));
+    expect(posts(api)).toHaveLength(1);
+    expect(JSON.parse(String(posts(api)[0].body))).toEqual({ action: 'accept' });
+    expect(api.reviewWrites.map((w) => w.body.action)).toEqual(['accept']);
+    expect(within(p).queryByRole('button', { name: 'Accept' })).toBeNull();
+  });
+
+  it('Cancel closes the confirmation, sends nothing, and the focus goes back to Accept', async () => {
+    const { api, user } = feature();
+    const p = await ready();
+    await user.click(within(p).getByRole('button', { name: 'Accept' }));
+    await user.click(within(p).getByRole('button', { name: 'Cancel' }));
+    expect(within(p).queryByRole('group', { name: 'Accept the feature draft' })).toBeNull();
+    expect(within(p).getByRole('button', { name: 'Accept' })).toHaveFocus();
+    expect(posts(api)).toHaveLength(0);
+  });
+
+  it('a double press of the second Accept sends one request', async () => {
+    const { api, user } = feature();
+    const p = await ready();
+    await user.click(within(p).getByRole('button', { name: 'Accept' }));
+    await user.dblClick(within(within(p).getByRole('group')).getByRole('button', { name: 'Accept' }));
+    await waitFor(() => expect(screen.getByRole('dialog').querySelector('[data-field="status"]')).toHaveTextContent('done'));
+    expect(posts(api)).toHaveLength(1);
+  });
+
+  it('Close without accepting sends finish and says that the draft stays in the library as a document without a type', async () => {
+    const { api, user } = feature();
+    const p = await ready();
+    expect(within(p).queryByRole('button', { name: 'Finish review' })).toBeNull();
+    expect(p).toHaveTextContent('The draft stays in the library as a document without a type.');
+    await user.click(within(p).getByRole('button', { name: 'Close without accepting' }));
+    await waitFor(() => expect(screen.getByRole('dialog').querySelector('[data-field="status"]')).toHaveTextContent('done'));
+    expect(JSON.parse(String(posts(api)[0].body))).toEqual({ action: 'finish' });
+  });
+
+  it('Send back puts the problem into the field, and the person can change it', async () => {
+    const { api, user } = feature({ mayAccept: false, problem: PROBLEM });
+    const p = await ready();
+    await user.click(within(p).getByRole('button', { name: 'Send back' }));
+    const field = within(p).getByRole('textbox', { name: 'What should change?' });
+    expect(field).toHaveValue(PROBLEM);
+    expect(field).toHaveFocus();
+    await user.type(field, ' Add a reason.');
+    await user.click(within(p).getByRole('button', { name: 'Send to the agent' }));
+    await panel('The agent is working on the draft');
+    expect(JSON.parse(String(posts(api)[0].body))).toEqual({ action: 'send-back', text: `${PROBLEM} Add a reason.` });
+  });
+
+  it('Send back without a problem opens an empty field', async () => {
+    const { user } = feature();
+    const p = await ready();
+    await user.click(within(p).getByRole('button', { name: 'Send back' }));
+    expect(within(p).getByRole('textbox', { name: 'What should change?' })).toHaveValue('');
+  });
+
+  it('a read that arrives while the form is open keeps the typed text', async () => {
+    const { api, user } = feature({ mayAccept: false, problem: PROBLEM }, { documents: [NEW_DOC], lastComment: null });
+    const p = await ready();
+    await user.click(within(p).getByRole('button', { name: 'Send back' }));
+    const field = within(p).getByRole('textbox', { name: 'What should change?' });
+    await user.clear(field);
+    await user.type(field, 'My words');
+    const reads = api.requests.filter((r) => r.path === '/api/work-items/r1').length;
+    api.setReview('r1', { ...REVIEW, documents: [NEW_DOC], reshape: { ...RESHAPE_MERGE, mayAccept: false, problem: 'Another sentence.' } });
+    // A refused finish makes the modal read the item again while the form is open.
+    api.on((req) => (req.method === 'POST' ? { status: 409, body: { error: 'DRAFT_RUNNING', message: 'Wait.' } } : undefined));
+    await user.click(within(p).getByRole('button', { name: 'Close without accepting' }));
+    await waitFor(() => expect(api.requests.filter((r) => r.path === '/api/work-items/r1').length).toBe(reads + 1));
+    await waitFor(() => expect(p.querySelector('[data-field="problem"]')).toHaveTextContent('Another sentence.'));
+    expect(within(p).getByRole('textbox', { name: 'What should change?' })).toHaveValue('My words');
+  });
+
+  it('a refusal of accept shows Core’s sentence, reads the item again, and puts the focus in the panel', async () => {
+    const { api, user } = feature();
+    const p = await ready();
+    api.setReview('r1', { ...REVIEW, documents: [NEW_DOC], reshape: { ...RESHAPE_MERGE, mayAccept: false, problem: PROBLEM } });
+    api.on((req) => {
+      if (req.method !== 'POST') return undefined;
+      // jsdom leaves the focus on a disabled button; a browser does not.
+      (document.activeElement as HTMLElement).blur();
+      return { status: 409, body: { error: 'FEATURE_REPLACED', message: 'Order history was replaced meanwhile.' } };
+    });
+    const reads = api.requests.filter((r) => r.path === '/api/work-items/r1').length;
+    await user.click(within(p).getByRole('button', { name: 'Accept' }));
+    await user.click(within(within(p).getByRole('group')).getByRole('button', { name: 'Accept' }));
+    const alert = await within(p).findByRole('alert');
+    expect(alert).toHaveTextContent('Order history was replaced meanwhile.');
+    await waitFor(() => expect(api.requests.filter((r) => r.path === '/api/work-items/r1').length).toBe(reads + 1));
+    await waitFor(() => expect(within(p).queryByRole('button', { name: 'Accept' })).toBeNull());
+    expect(p.querySelector('[data-field="problem"]')).toHaveTextContent(PROBLEM);
+    await waitFor(() => expect(alert).toHaveFocus());
+    expect(p.contains(document.activeElement)).toBe(true);
+  });
+
+  it('after a refusal that leaves Accept offered, the focus is on Accept', async () => {
+    const { api, user } = feature();
+    const p = await ready();
+    api.on((req) => {
+      if (req.method !== 'POST') return undefined;
+      (document.activeElement as HTMLElement).blur();
+      return { status: 409, body: { error: 'BUSY', message: 'Try again.' } };
+    });
+    await user.click(within(p).getByRole('button', { name: 'Accept' }));
+    await user.click(within(within(p).getByRole('group')).getByRole('button', { name: 'Accept' }));
+    await within(p).findByRole('alert');
+    await waitFor(() => expect(within(p).getByRole('button', { name: 'Accept' })).toHaveFocus());
+  });
+
+  it('after a lost answer to Close without accepting, the focus is on that button again', async () => {
+    const { api, user } = feature();
+    const p = await ready();
+    api.on((req) => {
+      if (req.method !== 'POST') return undefined;
+      (document.activeElement as HTMLElement).blur();
+      throw new TypeError('Failed to fetch');
+    });
+    await user.click(within(p).getByRole('button', { name: 'Close without accepting' }));
+    expect(await within(p).findByRole('alert')).toHaveTextContent('may or may not have changed');
+    await waitFor(() => expect(within(p).getByRole('button', { name: 'Close without accepting' })).toHaveFocus());
+  });
+
+  it('accepts with the keyboard alone', async () => {
+    const { api, user } = feature();
+    const p = await ready();
+    within(p).getByRole('button', { name: 'Accept' }).focus();
+    await user.keyboard('{Enter}');
+    const confirm = within(p).getByRole('group', { name: 'Accept the feature draft' });
+    expect(within(confirm).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(within(p).getByRole('button', { name: 'Accept' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    await user.tab({ shift: true });
+    expect(within(within(p).getByRole('group')).getByRole('button', { name: 'Accept' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.getByRole('dialog').querySelector('[data-field="status"]')).toHaveTextContent('done'));
+    expect(JSON.parse(String(posts(api)[0].body))).toEqual({ action: 'accept' });
   });
 });
