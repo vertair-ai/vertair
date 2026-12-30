@@ -49,6 +49,42 @@ The rule:
    leading name makes one, keyed by the capability's leading name in small
    letters with hyphens. Rows that give the same key make one feature, with
    the name of the first.
+
+``replace_files(text, prd_path, rows, links)`` is the write to the
+"Detailed specification" cells that accepts a reshape —
+reshape-features.md REQ-09, write 4. It is a function of text too: it
+returns the new PRD text and writes nothing.
+
+- ``rows`` has one entry for each feature of the request: ``{'path': ...}``
+  for a feature that names a file (its path in the repository), or
+  ``{'key_name': ...}`` for a planned row that names no file, with the
+  ``key_name`` that ``read`` returns for it.
+- ``links`` lists ``{'title', 'path'}`` in the order in which the links must
+  stand; ``path`` is the new specification's path in the repository.
+
+A row belongs to a ``path`` feature when its specification cell names that
+file, or when it names no file and its leading name — of the specification
+cell, then of the capability — matches the file's name, as in ``read``. A row
+belongs to a ``key_name`` feature when it names no file and its capability's
+leading name gives that key. Every row that belongs to a feature changes,
+whatever its classification. In each, only the specification cell changes:
+
+- A cell that already holds every new link in the form of this write, and
+  names an old file only as one of those links, is left as it is. So a
+  second call with the same arguments returns its input.
+- A cell that names no specification file, or only files of the request,
+  gets the links as its whole content; a note beside the old file goes with
+  it.
+- In a cell that also names other files, only each reference to a file of
+  the request becomes the links, and the other text stays.
+- A link is ``[title](path from the PRD's folder)`` with ``|`` in the title
+  written as ``\\|``. Links stand in the order given, separated by ", ", and
+  a link stands once in a cell.
+
+The cell's borders are found in the line itself, because ``_split_row``
+removes the escape of ``\\|``: only the text between the cell's spaces is
+replaced, and line ends, the other cells and every other byte stay. A PRD
+that ``read`` finds not readable raises ``ValueError`` with ``read``'s reason.
 """
 
 from __future__ import annotations
@@ -56,7 +92,7 @@ from __future__ import annotations
 import posixpath
 import re
 
-__all__ = ['read']
+__all__ = ['read', 'replace_files']
 
 _FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
 # A line that begins another block of Markdown, and so ends a table: a
@@ -83,19 +119,11 @@ _SECTION_REF = re.compile(
 
 
 def read(text, prd_path, features):
-    lines = _without_fenced_code(text or '')
-    tables = [t for t in _tables(lines) if _columns(t[0]) is not None]
-    if not tables:
-        return _unreadable('it has no capability table, with one column that starts with "Capability", '
-                           'one that ends with "Classification" and one that starts with "Detailed specification"')
-    if len(tables) > 1:
-        return _unreadable(f'it has {len(tables)} capability tables, and only one may have that header')
+    table, reason = _capability_table(text)
+    if reason is not None:
+        return _unreadable(reason)
 
-    header, rows = tables[0]
-    for number, row in rows:
-        if len(row) != len(header):
-            return _unreadable(f"the capability table's row on line {number} has {len(row)} cells "
-                               f'and its header has {len(header)}')
+    header, rows = table
 
     capability_at, classification_at, specification_at, stage_at = _columns(header)
     prd_folder = posixpath.dirname(prd_path or '')
@@ -145,6 +173,172 @@ def read(text, prd_path, features):
 
 def _unreadable(reason):
     return {'planned': [], 'unreadable': reason}
+
+
+def _capability_table(text):
+    """((header, rows), None) for the one capability table of ``text``, or
+    (None, reason) when it is not readable."""
+    lines = _without_fenced_code(text or '')
+    tables = [t for t in _tables(lines) if _columns(t[0]) is not None]
+    if not tables:
+        return None, ('it has no capability table, with one column that starts with "Capability", '
+                      'one that ends with "Classification" and one that starts with "Detailed specification"')
+    if len(tables) > 1:
+        return None, f'it has {len(tables)} capability tables, and only one may have that header'
+
+    header, rows = tables[0]
+    for number, row in rows:
+        if len(row) != len(header):
+            return None, (f"the capability table's row on line {number} has {len(row)} cells "
+                          f'and its header has {len(header)}')
+    return (header, rows), None
+
+
+# --- The cells of an acceptance (reshape-features.md REQ-09) -------------
+
+_LINE_END = re.compile(r'(?:\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029])\Z')
+# What joins a removed reference to the text before or after it.
+_SEPARATOR_BEFORE = re.compile(r'\s*(?:,|;|\band\b)\s*$')
+_SEPARATOR_AFTER = re.compile(r'^\s*(?:,|;|\band\b)\s*')
+
+
+def replace_files(text, prd_path, rows, links):
+    text = text or ''
+    table, reason = _capability_table(text)
+    if reason is not None:
+        raise ValueError(reason)
+
+    header, table_rows = table
+    capability_at, _classification, specification_at, _stage = _columns(header)
+    prd_folder = posixpath.dirname(prd_path or '')
+
+    old_paths = []
+    key_names = set()
+    for entry in rows or ():
+        if entry.get('path'):
+            path = _normal(entry['path'])
+            if path and path not in old_paths:
+                old_paths.append(path)
+        elif entry.get('key_name'):
+            key_names.add(entry['key_name'])
+    by_stem = {_slug(_stem(path)): path for path in old_paths}
+
+    link_texts = []
+    for link in links or ():
+        target = posixpath.relpath(_normal(link['path']), prd_folder or '.')
+        title = (link.get('title') or '').replace('|', '\\|')
+        written = f'[{title}]({target})'
+        if written not in link_texts:
+            link_texts.append(written)
+
+    lines = text.splitlines(keepends=True)
+    for number, cells in table_rows:
+        specification = cells[specification_at]
+        files = _named_files(specification, prd_folder)
+        if files:
+            belongs = any(path in old_paths for path in files)
+        else:
+            belongs = (_slug(_leading_name(specification)) in by_stem
+                       or _slug(_leading_name(cells[capability_at])) in by_stem
+                       or _slug(_leading_name(cells[capability_at])) in key_names)
+        if not belongs:
+            continue
+
+        line = lines[number - 1]
+        end = _LINE_END.search(line)
+        body, ending = (line[:end.start()], line[end.start():]) if end else (line, '')
+        start, stop = _cell_span(body, specification_at)
+        raw = body[start:stop]
+        content = raw.strip()
+        new_content = _new_cell(content, prd_folder, old_paths, link_texts)
+        if new_content == content:
+            continue
+        if content:
+            lead = raw[:len(raw) - len(raw.lstrip())]
+            trail = raw[len(raw.rstrip()):]
+        else:
+            lead, trail = raw[:1] or ' ', raw[1:] or ' '
+        lines[number - 1] = body[:start] + lead + new_content + trail + body[stop:] + ending
+    return ''.join(lines)
+
+
+def _cell_span(body, index):
+    """(start, end) in ``body`` of the cell at ``index``, by the borders of
+    ``_split_row``: pipes that are not ``\\|``, the outer ones optional."""
+    pipes = []
+    i = 0
+    while i < len(body):
+        if body[i] == '\\' and i + 1 < len(body) and body[i + 1] == '|':
+            i += 2
+            continue
+        if body[i] == '|':
+            pipes.append(i)
+        i += 1
+    stripped_start = len(body) - len(body.lstrip())
+    stripped_end = len(body.rstrip())
+    borders = [-1] + pipes + [len(body)]
+    if pipes and pipes[0] == stripped_start:
+        borders = borders[1:]
+    if pipes and pipes[-1] == stripped_end - 1:
+        borders = borders[:-1]
+    return borders[index] + 1, borders[index + 1]
+
+
+def _references(content, prd_folder):
+    """Each link and code text of a raw cell that names a specification
+    file, as (start, end, path, text), in order."""
+    found = []
+    for match in _LINK.finditer(content):
+        found.append((match.start(), match.end(), match.group(2), match.group(0)))
+    without_links = _LINK.sub(lambda m: ' ' * len(m.group(0)), content)
+    for match in _CODE.finditer(without_links):
+        found.append((match.start(), match.end(), match.group(2).strip(), match.group(0)))
+    references = []
+    for start, end, target, written in sorted(found):
+        named = _named_files(f'`{target}`', prd_folder)
+        if named:
+            references.append((start, end, named[0], written))
+    return references
+
+
+def _new_cell(content, prd_folder, old_paths, link_texts):
+    references = _references(content, prd_folder)
+    present = {written for _s, _e, _p, written in references}
+    old = [r for r in references if r[2] in old_paths]
+    if all(link in present for link in link_texts) and all(r[3] in link_texts for r in old):
+        return content
+    if all(r[2] in old_paths for r in references):
+        return ', '.join(link_texts)
+
+    # The cell also names other files: each reference to an old file becomes
+    # the links that the cell does not hold yet, and the others go.
+    missing = [link for link in link_texts if link not in present]
+    out = []
+    at = 0
+    for start, end, _path, written in old:
+        if written in link_texts:
+            continue
+        before = content[at:start]
+        replacement = ', '.join(missing)
+        missing = []
+        if not replacement:
+            separator = _SEPARATOR_BEFORE.search(before)
+            if separator and (out or before[:separator.start()].strip()):
+                before = before[:separator.start()]
+            else:
+                after = _SEPARATOR_AFTER.match(content[end:])
+                if after:
+                    end += after.end()
+        out.append(before + replacement)
+        at = end
+    out.append(content[at:])
+    new = ''.join(out)
+    if missing:
+        # Every old file was named only by a link of this write (a new file
+        # with an old one's path): the other links follow the last of them.
+        last = max(end for _s, end, _p, written in references if written in link_texts)
+        new = new[:last] + ', ' + ', '.join(missing) + new[last:]
+    return new.strip()
 
 
 # --- Markdown ------------------------------------------------------------
