@@ -964,7 +964,7 @@ A project with an external tracker cannot take a request either, because Core do
 ## Searching in Vertair
 
 The **Search** button is in the header of every view, directly after the product name.
-Type 2 to 200 characters and submit them.
+Type 2 to 200 characters and submit them, or a single digit from 1 to 9.
 
 The search finds words, not meaning.
 A result holds every word you typed, in any order, and a word also matches inside a longer word.
@@ -977,6 +977,10 @@ This is what it searches:
 | Decisions and work items | The id, the external key, the name, the description, a story's fields, and the comments |
 | Documents in the library's repositories | The document's id, its path, and its text, including saved changes that are not merged yet |
 | Documents outside the repositories, such as uploaded files | The document's id and its file name only, not its text |
+
+A decision is also found by its number.
+Type the number alone, as `14`, or after the word "decision", as `decision 14`.
+The number is written in the digits 0 to 9 and does not start with 0.
 
 The results come in three groups: decisions, work items and documents.
 A group shows its first 20 results and the number of all its matches. Add a word to narrow a long list.
