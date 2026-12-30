@@ -248,10 +248,10 @@ _BLOCKED_BASELINES = ('needs-clarification', 'failed')
 
 
 def counted_stories(feature_ids) -> dict:
-    """Each feature's counted stories, by feature id: the stories, of any
-    project and not deleted, whose specification link names it and whose
-    status has a baseline other than ``cancelled``, as ``feature_state``
-    counts them. Each story is ``{'id', 'name', 'project', 'baseline'}``,
+    """Each feature's counted stories, by feature id, an empty list for a
+    feature without one: the stories, of any project and not deleted, whose
+    specification link names it and whose status has a baseline other than
+    ``cancelled``, as ``feature_state`` counts them. Each story is ``{'id', 'name', 'project', 'baseline'}``,
     oldest first. Two statements: the stories, and the custom statuses of
     their projects."""
     if not feature_ids:
@@ -260,11 +260,11 @@ def counted_stories(feature_ids) -> dict:
                 .order_by('created_at', 'id')
                 .values_list('specification_link__artifact_id', 'id', 'display_name', 'status', 'project'))
     custom = _custom_statuses({project for *_, project in rows})
-    out = {}
+    out = {feature_id: [] for feature_id in feature_ids}
     for artifact_id, item_id, name, status, project in rows:
         baseline = baseline_of(status, custom.get(project, []))
         if _counted([baseline]):
-            out.setdefault(artifact_id, []).append(
+            out[artifact_id].append(
                 {'id': item_id, 'name': name, 'project': project, 'baseline': baseline})
     return out
 
@@ -388,7 +388,6 @@ def read_marks(feature_ids) -> dict:
     """What ``_marks`` needs for all of ``feature_ids``, read at once, by
     the text of each feature's id, which is its ``key``."""
     stories_of = counted_stories(feature_ids)
-    stories_of.update({feature_id: [] for feature_id in feature_ids if feature_id not in stories_of})
     causes, shipped = feature_causes(stories_of), shipped_in(stories_of)
     return {'causes': {str(key): value for key, value in causes.items()},
             'shippedIn': {str(key): value for key, value in shipped.items()}}
