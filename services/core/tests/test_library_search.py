@@ -135,10 +135,11 @@ def test_req05_one_decision_one_story_and_one_document_each_once_with_every_fiel
     assert answer(alice, 'marmots') == {
         'decisions': {'total': 1, 'results': [
             {'id': decision, 'external_key': None, 'display_name': 'Where do marmots go?', 'type': 'task',
-             'status': 'ready', 'project': PROJECT, 'matched': 'name'}]},
+             'status': 'ready', 'project': PROJECT, 'matched': 'name',
+             'decisionNumber': WorkItem.objects.get(pk=decision).decision_number}]},
         'workItems': {'total': 1, 'results': [
             {'id': found, 'external_key': 'KEY-7', 'display_name': 'Marmots', 'type': 'story', 'status': 'proposed',
-             'project': PROJECT, 'matched': 'name'}]},
+             'project': PROJECT, 'matched': 'name', 'decisionNumber': None}]},
         'documents': {'total': 1, 'results': [
             {'ref': git_ref('strategy/first.md'), 'id': str(record.id), 'name': 'library/strategy/first.md',
              'documentType': 'Feature Specification', 'status': 'Draft', 'matched': 'text'}]},
@@ -226,6 +227,62 @@ def test_req06_a_decision_is_found_by_id_by_name_and_by_text(alice):
     for text, matched in ((decision, 'id'), ('marmots', 'name'), ('badgers', 'text')):
         [found] = answer(alice, text)['decisions']['results']
         assert (found['id'], found['matched']) == (decision, matched)
+
+
+def numbered_decision(number: int) -> str:
+    """A decision whose number is ``number`` and whose name is plain."""
+    decision, _ = new_decision()
+    WorkItem.objects.filter(pk=decision).update(display_name='plain', decision_number=number)
+    return decision
+
+
+def _no_error(body: dict) -> None:
+    for group in body.values():
+        assert 'error' not in group
+
+
+@pytest.mark.parametrize('text', ['14', 'decision 14', 'DECISION 14', 'decision \t\n  14', ' Decision 14 '])
+def test_req06_a_decision_is_found_by_its_number_before_a_newer_one_whose_name_holds_it(alice, text):
+    decision = numbered_decision(14)
+    newer, _ = new_decision(status='in-progress')
+    WorkItem.objects.filter(pk=decision).update(updated_at=timezone.now() - timedelta(minutes=30))
+    WorkItem.objects.filter(pk=newer).update(display_name='The decision 14 is late', updated_at=timezone.now())
+    body = answer(alice, text)
+    _no_error(body)
+    assert [(found['id'], found['matched'], found['decisionNumber']) for found in body['decisions']['results']] == [
+        (decision, 'id', 14), (newer, 'name', WorkItem.objects.get(pk=newer).decision_number)]
+
+
+def test_req05_one_digit_from_1_to_9_is_a_search_and_another_single_character_is_not(alice):
+    decision = numbered_decision(9)
+    [found] = answer(alice, '9')['decisions']['results']
+    assert (found['id'], found['matched'], found['decisionNumber']) == (decision, 'id', 9)
+    for text in ('a', '0', ' 0 '):
+        _errors(alice.get(URL, {'q': text}), 400)
+
+
+@pytest.mark.parametrize('text', [
+    '014', 'decision 14 backup', '14 decision', 'decisions 14', '2147483648', '1' * 200, '١٤', 'decision ١٤',
+    '14.0', '+14',
+])
+def test_req06_a_search_that_is_not_a_decision_number_does_not_find_one_by_its_number(alice, text):
+    decision = numbered_decision(14)
+    body = answer(alice, text)
+    _no_error(body)
+    assert decision not in [found['id'] for group in ('decisions', 'workItems') for found in body[group]['results']]
+
+
+def test_req06_a_deleted_decision_is_not_found_by_its_number(alice):
+    decision = numbered_decision(14)
+    WorkItem.all_objects.filter(pk=decision).update(deleted_at=timezone.now())
+    assert answer(alice, 'decision 14') == {'decisions': EMPTY, 'workItems': EMPTY, 'documents': EMPTY}
+
+
+def test_req05_a_work_item_without_a_number_has_a_null_decision_number(alice):
+    item = new_item(displayName='marmots')
+    [found] = answer(alice, 'marmots')['workItems']['results']
+    assert (found['id'], found['decisionNumber']) == (item, None)
+    assert WorkItem.objects.get(pk=item).decision_number is None
 
 
 @pytest.mark.parametrize('field', STORY_FIELDS)
@@ -546,13 +603,13 @@ def test_req08_two_statements_of_three_seconds_each_reach_the_work_item_limit(he
     client, other = held
     real_rows, finished = search._work_item_rows, []
 
-    def slow_rows(whole, words, limit):
+    def slow_rows(whole, words, number, limit):
         with transaction.atomic(), connection.cursor() as cursor:
             for _ in range(2):
                 search._limit_next_statement(limit)
                 cursor.execute('SELECT pg_sleep(3)')
                 finished.append(1)
-        return real_rows(whole, words, limit)
+        return real_rows(whole, words, number, limit)
 
     monkeypatch.setattr(search, '_work_item_rows', slow_rows)
     body, seconds = _timed(client)
@@ -590,7 +647,7 @@ def test_req08_a_file_that_cannot_be_read_gives_the_documents_group_its_error(li
 
 def test_req08_a_failed_query_gives_an_error_and_the_log_does_not_hold_the_searched_text(
         library, alice, monkeypatch, caplog):
-    monkeypatch.setattr(search, '_WORK_ITEMS', 'SELECT %s, %s nonsense {name_holds_every_word} '
+    monkeypatch.setattr(search, '_WORK_ITEMS', 'SELECT %s, %s, %s nonsense {name_holds_every_word} '
                                                '{body_holds_every_word} {decisions} {open_decisions} %s')
     with caplog.at_level(logging.DEBUG, logger='library.search'):
         body = answer(alice, 'marmots')
