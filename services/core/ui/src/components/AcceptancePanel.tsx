@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import {
@@ -13,6 +13,7 @@ import {
 import { itemHref } from '../route';
 import { isWebAddress } from './ParkedPanel';
 import { button, when } from './WorkItemModal';
+import { useSendFocus } from './useSendFocus';
 
 /** What each verdict this version knows is called. A verdict it does not know shows as itself. */
 const VERDICTS: Record<string, string> = {
@@ -159,6 +160,8 @@ interface Form {
   sending: boolean;
   onChange: (text: string, c: Choice) => void;
   onSend: () => void;
+  /** The send button, which gets the focus back after a refusal or a lost answer. */
+  sendButton: RefObject<HTMLButtonElement>;
 }
 
 /** A web address as a link that opens in a new tab; any other text as text, never a link (REQ-08). */
@@ -268,7 +271,7 @@ function Review({ a, form, notice }: { a: Acceptance; form?: Form; notice: strin
       )}
       {form !== undefined && (
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" onClick={form.onSend} disabled={form.sending || !complete(a.criteria, form.choices)} className={button}>
+          <button ref={form.sendButton} type="button" onClick={form.onSend} disabled={form.sending || !complete(a.criteria, form.choices)} className={button}>
             {anyRejected(a.criteria, form.choices) ? 'Send back' : 'Accept story'}
           </button>
           {form.sending && <span className="text-[12px] text-muted-foreground">Sending…</span>}
@@ -363,6 +366,8 @@ export function AcceptancePanel({ itemId, status, edits = 0, onChanged }: { item
   // A ref as well as the state, so that a second click before the re-render sends nothing.
   const busy = useRef(false);
   const shown = useRef(false);
+  const sendButton = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, sendButton);
   shown.current = read.state === 'ok';
 
   const load = useCallback(async () => {
@@ -452,6 +457,7 @@ export function AcceptancePanel({ itemId, status, edits = 0, onChanged }: { item
                   sending,
                   onChange: (text, c) => setChoices((m) => new Map(m).set(text, c)),
                   onSend: () => void send(),
+                  sendButton,
                 }
               : undefined
           }

@@ -291,6 +291,21 @@ export function WorkItemModal({
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  // The trap above is the dialog's own, so it does not run while the focus is on the page's body: after a control left the page,
+  // or was disabled while its request ran. Tab then goes to the dialog's first control, and Shift+Tab to its last one, never to
+  // the page behind.
+  useEffect(() => {
+    const onTab = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Tab' || dialog.current === null || document.activeElement !== document.body) return;
+      const items = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      e.preventDefault();
+      const target = items.length === 0 ? dialog.current : e.shiftKey ? items[items.length - 1] : items[0];
+      target.focus();
+    };
+    document.addEventListener('keydown', onTab);
+    return () => document.removeEventListener('keydown', onTab);
+  }, []);
+
   // Tab stays inside the dialog, as the view behind is inert while it is open.
   const trap = (e: KeyboardEvent) => {
     if (e.key !== 'Tab' || dialog.current === null) return;

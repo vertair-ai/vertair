@@ -531,3 +531,66 @@ describe('the keyboard focus of "Add a link"', () => {
     await waitFor(() => expect(addButton()).toHaveFocus());
   });
 });
+
+// A browser takes the focus from a disabled control and gives it to the page's body; jsdom does not, so each test blurs the
+// control itself while the request runs.
+describe('the keyboard focus after a link write', () => {
+  const blurred = (answer: () => Answer) => () => {
+    (document.activeElement as HTMLElement).blur();
+    return answer();
+  };
+  const refusal = (): Answer => ({ status: 409, body: { error: 'VALIDATION_ERROR', message: 'Core refused the link.' } });
+  const lost = (): Answer => {
+    throw new TypeError('Failed to fetch');
+  };
+
+  it.each([
+    ['a refusal', refusal],
+    ['a lost answer', lost],
+  ])('after %s the focus is on "Add link" again', async (_, answer) => {
+    const { user } = setup(item(), blurred(answer));
+    await chooseLink(user, 'Blocks', 'runbook', 'Write the runbook');
+    const send = within(addForm()).getByRole('button', { name: 'Add link' });
+    await user.click(send);
+    await within(addForm()).findByRole('alert');
+    await waitFor(() => expect(send).toHaveFocus());
+  });
+
+  it.each([
+    ['a refusal', refusal],
+    ['a lost answer', lost],
+  ])('after %s the focus is on the "Remove" button that was pressed', async (_, answer) => {
+    const { user } = setup(item(), blurred(answer));
+    const remove = within(rowOf('l2')).getByRole('button', { name: /^Remove/ });
+    await user.click(remove);
+    await within(linksRegion()).findByRole('alert');
+    await waitFor(() => expect(remove).toHaveFocus());
+  });
+
+  it('a person who moved to another control while a link was added keeps the focus there', async () => {
+    const other = () => screen.getByRole('button', { name: 'Read the item' });
+    const { user } = setup(item(), () => {
+      other().focus();
+      return refusal();
+    });
+    await chooseLink(user, 'Blocks', 'runbook', 'Write the runbook');
+    const send = within(addForm()).getByRole('button', { name: 'Add link' });
+    await user.click(send);
+    await within(addForm()).findByRole('alert');
+    await waitFor(() => expect(send).toBeEnabled());
+    expect(other()).toHaveFocus();
+  });
+
+  it('a person who moved to another control while a link was removed keeps the focus there', async () => {
+    const other = () => screen.getByRole('button', { name: 'Read the item' });
+    const { user } = setup(item(), () => {
+      other().focus();
+      return refusal();
+    });
+    const remove = within(rowOf('l2')).getByRole('button', { name: /^Remove/ });
+    await user.click(remove);
+    await within(linksRegion()).findByRole('alert');
+    await waitFor(() => expect(remove).toBeEnabled());
+    expect(other()).toHaveFocus();
+  });
+});

@@ -4,6 +4,7 @@ import { refusalText } from '../platform/library';
 import { resumeWorkItem, type Parked, type WorkItem } from '../platform/workItems';
 import { itemHref } from '../route';
 import { button, when } from './WorkItemModal';
+import { useSendFocus } from './useSendFocus';
 
 /** What each cause this version knows is called. A cause it does not know shows as itself. */
 const CAUSES: Record<string, string> = {
@@ -45,7 +46,9 @@ export function ParkedPanel({
   const live = useRef(true);
   // A ref as well as the state, so that a second click before the re-render sends nothing.
   const busy = useRef(false);
+  const resumeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => () => void (live.current = false), []);
+  useSendFocus(notice, sending, resumeButton);
 
   const storyGate = parked.cause === 'story-check';
 
@@ -123,7 +126,7 @@ export function ParkedPanel({
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" onClick={() => void resume()} disabled={sending} className={button}>
+          <button ref={resumeButton} type="button" onClick={() => void resume()} disabled={sending} className={button}>
             Resume
           </button>
           <span className="text-[12px] text-muted-foreground">To give the agent your words, send a comment first.</span>

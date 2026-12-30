@@ -3,6 +3,7 @@ import { ApiError, GateError } from '../platform/api';
 import { readFeatures, type Features } from '../platform/features';
 import { changeWorkItem, type GoverningDocument, type WorkItemChange, type WorkItemDetail } from '../platform/workItems';
 import { formatRoute } from '../route';
+import { useSendFocus } from './useSendFocus';
 import { useSwapFocus } from './useSwapFocus';
 
 /**
@@ -113,6 +114,8 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
   }, []);
   // A new `item` is a newer read, or Core's answer to a write: either way the item was read. Every other notice, and the choices, stay.
   useEffect(() => setNotice((n) => (n !== null && n.unread ? null : n)), [item]);
+  const saveRef = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, saveRef);
 
   const choices = item.choices;
   if (choices === null) return null;
@@ -180,7 +183,7 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
         </p>
       )}
       <div className="flex items-center gap-3">
-        <button type="submit" disabled={sending || !changed} className={saveButton}>
+        <button ref={saveRef} type="submit" disabled={sending || !changed} className={saveButton}>
           Save
         </button>
         {notice !== null && (
@@ -304,6 +307,8 @@ function StoryFeature({ item, onChanged, onReread }: { item: WorkItemDetail; onC
   const fieldRef = useRef<HTMLSelectElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   useSwapFocus(editing, fieldRef, buttonRef);
+  const saveRef = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, saveRef);
 
   const present = item.feature ?? null;
   const presentId = present?.id ?? null;
@@ -374,7 +379,7 @@ function StoryFeature({ item, onChanged, onReread }: { item: WorkItemDetail; onC
             </p>
           )}
           <div className="flex items-center gap-3">
-            <button type="submit" disabled={sending || !changed} className={saveButton}>
+            <button ref={saveRef} type="submit" disabled={sending || !changed} className={saveButton}>
               Save
             </button>
             <button type="button" onClick={close} disabled={sending} className={saveButton}>
