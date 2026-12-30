@@ -8,8 +8,10 @@ The request is made through ``POST /api/feature-requests``
 (``library.feature_requests``), and its review task is the one Core creates
 when the drafting task stops (``workitems.prd_review``). The draft is
 imported to ``main`` and linked to the step item, as the drafting agent
-links it. Until track D2, a draft that passes every check ends in
-``NotImplementedError``. Every refusal is proved to change no document, no
+links it. A draft that passes every check is accepted: ``accept`` ends
+normally and its review task is done (the writes are proved in
+``test_reshape_accept_writes``). The test of the lock order stops the
+acceptance where its writes begin. Every refusal is proved to change no document, no
 metadata, no link, no task and not ``main``.
 """
 
@@ -46,7 +48,6 @@ FEATURES = 'prds/pay/features'
 MERGED = f'{FEATURES}/payments.md'
 MERGED_TEXT = '# Feature Specification: Payments\n\nBilling and invoices on one page.\n'
 CARDS, BANK = f'{FEATURES}/refunds-cards.md', f'{FEATURES}/refunds-bank.md'
-PASSED = 'track D2'
 
 
 # ------------------------------------------------------------------ helpers
@@ -139,12 +140,10 @@ def refused(review_id, status: int, code: str) -> str:
 
 
 def passes(review_id) -> None:
-    """Every check passes: the acceptance stops where track D2 begins, and
-    nothing has changed."""
-    before = state()
-    with pytest.raises(NotImplementedError, match=PASSED):
-        reshape_accept.accept(review_id, the_manager())
-    assert state() == before
+    """Every check passes: the acceptance ends normally, and its review task
+    is done."""
+    assert reshape_accept.accept(review_id, the_manager()) is None
+    assert WorkItem.objects.get(id=review_id).status == 'done'
 
 
 # ------------------------------------------------------------- rows 2 to 5
@@ -328,20 +327,26 @@ def test_row12_a_rule_of_req06_is_refused(lib, library, session):
     assert 'AC-01' in message and f'{FOLDER}/{FEATURES}/billing.md' in message
 
 
-def test_a_draft_that_passes_every_check_stops_where_track_d2_begins(lib, library, session):
+def test_a_draft_that_passes_every_check_is_accepted(lib, library, session):
     draft = drafted(lib, session, library)
-    passes(draft['review'])
-    # The read of a review task calls ``judge`` without the locks.
+    # The read of a review task calls ``judge`` without the locks. It is
+    # called before the acceptance, which gives the new document its type.
     task = WorkItem.objects.get(id=draft['task'])
     judgement = reshape_accept.judge(task, feature_requests.reshape_request(task))
     assert judgement.refusal is None
     assert judgement.comparison.problems == []
     assert [d.id for d in judgement.documents] == [d.id for d in draft['documents']]
+    passes(draft['review'])
 
 
 # ------------------------------------------------------------------ locks
 
-def test_the_locks_are_taken_in_the_order_of_req08(lib, library, session):
+class WritesBegin(Exception):
+    """Raised where the writes of REQ-09 begin, so that the statements that
+    a test reads are the checks' only."""
+
+
+def test_the_locks_are_taken_in_the_order_of_req08(lib, library, session, monkeypatch):
     draft = drafted(lib, session, library)
     story_id = str(uuid.uuid4())
     store.create_work_item({'id': story_id, 'project': PROJECT, 'type': 'story', 'displayName': 'Pay by card',
@@ -349,8 +354,12 @@ def test_the_locks_are_taken_in_the_order_of_req08(lib, library, session):
                                                   'requirementId': 'REQ-1'}}, actor='tester')
     caller = the_manager()
 
+    def writes_begin(passed, caller):
+        raise WritesBegin()
+
+    monkeypatch.setattr(reshape_accept, '_write', writes_begin)
     with CaptureQueriesContext(connection) as captured:
-        with pytest.raises(NotImplementedError, match=PASSED):
+        with pytest.raises(WritesBegin):
             reshape_accept.accept(draft['review'], caller)
 
     statements = [query['sql'] for query in captured.captured_queries]
