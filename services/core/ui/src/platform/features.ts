@@ -1,5 +1,5 @@
 // The Features view's platform layer (Features View REQ-08's list, REQ-11): Core's read of a project's features under /api/.
-import { getJson } from './api';
+import { getJson, postJson } from './api';
 import type { TokenTotal } from './workItems';
 
 /** A feature's group (REQ-09). */
@@ -101,4 +101,31 @@ export interface FeatureDetail extends Feature {
 /** One feature by its key; a key that names no feature answers 404. */
 export function readFeature(key: string): Promise<FeatureDetail> {
   return getJson<FeatureDetail>(`/api/features/${encodeURIComponent(key)}`);
+}
+
+/** What a person asks for (Reshape Features REQ-01): one new feature from several, or several from one. */
+export type ReshapeAction = 'merge' | 'split';
+
+/** The body of `POST /api/feature-requests` (Reshape Features REQ-01), with exactly these keys. */
+export interface ReshapeRequest {
+  /** A UUID that the interface makes. It becomes the id of the drafting task. */
+  id: string;
+  /** The name of a project. */
+  project: string;
+  action: ReshapeAction;
+  /** The keys of the features. A merge has two or more different keys. A split has exactly one. */
+  features: string[];
+  /** What the person wants. It may be empty for a merge. It must not be blank for a split. */
+  text: string;
+}
+
+/** What Core answers to an accepted request, new (201) or repeated (200), as a PRD request answers. */
+export interface ReshapeAnswer {
+  stepItem: string;
+  draftingTask: string;
+}
+
+/** Sends a request for a merge or a split. The same id with the same values answers the same items, so a request sent again creates nothing new. */
+export function requestReshape(body: ReshapeRequest): Promise<ReshapeAnswer> {
+  return postJson<ReshapeAnswer>('/api/feature-requests', body);
 }
