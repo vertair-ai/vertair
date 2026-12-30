@@ -46,8 +46,11 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 const count = (n: number) => n.toLocaleString('en-US');
 
-/** The text of the token line (Build Cost Telemetry REQ-04): the four totals, and how many steps did not report their counts. */
-function tokensText(total: TokenTotal, story: boolean): string {
+/**
+ * The text of the token line (Build Cost Telemetry REQ-04): the four totals, and how many steps did not report their counts.
+ * The feature modal shows a feature's total with it too (Features View REQ-13).
+ */
+export function tokensText(total: TokenTotal, story: boolean): string {
   const { input, output, cacheWrite, cacheRead, unknownSteps } = total;
   if (input === 0 && output === 0 && cacheWrite === 0 && cacheRead === 0 && unknownSteps === 0) return 'No tokens are recorded.';
   const counts = `${count(input)} input, ${count(output)} output, ${count(cacheWrite)} cache write, ${count(cacheRead)} cache read.`;
@@ -184,7 +187,10 @@ export function listedOf(item: WorkItemDetail): WorkItem {
 /** `stale` is why a later read of a shown item failed; the item stays, so that text typed over it is not lost. */
 type Read = { state: 'loading' } | { state: 'ok'; item: WorkItemDetail; stale?: string } | { state: 'missing' } | { state: 'failed'; message: string };
 
-/** The link that opened the modal. The shell shows one modal at a time, and a link inside it opens the next one. */
+/**
+ * The link that opened the modal. The work item modal shows one item at a time, and a link inside it opens the next one.
+ * This opener is the work item modal's own: every other modal keeps its own (Features View REQ-12).
+ */
 let opener: HTMLElement | null = null;
 
 /**

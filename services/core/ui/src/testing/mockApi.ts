@@ -5,7 +5,7 @@ import { vi } from 'vitest';
 import App from '../App';
 import type { Acceptance, AcceptanceRecord, AcceptanceWrite } from '../platform/acceptance';
 import type { Release, ReleaseApprovalWrite } from '../platform/releases';
-import type { Feature, Features } from '../platform/features';
+import type { Feature, FeatureDetail, Features } from '../platform/features';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
 import type { SearchAnswer } from '../platform/search';
 import type { PrdReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
@@ -55,6 +55,11 @@ export interface MockOptions {
    * when the read names none; undefined from the function answers 404. `featuresFor(SEEDED_FEATURES)` when none is given.
    */
   features?: (project: string | undefined) => Features | undefined;
+  /**
+   * What `GET /api/features/<key>` answers (Features View REQ-08's single read), as a function of the key; undefined answers
+   * 404. When none is given, a feature of the seeded list answers with `featureDetail`'s empty parts, and any other key 404.
+   */
+  feature?: (key: string) => FeatureDetail | undefined;
 }
 
 /** The `updated_at` of a single read whose test gives none, in the form Core sends it. */
@@ -138,6 +143,17 @@ export function featuresFor(body: Features): (project: string | undefined) => Fe
     return { ...body, project, prds: [], features: [], unreadable: [], storiesWithoutFeature: 0 };
   };
 }
+
+/** The single read of a listed feature: the feature, and what the single read adds, empty unless `patch` gives it. */
+export function featureDetail(feature: Feature, patch: Partial<FeatureDetail> = {}): FeatureDetail {
+  return { ...feature, stateReason: 'The stories say so.', causes: [], storyList: [], tokens: feature.document === null ? null : { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, unknownSteps: 0 }, replaces: [], replacedBy: [], ...patch };
+}
+
+/** The default answer of the single read: the seeded list's features by key, or by document id, which is Core's key for a document. */
+const seededFeatureDetail = (key: string) => {
+  const feature = SEEDED_FEATURES.features.find((f) => f.key === key || f.document?.id === key);
+  return feature === undefined ? undefined : featureDetail(feature);
+};
 
 export interface Recorded {
   method: string;
@@ -246,6 +262,11 @@ export function mockApi(options: MockOptions = {}) {
       const project = new URL(path, 'http://x').searchParams.get('project') ?? undefined;
       const body = (options.features ?? featuresFor(SEEDED_FEATURES))(project);
       return body === undefined ? { status: 404, body: { error: 'Unknown project.' } } : { status: 200, body };
+    }
+    const single = /^\/api\/features\/([^/?]+)$/.exec(path);
+    if (single && method === 'GET') {
+      const body = (options.feature ?? seededFeatureDetail)(decodeURIComponent(single[1]));
+      return body === undefined ? { status: 404, body: { error: 'no such feature' } } : { status: 200, body };
     }
     // Resume clears the marker of a parked item, in place, so later reads give the item without it; any other item is refused with 409.
     const resume = /^\/api\/work-items\/([^/?]+)\/resume$/.exec(path);

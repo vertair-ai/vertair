@@ -27,7 +27,7 @@ function storiesText({ done, total }: Feature['stories']): string {
 }
 
 /** The text of the shipped mark: whether this install runs the release, when Core knows it. */
-function shippedText(shipped: NonNullable<Feature['shippedIn']>): string {
+export function shippedText(shipped: NonNullable<Feature['shippedIn']>): string {
   if (shipped.runsHere === true) return `Shipped in ${shipped.version}, running here`;
   if (shipped.runsHere === false) return `Shipped in ${shipped.version}, not yet running here`;
   return `Shipped in ${shipped.version}`;
@@ -125,7 +125,10 @@ export function FeaturesView({ route, go }: { route: FeaturesRoute; go: (next: R
 
   return (
     <div className="px-4 py-6 md:px-6">
-      <h1 className="score-title m-0 mb-4">Features</h1>
+      {/* The feature modal puts the focus here when it closes with no control to give it back to (REQ-12). */}
+      <h1 id="features-heading" tabIndex={-1} className="score-title m-0 mb-4 outline-none">
+        Features
+      </h1>
       {error !== null && (
         <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 rounded-control border border-destructive px-3 py-2 text-destructive">
           <span>{error}</span>
