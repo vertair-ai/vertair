@@ -179,22 +179,34 @@ def prd_in_folder(repo: gitrepo.Repo, relative: str) -> str | None:
     return next((path for path in paths if '/' not in path[len(prefix):]), None)
 
 
-def person_and_project_reason(project: str, username: str) -> tuple[int, str, str] | None:
-    """The first of REQ-02's three refusals that depend only on the person
-    and a known project, as its status, code and message; or None. The
-    request (``_check``) and the list of projects (REQ-03) both ask here."""
-    if not assignment.validate_assignment(project, username=username)['ok']:
-        return (409, 'REQUESTER_NOT_ASSIGNABLE',
-                'You cannot be assigned a work item, so you cannot request a PRD. '
-                f'An administrator can add you to the group {assignment.ASSIGNABLE_USERS_GROUP}.')
+def project_reason(project: str, doing: str = 'requesting a PRD') -> tuple[int, str, str] | None:
+    """The refusals of a known project that do not depend on the person, as
+    the status, the code and the message; or None: the drafting agent is not
+    enabled in the project, or the project does not record writes in Core.
+    ``doing`` names the request in the write gate's sentence."""
     if not assignment.validate_assignment(project, DRAFTING_AGENT)['ok']:
         return 409, 'AGENT_NOT_ENABLED', f'The agent {DRAFTING_AGENT} is not enabled in the project {project}.'
     if write_gate.route(project, write_gate.Origins.ADMIN_UI) != write_gate.RECORD:
         try:
-            write_gate.refuse(write_gate.Origins.ADMIN_UI, 'requesting a PRD')
+            write_gate.refuse(write_gate.Origins.ADMIN_UI, doing)
         except write_gate.WriteGateRejectedError as err:
             return 409, err.code, str(err)
     return None
+
+
+def person_and_project_reason(project: str, username: str, asking: str = 'request a PRD',
+                              doing: str = 'requesting a PRD') -> tuple[int, str, str] | None:
+    """The first of REQ-02's three refusals that depend only on the person
+    and a known project, as its status, code and message; or None. The
+    request (``_check``) and the list of projects (REQ-03) both ask here,
+    and so does a request to merge or split features
+    (``library.feature_requests``), with its own words: ``asking`` follows
+    "so you cannot", and ``doing`` is given to ``project_reason``."""
+    if not assignment.validate_assignment(project, username=username)['ok']:
+        return (409, 'REQUESTER_NOT_ASSIGNABLE',
+                f'You cannot be assigned a work item, so you cannot {asking}. '
+                f'An administrator can add you to the group {assignment.ASSIGNABLE_USERS_GROUP}.')
+    return project_reason(project, doing)
 
 
 def _check(asked: dict, caller) -> None:
