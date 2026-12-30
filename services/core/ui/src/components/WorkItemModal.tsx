@@ -24,7 +24,8 @@ export const when = (iso: string) => {
 /**
  * What the modal gives the decision card (Work Item Modal REQ-04, Decision Card REQ-04), which it renders for every item whose
  * `decision` is `open` or `closed`, above the comment form. The card reads `GET /api/decisions/<id>` itself; `onRefresh` makes
- * the modal read the item again, so that `commentable` is current, and `version` counts the comments added through the
+ * the modal read the item again, so that `commentable` is current, and announce it, so that a view or a feature modal behind reads
+ * again (Features View REQ-12); `version` counts the comments added through the
  * modal's form, after each of which the card reads the decision again. `onAnswered` tells the shell that the decision has an answer.
  */
 export interface DecisionCardProps {
@@ -403,7 +404,7 @@ export function WorkItemModal({
                 onRefused={() => void load(true)}
               />
             )}
-            {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={async () => void (await load())} onAnswered={onAnswered} />}
+            {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={async () => void (await load(true))} onAnswered={onAnswered} />}
             {item.decision === null && <Comments comments={item.comments} />}
             {item.commentable && (
               <CommentForm
