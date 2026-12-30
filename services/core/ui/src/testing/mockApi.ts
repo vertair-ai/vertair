@@ -5,7 +5,8 @@ import { vi } from 'vitest';
 import App from '../App';
 import type { Acceptance, AcceptanceRecord, AcceptanceWrite } from '../platform/acceptance';
 import type { Release, ReleaseApprovalWrite } from '../platform/releases';
-import type { Feature, FeatureDetail, Features } from '../platform/features';
+import type { Feature, FeatureDetail, Features, ReshapeRequest } from '../platform/features';
+import type { PrdRequestProject } from '../platform/prdRequests';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
 import type { SearchAnswer } from '../platform/search';
 import type { PrdReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
@@ -60,6 +61,17 @@ export interface MockOptions {
    * 404. When none is given, a feature of the seeded list answers with `featureDetail`'s empty parts, and any other key 404.
    */
   feature?: (key: string) => FeatureDetail | undefined;
+  /**
+   * What `GET /api/prd-requests/projects` answers (New PRD REQ-01), which also says for which project a person may request a
+   * merge or a split (Reshape Features REQ-16). None when no list is given, so that no request control shows unless a test asks.
+   */
+  prdRequestProjects?: PrdRequestProject[];
+  /**
+   * What `POST /api/feature-requests` answers (Reshape Features REQ-01), as a function of the body; undefined passes to the
+   * default, which accepts a new id with 201, a repeat of the same body with 200 and the same items, and the same id with
+   * other values with 409 `ID_IN_USE`. The drafting task's id is the request's id.
+   */
+  reshape?: (body: ReshapeRequest) => Answer | undefined;
 }
 
 /** The `updated_at` of a single read whose test gives none, in the form Core sends it. */
@@ -206,6 +218,10 @@ export function mockApi(options: MockOptions = {}) {
   for (const [id, d] of Object.entries(options.details ?? {})) if (d.prdReview) reviews[id] = d.prdReview;
   /** The review writes that Core accepted and that wrote something, in order, with the comment a send-back left on the drafting task. */
   const reviewWrites: { id: string; body: { action: string; text?: string }; comment: string | null }[] = [];
+  /** Every body sent to `POST /api/feature-requests`, in order, whatever the answer. */
+  const reshapeRequests: ReshapeRequest[] = [];
+  /** The requests that the default answer accepted, by id. */
+  const reshapes = new Map<string, ReshapeRequest>();
 
   function tree(repo: string): TreeEntry[] {
     const root: TreeEntry[] = [];
@@ -262,6 +278,21 @@ export function mockApi(options: MockOptions = {}) {
       const project = new URL(path, 'http://x').searchParams.get('project') ?? undefined;
       const body = (options.features ?? featuresFor(SEEDED_FEATURES))(project);
       return body === undefined ? { status: 404, body: { error: 'Unknown project.' } } : { status: 200, body };
+    }
+    if (path === '/api/prd-requests/projects' && method === 'GET') return { status: 200, body: options.prdRequestProjects ?? [] };
+    if (path === '/api/feature-requests' && method === 'POST') {
+      const body = JSON.parse(req.body as string) as ReshapeRequest;
+      reshapeRequests.push(body);
+      const given = options.reshape?.(body);
+      if (given !== undefined) return given;
+      const before = reshapes.get(body.id);
+      const items = { stepItem: `step-${body.id}`, draftingTask: body.id };
+      if (before === undefined) {
+        reshapes.set(body.id, body);
+        return { status: 201, body: items };
+      }
+      const same = (r: ReshapeRequest) => JSON.stringify([r.project, r.action, [...r.features].sort(), r.text]);
+      return same(before) === same(body) ? { status: 200, body: items } : { status: 409, body: { error: 'ID_IN_USE', message: 'This id belongs to another request.' } };
     }
     const single = /^\/api\/features\/([^/?]+)$/.exec(path);
     if (single && method === 'GET') {
@@ -565,6 +596,7 @@ export function mockApi(options: MockOptions = {}) {
     acceptanceWrites,
     releaseWrites,
     reviewWrites,
+    reshapeRequests,
     /** Replaces a review task's `prdReview`, as Core's would change behind the page: the next read gives it. */
     setReview(id: string, r: PrdReview) {
       reviews[id] = r;

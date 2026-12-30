@@ -323,3 +323,171 @@ test('each list and its label may grow no wider than the view, so a long title s
     expect(list.closest('label')).toHaveClass('min-w-0', 'max-w-full');
   }
 });
+
+// Reshape Features REQ-16: the selection and the merge form.
+describe('merging features (Reshape Features REQ-16)', () => {
+  const MAY = [{ project: 'vertair-source', folder: 'vertair-source/prds', repository: 'vertair-source', reason: null }];
+  const chosenText = () => document.querySelector<HTMLElement>('[data-field="chosen"]')!;
+  const view = () => screen.getByRole('heading', { name: 'Features', level: 1 }).parentElement!;
+
+  async function openMay(hash = '#/features', options: Parameters<typeof mockApi>[0] = {}) {
+    const api = mockApi({ prdRequestProjects: MAY, ...options });
+    const user = renderApp(hash);
+    await screen.findByRole('button', { name: 'Merge features' });
+    return { api, user };
+  }
+
+  test('a person without the right sees no "Merge features": no project, a refusing reason, another project, a read that fails', async () => {
+    for (const projects of [undefined, [{ ...MAY[0], reason: { error: 'AGENT_NOT_ENABLED', message: 'No.' } }], [{ ...MAY[0], project: 'alpha' }]]) {
+      mockApi({ prdRequestProjects: projects });
+      renderApp('#/features');
+      await screen.findByRole('link', { name: 'Features View' });
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Merge features' })).toBeNull());
+      cleanup();
+    }
+    const api = mockApi();
+    api.on((req) => (req.path === '/api/prd-requests/projects' ? { status: 500, body: { error: 'down' } } : undefined));
+    renderApp('#/features');
+    await screen.findByRole('link', { name: 'Features View' });
+    await waitFor(() => expect(api.requests.some((r) => r.path === '/api/prd-requests/projects')).toBe(true));
+    expect(screen.queryByRole('button', { name: 'Merge features' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('while the read of the right loads, the cards show and "Merge features" does not', async () => {
+    const api = mockApi({ prdRequestProjects: MAY });
+    let release: () => void = () => {};
+    const held = new Promise<undefined>((resolve) => (release = () => resolve(undefined)));
+    api.on((req) => (req.path === '/api/prd-requests/projects' ? held : undefined));
+    renderApp('#/features');
+    await screen.findByRole('link', { name: 'Features View' });
+    expect(screen.queryByRole('button', { name: 'Merge features' })).toBeNull();
+    await act(async () => release());
+    expect(await screen.findByRole('button', { name: 'Merge features' })).toBeInTheDocument();
+  });
+
+  test('the selection puts a checkbox on each Planned card that is not replaced, named by the feature', async () => {
+    const { user } = await openMay('#/features?replaced=1');
+    expect(within(view()).getAllByRole('checkbox')).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Merge features' }));
+    const boxes = within(view()).getAllByRole('checkbox', { name: /^Choose / });
+    expect(boxes.map((b) => b.closest('[data-feature]')!.getAttribute('data-feature')).sort()).toEqual(['no-prd', 'row-10', 'row-5', 'row-8']);
+    expect(screen.getByRole('checkbox', { name: 'Choose Nothing Started' })).toBeInTheDocument();
+    for (const key of ['row-3', 'row-1', 'replaced-1']) expect(card(key).querySelector('input[type="checkbox"]')).toBeNull();
+  });
+
+  test('"Continue" is enabled when two are chosen, the view says how many, and the person can leave the selection', async () => {
+    const { user } = await openMay();
+    await user.click(screen.getByRole('button', { name: 'Merge features' }));
+    const cont = screen.getByRole('button', { name: 'Continue' });
+    expect(cont).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: 'Choose Nothing Started' }));
+    expect(chosenText()).toHaveTextContent('1 feature chosen');
+    expect(cont).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: 'Choose Planned Row' }));
+    expect(chosenText()).toHaveTextContent('2 features chosen');
+    expect(cont).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('checkbox', { name: /^Choose / })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Merge features' })).toHaveFocus();
+    // Turned on again, the selection starts empty.
+    await user.click(screen.getByRole('button', { name: 'Merge features' }));
+    expect(screen.getByRole('checkbox', { name: 'Choose Nothing Started' })).not.toBeChecked();
+  });
+
+  test('a change of the group or the PRD filter keeps the choice; a change of the project ends the selection', async () => {
+    const { user } = await openMay();
+    await user.click(screen.getByRole('button', { name: 'Merge features' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Choose Nothing Started' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Choose Audited Document' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'PRD' }), SEEDED_PRD.core);
+    await waitFor(() => expect(window.location.hash).toContain('prd=prd-core'));
+    expect(chosenText()).toHaveTextContent('2 features chosen');
+    expect(screen.queryByRole('checkbox', { name: 'Choose Nothing Started' })).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'Choose Audited Document' })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: /^Delivered/ }));
+    await waitFor(() => expect(window.location.hash).toContain('group=delivered'));
+    expect(chosenText()).toHaveTextContent('2 features chosen');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'PRD' }), '');
+    expect(screen.getByRole('checkbox', { name: 'Choose Nothing Started' })).toBeChecked();
+    // Neither the choice nor the selection is in the address.
+    expect(window.location.hash).not.toMatch(/row-5|row-8|merge|choose/i);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'alpha');
+    await waitFor(() => expect(window.location.hash).toContain('project=alpha'));
+    await screen.findByText('This project has no features.');
+    expect(screen.queryByRole('group', { name: 'Merge selection' })).toBeNull();
+    expect(screen.queryByRole('form', { name: 'Merge features' })).toBeNull();
+  });
+
+  test('"Continue" opens the merge form with the chosen features; the request names them, and the link opens the drafting task over the view', async () => {
+    const { api, user } = await openMay();
+    await user.click(screen.getByRole('button', { name: 'Merge features' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Choose Nothing Started' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Choose Planned Row' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    const form = screen.getByRole('form', { name: 'Merge features' });
+    expect(within(within(form).getByRole('list', { name: 'Chosen features' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Nothing Started', 'Planned Row']);
+    expect(window.location.hash).toBe('#/features');
+    await user.type(within(form).getByRole('textbox'), 'One plan.');
+    await user.click(within(form).getByRole('button', { name: 'Request the merge' }));
+    expect(await within(form).findByRole('status')).toHaveTextContent('The agent is drafting. You get a review task when it stops.');
+    const body = api.reshapeRequests[0];
+    expect(body).toEqual({ id: body.id, project: 'vertair-source', action: 'merge', features: ['row-5', 'row-10'], text: 'One plan.' });
+    const taskLink = within(form).getByRole('link', { name: 'Open the drafting task' });
+    expect(taskLink).toHaveAttribute('href', `#/features?item=${body.id}`);
+    await user.click(taskLink);
+    await waitFor(() => expect(window.location.hash).toBe(`#/features?item=${body.id}`));
+    expect(screen.getByRole('heading', { name: 'Features', level: 1 })).toBeInTheDocument();
+  });
+
+  test('a refusal keeps the choice and the text, and Cancel goes back to the selection with the choice', async () => {
+    const { user } = await openMay('#/features', { reshape: () => ({ status: 409, body: { error: 'FEATURES_OF_TWO_PRDS', message: 'The features belong to two PRDs.' } }) });
+    await user.click(screen.getByRole('button', { name: 'Merge features' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Choose Nothing Started' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Choose Audited Document' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    const form = screen.getByRole('form', { name: 'Merge features' });
+    await user.type(within(form).getByRole('textbox'), 'Keep it.');
+    await user.click(within(form).getByRole('button', { name: 'Request the merge' }));
+    expect(await within(form).findByRole('alert')).toHaveTextContent('The features belong to two PRDs.');
+    expect(within(form).getByRole('textbox')).toHaveValue('Keep it.');
+    expect(within(form).getAllByRole('listitem')).toHaveLength(2);
+    await user.click(within(form).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('checkbox', { name: 'Choose Nothing Started' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Choose Audited Document' })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus();
+  });
+
+  test('the whole merge goes with the keyboard alone', async () => {
+    const { api, user } = await openMay('#/features?group=planned');
+    screen.getByRole('button', { name: 'Merge features' }).focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('group', { name: 'Merge selection' })).toHaveFocus();
+    // Tab through the bar to the cards, and choose two with Space.
+    const box1 = screen.getByRole('checkbox', { name: 'Choose Nothing Started' });
+    const box2 = screen.getByRole('checkbox', { name: 'Choose Planned Row' });
+    for (let i = 0; i < 40 && document.activeElement !== box1; i++) await user.tab();
+    expect(box1).toHaveFocus();
+    await user.keyboard(' ');
+    for (let i = 0; i < 40 && document.activeElement !== box2; i++) await user.tab();
+    expect(box2).toHaveFocus();
+    await user.keyboard(' ');
+    const cont = screen.getByRole('button', { name: 'Continue' });
+    for (let i = 0; i < 60 && document.activeElement !== cont; i++) await user.tab({ shift: true });
+    expect(cont).toHaveFocus();
+    await user.keyboard('{Enter}');
+    const form = screen.getByRole('form', { name: 'Merge features' });
+    expect(within(form).getByRole('textbox')).toHaveFocus();
+    await user.tab();
+    await user.keyboard('{Enter}');
+    await within(form).findByRole('status');
+    expect(api.reshapeRequests).toHaveLength(1);
+  });
+
+  test('the selection bar and the form wrap inside a narrow page', async () => {
+    const { user } = await openMay();
+    await user.click(screen.getByRole('button', { name: 'Merge features' }));
+    expect(screen.getByRole('group', { name: 'Merge selection' })).toHaveClass('flex-wrap', 'min-w-0');
+    expect(card('row-5')).toHaveClass('min-w-0', 'break-words');
+  });
+});
