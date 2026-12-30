@@ -89,7 +89,7 @@ def split(env, session, library) -> dict:
 
 
 def cards_of(draft) -> Artifact:
-    return next(document for document in draft['documents'] if document.file.endswith(CARDS))
+    return next(document for document in draft['documents'] if document.path.endswith(CARDS))
 
 
 def main_rev():
