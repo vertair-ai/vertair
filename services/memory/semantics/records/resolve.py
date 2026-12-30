@@ -14,7 +14,9 @@ documents are derived, not before (REQ-04; Ontology Profile REQ-07):
     those documents without that entity. Then there is no ``aig:implements``
     (``aig:specificationArtifact`` stays) and one warning names the work item,
     the artifact and the requirement id. The warning's subject is the work
-    item, and its source reference the work item's specification link.
+    item, and its source reference the work item's specification link. An
+    empty requirement id is read as the whole specification, so such a link
+    has no warning (Features View REQ-02).
 
 ``aig:sentBySession``, ``aig:openedBySession``, ``aig:committedBySession``
     Records are related to sessions only through identifiers they hold
@@ -81,7 +83,9 @@ class RecordResolver:
                            key=lambda n: n.value)
             for entity in found:
                 out.statements.append(Statement(st.subject, IMPLEMENTS, entity, st.source))
-            if not found:
+            # Features View REQ-02: an empty requirement is read as the whole
+            # specification, so there is no requirement to leave unresolved.
+            if not found and link['requirement']:
                 work_item = st.subject.value.rsplit(':', 1)[1]
                 out.diagnostics.append(Diagnostic(
                     code=UNRESOLVED_SPECIFICATION_LINK, level=SH_WARNING,

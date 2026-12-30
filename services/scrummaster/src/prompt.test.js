@@ -60,6 +60,18 @@ test('an empty artifactLinks array reads the same as absent', () => {
   assert.match(prompt, /Artifact links: none/);
 });
 
+// Features View REQ-02: an empty requirement is read as the whole
+// specification, so the line names the specification alone, with no empty
+// bracket and no trailing space. A link with a requirement prints as before.
+test('the specification line names the specification alone when the requirement is empty, and is unchanged with one', () => {
+  const lineOf = (specificationLink) => buildTaskPrompt(baseIssue({ specificationLink, artifactLinks: [] }), AGENT, { task: TASK, message: MESSAGE })
+    .split('\n').find(line => line.startsWith('Specification link:'));
+
+  assert.equal(lineOf({ artifactId: 'art-spec-1', requirementId: 'REQ-7' }), 'Specification link: art-spec-1 (REQ-7)');
+  assert.equal(lineOf({ artifactId: 'art-spec-1', requirementId: '' }), 'Specification link: art-spec-1');
+  assert.equal(lineOf({ artifactId: 'art-spec-1', requirementId: null }), 'Specification link: art-spec-1');
+});
+
 test('every reference line names a canonical id only — no delivered path', () => {
   const issue = baseIssue({
     specificationLink: { artifactId: 'art-spec-1', requirementId: 'REQ-7' },

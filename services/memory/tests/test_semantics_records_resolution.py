@@ -97,6 +97,21 @@ def test_a_specification_link_added_to_a_work_item_is_resolved_against_documents
     assert _diagnostics(rlayer, CODE) == []
 
 
+def test_a_link_with_an_empty_requirement_is_the_whole_specification_and_warns_of_nothing(rlayer):
+    """Features View REQ-02: an empty requirement is read as the whole specification. It writes no
+    diagnostic, and the link to the document itself stays. A link with a requirement that no document
+    defines keeps its diagnostic."""
+    document = rlayer.upload_fixture()
+    whole = rlayer.loopback.work_item(spec=(document, ''))
+    undefined = rlayer.loopback.work_item(spec=(document, 'REQ-99'))
+    rlayer.settle()
+    assert _implements(rlayer, whole) == set()
+    assert rlayer.objects(WI + whole, 'specificationArtifact') == {f'urn:vertair:artifact:{document}'}
+    assert rlayer.objects(WI + undefined, 'specificationArtifact') == {f'urn:vertair:artifact:{document}'}
+    [found] = _diagnostics(rlayer, CODE)
+    assert found['about'] == WI + undefined and found['localIdentifier'] == 'REQ-99'
+
+
 # --- REQ-06 ------------------------------------------------------------------------------------
 
 def test_a_message_naming_an_unarchived_session_warns_until_the_session_is_archived(rlayer):
