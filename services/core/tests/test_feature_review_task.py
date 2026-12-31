@@ -1,7 +1,7 @@
 """
 Reshape Features REQ-07 (the task): the review task of a feature draft.
 
-When the drafting task of a request to merge or split planned features stops,
+When the drafting task of a request to merge planned features stops,
 Core creates one review task by the rule of New PRD REQ-04
 (``workitems/prd_review.py``), with the texts of REQ-07's table: the name
 ``Feature draft: <title>``, the description of a feature draft, and a comment
@@ -39,7 +39,6 @@ from workitems.models import WorkItem, WorkItemArtifactLink, WorkItemComment, Wo
 PRD_ID = str(uuid.uuid4())
 PRD_PATH = 'strategy/prds/pay/PRD.md'
 MERGE_TITLE = 'Merge Billing + Invoices'
-SPLIT_TITLE = 'Split Billing'
 FEATURE_DESCRIPTION = ('Review the feature draft of the linked drafting task: read where it stands, then accept '
                        'it, answer its question, send it back, or close it without accepting.')
 PRD_DESCRIPTION = ('Review the PRD draft of the linked drafting task: read where it stands, then accept it, '
@@ -53,18 +52,15 @@ def env(clean_db, pm_agents):  # noqa: F811 - pm_agents is the imported fixture
     return group
 
 
-def _features(action: str) -> list[RequestedFeature]:
-    billing = RequestedFeature(str(uuid.uuid4()), 'strategy/prds/pay/features/billing.md')
-    if action == 'merge':
-        return [billing, RequestedFeature(f'{PRD_ID}:invoices', None)]
-    return [billing]
+def _features() -> list[RequestedFeature]:
+    return [RequestedFeature(str(uuid.uuid4()), 'strategy/prds/pay/features/billing.md'),
+            RequestedFeature(f'{PRD_ID}:invoices', None)]
 
 
-def request_reshape(action: str, *, title: str | None = None, status='in-progress') -> tuple[uuid.UUID, uuid.UUID]:
-    """The step item and its drafting task, as a request to merge or split
-    makes them, the task then moved to ``status``. Returns (step id, task
-    id)."""
-    title = title or (MERGE_TITLE if action == 'merge' else SPLIT_TITLE)
+def request_reshape(*, title: str | None = None, status='in-progress') -> tuple[uuid.UUID, uuid.UUID]:
+    """The step item and its drafting task, as a request to merge makes
+    them, the task then moved to ``status``. Returns (step id, task id)."""
+    title = title or MERGE_TITLE
     step_id, task_id = uuid.uuid4(), uuid.uuid4()
     write = {'actor': REQUESTER, 'origin': write_gate.Origins.ADMIN_UI}
     store.create_work_item({'id': step_id, 'project': PROJECT, 'type': FEATURE_STEP_IRI, 'status': 'proposed',
@@ -72,7 +68,7 @@ def request_reshape(action: str, *, title: str | None = None, status='in-progres
     store.create_work_item({
         'id': task_id, 'project': PROJECT, 'type': 'task', 'status': 'ready', 'parentId': step_id,
         'displayName': feature_requests.DRAFTING_TASK_PREFIX + title, 'assigneeAgentId': DRAFTING,
-        'description': feature_requests.task_description(action, PRD_ID, PRD_PATH, _features(action),
+        'description': feature_requests.task_description('merge', PRD_ID, PRD_PATH, _features(),
                                                          'One page for both.'),
     }, **write)
     store.create_link(task_id, step_id, DRAFTS_LINK_TYPE, **write)
@@ -94,10 +90,9 @@ def unassignable_code() -> str:
 
 # ------------------------------------------------------------------ created
 
-@pytest.mark.parametrize(('action', 'title'), [('merge', MERGE_TITLE), ('split', SPLIT_TITLE)])
 @pytest.mark.parametrize('stop', ['done', 'needs-clarification', 'failed', 'cancelled'])
-def test_req07_a_stopped_merge_or_split_gives_one_feature_review_task(env, action, title, stop):
-    step_id, task_id = request_reshape(action)
+def test_req07_a_stopped_merge_gives_one_feature_review_task(env, stop):
+    step_id, task_id = request_reshape()
     assert feature_requests.reshape_request(item(task_id)) is not None, 'the set-up makes a reshape request'
 
     move(task_id, stop)
@@ -105,7 +100,7 @@ def test_req07_a_stopped_merge_or_split_gives_one_feature_review_task(env, actio
     assert item(task_id).status == stop
     (review,) = reviews(task_id)
     assert (review.type, review.display_name, review.status, review.parent_id, review.project) == (
-        'task', f'Feature draft: {title}', 'ready', step_id, PROJECT)
+        'task', f'Feature draft: {MERGE_TITLE}', 'ready', step_id, PROJECT)
     assert review.description == FEATURE_DESCRIPTION == prd_review.FEATURE_DESCRIPTION
     assert review.assignee_user.get_username() == REQUESTER
     assert review.assignee_agent_id is None, 'a task with no agent is never dispatched'
@@ -116,12 +111,12 @@ def test_req07_a_stopped_merge_or_split_gives_one_feature_review_task(env, actio
 
 
 def test_req07_the_title_is_the_step_name_without_the_feature_prefix_and_whole_when_renamed(env):
-    _, task_id = request_reshape('merge', title='Merge A + B')
+    _, task_id = request_reshape(title='Merge A + B')
     move(task_id, 'done')
     (review,) = reviews(task_id)
     assert review.display_name == 'Feature draft: Merge A + B'
 
-    step_id, renamed = request_reshape('split')
+    step_id, renamed = request_reshape()
     WorkItem.objects.filter(id=step_id).update(display_name='Billing, renamed')
     move(renamed, 'done')
     (review,) = reviews(renamed)
@@ -129,7 +124,7 @@ def test_req07_the_title_is_the_step_name_without_the_feature_prefix_and_whole_w
 
 
 def test_req07_a_sent_back_draft_that_finishes_again_gives_one_new_review_task(env):
-    _, task_id = request_reshape('merge')
+    _, task_id = request_reshape()
     move(task_id, 'done')
     (first,) = reviews(task_id)
 
@@ -144,7 +139,7 @@ def test_req07_a_sent_back_draft_that_finishes_again_gives_one_new_review_task(e
 
 
 def test_req07_an_open_feature_review_task_blocks_a_second(env):
-    _, task_id = request_reshape('split')
+    _, task_id = request_reshape()
     move(task_id, 'needs-clarification')
     (first,) = reviews(task_id)
 
@@ -155,7 +150,7 @@ def test_req07_an_open_feature_review_task_blocks_a_second(env):
 
 @pytest.mark.parametrize('change', ['inactive', 'not-assignable', 'gone'])
 def test_req07_a_requester_who_can_no_longer_be_assigned_gets_the_comment_of_a_feature_review_task(env, change):
-    _, task_id = request_reshape('merge')
+    _, task_id = request_reshape()
     user = get_user_model().objects.get(username=REQUESTER)
     if change == 'inactive':
         user.is_active = False
@@ -202,8 +197,24 @@ def test_req07_the_comment_for_a_prd_draft_keeps_its_text_to_the_letter(env):
 def test_req07_a_drafting_task_whose_block_cannot_be_read_keeps_the_texts_of_a_prd_draft(env):
     """Only a task that ``reshape_request`` recognizes gets the feature
     texts; any other task with a ``drafts`` link keeps the present ones."""
-    _, task_id = request_reshape('merge', status='ready')
+    _, task_id = request_reshape(status='ready')
     WorkItem.objects.filter(id=task_id).update(description='Produced type: Feature Specification')
+
+    move(task_id, 'in-progress', 'done')
+
+    (review,) = reviews(task_id)
+    assert (review.display_name, review.description) == (f'PRD draft: {FEATURE_STEP_NAME_PREFIX}{MERGE_TITLE}',
+                                                         PRD_DESCRIPTION)
+
+
+def test_req07_a_drafting_task_whose_block_asks_for_a_split_keeps_the_texts_of_a_prd_draft(env):
+    """Core knows only the merge: a block with ``Request: split`` is no
+    reshape request, so its review gets the present texts."""
+    _, task_id = request_reshape(status='ready')
+    description = item(task_id).description
+    assert 'Request: merge\n' in description
+    WorkItem.objects.filter(id=task_id).update(description=description.replace('Request: merge', 'Request: split', 1))
+    assert feature_requests.reshape_request(item(task_id)) is None
 
     move(task_id, 'in-progress', 'done')
 

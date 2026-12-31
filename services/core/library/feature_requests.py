@@ -1,6 +1,6 @@
 """
-A person's request to merge planned features or to split a planned feature,
-through the library API (Reshape Features REQ-01 to REQ-03):
+A person's request to merge planned features, through the library API
+(Reshape Features REQ-01 to REQ-03):
 
   POST /api/feature-requests    create the feature step item, its drafting
                                 task and the link between them (REQ-01), or
@@ -58,8 +58,7 @@ __all__ = ['RequestedFeature', 'ReshapeRequest', 'FeatureRefusal', 'reshape_requ
            'feature_requests']
 
 REQUEST_KEYS = {'id', 'project', 'action', 'features', 'text'}
-MERGE, SPLIT = 'merge', 'split'
-ACTIONS = (MERGE, SPLIT)
+MERGE = 'merge'
 DRAFTING_TASK_PREFIX = f'Draft {FEATURE_TYPE}: '
 NO_TEXT = 'The person gave no further text.'
 NO_DOCUMENT = 'no document'
@@ -68,12 +67,12 @@ TITLE_JOIN = ' + '
 FEATURES_FOLDER = 'features'
 
 # REQ-02: the words that name the request in the sentences of rows 2 and 6.
-_ASKING = {MERGE: 'request a merge', SPLIT: 'request a split'}
-_DOING = {MERGE: 'requesting a merge', SPLIT: 'requesting a split'}
+_ASKING = 'request a merge'
+_DOING = 'requesting a merge'
 _STATE_WORDS = {features_view.STATE_IN_PROGRESS: 'In Progress', features_view.STATE_DELIVERED: 'Delivered'}
 
 _PRODUCED = f'Produced type: {FEATURE_TYPE}'
-_REQUEST_LINE = re.compile(r'Request: (merge|split)')
+_REQUEST_LINE = re.compile(r'Request: (merge)')
 _FOLDER_LINE = re.compile(r'Folder: (\S.*)')
 _PRD_LINE = re.compile(r'Governing PRD: (\S+) \| (\S.*)')
 _FEATURE_LINE = re.compile(r'- Feature: (\S+) \| (\S.*)')
@@ -148,7 +147,7 @@ def _read_block(description: str | None) -> dict | None:
         found.append(RequestedFeature(key, None if path == NO_DOCUMENT else path))
     action = request.group(1)
     keys = [feature.key for feature in found]
-    if len(set(keys)) != len(keys) or (action == SPLIT and len(keys) != 1) or (action == MERGE and len(keys) < 2):
+    if len(set(keys)) != len(keys) or len(keys) < 2:
         return None
     try:
         uuid.UUID(prd.group(1))
@@ -211,28 +210,24 @@ def _request_body(request) -> dict:
     if not _one_line(body['project']):
         raise _malformed('The key project must be one line of text that is not blank.')
     action = body['action']
-    if action not in ACTIONS:
-        raise _malformed('The key action must be merge or split.')
+    if action != MERGE:
+        raise _malformed('The key action must be merge.')
     keys = body['features']
     if not isinstance(keys, list) or not all(_one_line(key) and not re.search(r'\s', key) for key in keys):
         raise _malformed('The key features must be a list of feature keys.')
     if len(set(keys)) != len(keys):
         raise _malformed('The key features must not name a feature twice.')
-    if action == MERGE and len(keys) < 2:
+    if len(keys) < 2:
         raise _malformed('A merge names two or more different features.')
-    if action == SPLIT and len(keys) != 1:
-        raise _malformed('A split names exactly one feature.')
     text = body['text']
     if not isinstance(text, str) or not _is_storable(text):
         raise _malformed('The key text must be text.')
-    if action == SPLIT and not text.strip():
-        raise _malformed('A split needs a text that is not blank: what the person wants.')
     return {'id': item_id.lower(), 'project': body['project'], 'action': action, 'features': keys, 'text': text}
 
 
 def _title(asked: dict, listed: dict) -> str:
     names = [listed[key]['name'] for key in asked['features']]
-    title = ('Merge ' + TITLE_JOIN.join(names)) if asked['action'] == MERGE else f'Split {names[0]}'
+    title = 'Merge ' + TITLE_JOIN.join(names)
     return title if len(title) <= TITLE_LIMIT else title[:TITLE_LIMIT - 1] + '\u2026'
 
 
@@ -259,7 +254,7 @@ def _repeated(asked: dict, caller) -> JsonResponse | None:
     step = _step_of(task)
     held = reshape_request(task, step) if step is not None else None
     if held is None:
-        raise _id_in_use('This id already belongs to a work item that is not a request to merge or split features.')
+        raise _id_in_use('This id already belongs to a work item that is not a request to merge features.')
     if step.deleted_at is not None:
         raise _id_in_use('The step item of the request with this id was deleted, and a deleted item keeps its id. '
                          'Restore it in the admin, or use another id.')
@@ -438,7 +433,7 @@ def _create(asked: dict, caller, listing: _Listing, prd: str) -> str:
 def _require_permission(request) -> None:
     if not request.user.has_perm(REQUEST_PERMISSION):
         raise Refused(403, 'MAY_NOT_REQUEST',
-                      f'Requesting a merge or a split needs the permission {REQUEST_PERMISSION}.')
+                      f'Requesting a merge needs the permission {REQUEST_PERMISSION}.')
 
 
 def _check_project(asked: dict, caller) -> None:
@@ -446,13 +441,12 @@ def _check_project(asked: dict, caller) -> None:
     project = asked['project']
     if registry.get_project(project) is None:
         raise Refused(400, 'UNKNOWN_PROJECT', f'There is no project named {project}.')
-    action = asked['action']
-    reason = person_and_project_reason(project, caller.username, asking=_ASKING[action], doing=_DOING[action])
+    reason = person_and_project_reason(project, caller.username, asking=_ASKING, doing=_DOING)
     if reason is not None:
         status, code, message = reason
         if code == 'AGENT_NOT_ENABLED':
             # Row 6's sentence names the request; the helper's does not.
-            message = f'{message} You cannot {_ASKING[action]} there.'
+            message = f'{message} You cannot {_ASKING} there.'
         raise Refused(status, code, message)
 
 

@@ -87,8 +87,6 @@ DONE = 'done'
 MARKDOWN = '.md'
 DRAFT = 'Draft'
 STORY = 'story'
-# REQ-11, word for word: the comment on a story of a split without one target.
-SPLIT_COMMENT = "This story's feature was split. Choose its new feature."
 
 # Row 8: its codes in the order of the row. When features fail with
 # different codes, the one that stands first answers.
@@ -182,10 +180,8 @@ def _incomplete(request, documents, repo, texts, prd_relative) -> Refusal | None
     document that fails is named."""
     problems = []
     count = len(documents)
-    if request.action == feature_requests.MERGE and count != 1:
+    if count != 1:
         problems.append(f'A merge needs exactly one new document, and the step item links {count}.')
-    if request.action == feature_requests.SPLIT and count < 2:
-        problems.append(f'A split needs two or more new documents, and the step item links {count}.')
     for document in documents:
         shown = _library_path(document)
         relative = _relative(document, repo)
@@ -516,30 +512,12 @@ def _checks(review_id, caller) -> Passed | None:
     return Passed(drafting, review, request, linked_items, judgement)
 
 
-def _target(request, story_link, old_paths, new_ids, comparison):
-    """REQ-11: the new document of one story, or None for a story of a
-    split whose old requirement did not go to exactly one new document.
-    ``old_paths`` gives each old specification's path by its id, and
-    ``new_ids`` each new document's id by its path. A merge has one new
-    document (row 7)."""
-    if request.action == feature_requests.MERGE:
-        [only] = new_ids.values()
-        return only
-    match = reshape_draft._REQ_ID.match((story_link.requirement_id or '').strip())
-    old_path = old_paths.get(story_link.artifact_id)
-    if match is None or old_path is None:
-        return None
-    paths = (comparison.targets if comparison is not None else {}).get((old_path, int(match.group(1))), [])
-    return new_ids.get(paths[0]) if len(paths) == 1 else None
-
-
 def _write(passed: Passed, caller) -> None:
     """Writes 1 to 3 of REQ-09, in the caller's transaction, with the
     person as actor. A ``MetadataRefused`` is not caught: the checks have
     excluded it, so it is a fault and rolls everything back."""
     request, judgement = passed.request, passed.judgement
     actor = caller.username
-    repo = project_repository(passed.drafting.project)
     old_ids = _old_ids(request)
 
     # Write 1: the documents.
@@ -548,19 +526,15 @@ def _write(passed: Passed, caller) -> None:
                        governing_prd=request.prd_id, supersedes=old_ids)
 
     # Write 2: the stories. A deleted story and an item that is no story
-    # keep their link; the old requirement is read before the change.
+    # keep their link. A merge has exactly one new document (row 7), and
+    # each story that links an old specification gets it.
     stories = [item.id for item in passed.linked_items if item.deleted_at is None and item.type == STORY]
-    links = {link.work_item_id: link for link in WorkItemSpecificationLink.objects.filter(work_item_id__in=stories)}
-    old_paths = {record.id: _relative(record, repo) for record in judgement.old.values()}
-    new_ids = {_relative(document, repo): document.id for document in judgement.documents}
+    linked = set(WorkItemSpecificationLink.objects.filter(work_item_id__in=stories)
+                 .values_list('work_item_id', flat=True))
+    [new_document] = judgement.documents
     for story_id in stories:
-        link = links.get(story_id)
-        if link is None:
-            continue
-        target = _target(request, link, old_paths, new_ids, judgement.comparison)
-        store.set_story_feature(story_id, target, actor=actor, origin=ORIGIN)
-        if target is None:
-            store.append_comment(story_id, actor, SPLIT_COMMENT, origin=ORIGIN)
+        if story_id in linked:
+            store.set_story_feature(story_id, new_document.id, actor=actor, origin=ORIGIN)
 
     # Write 3: the review task. The step item closes by Core's parent rule.
     store.transition_status(passed.review.id, DONE, actor=actor, origin=ORIGIN)

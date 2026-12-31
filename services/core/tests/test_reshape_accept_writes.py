@@ -25,29 +25,27 @@ from tests.test_library_app_support import committed_lib, lib
 from tests.test_library_decision_put import pm_agents
 from tests.test_library_work_item import PROJECT
 from tests.test_reshape_accept_checks import (
-    BANK, CARDS, FEATURES, drafted, imported, library, requested, session, state, the_manager,
+    FEATURES, MERGED, drafted, imported, library, requested, session, state, the_manager,
 )
 from workitems import store
 from workitems.models import WorkItem, WorkItemComment, WorkItemHistory, WorkItemSpecificationLink
 
 __all__ = ['lib', 'committed_lib', 'pm_agents', 'library', 'session', 'requested']
 
-COMMENT = "This story's feature was split. Choose its new feature."
-
-# The old specification of a split, with three numbered requirements, and
-# two new documents: REQ-01 goes to the cards only, REQ-02 is left out, and
-# REQ-03 goes to both.
+# The old specification Billing of a merge, with three numbered
+# requirements, and the new document of the merge: REQ-01 and REQ-03 go to
+# it, and REQ-02 is left out. Invoices, the other old specification, has no
+# numbered requirement.
 BILLING_NUMBERED = ('# Feature Specification: Billing\n\n## REQ-01 Charge a card\n\n'
                     '## REQ-02 Retry\n\n## REQ-03 Receipts\n')
 WHERE = ('## Where the old requirements went\n\n'
          '| Old specification | Requirement | Where it went | Reason and PRD passage |\n'
          '| --- | --- | --- | --- |\n')
-CARDS_TEXT = ('# Feature Specification: Cards\n\n## REQ-01 Charge a card\n\n## REQ-02 Receipts\n\n' + WHERE
-              + '| [billing.md](billing.md) | REQ-01 | REQ-01 | |\n'
-              + '| [billing.md](billing.md) | REQ-02 | Left out | Nobody retries. PRD: None |\n'
-              + '| [billing.md](billing.md) | REQ-03 | REQ-02 | |\n')
-BANK_TEXT = ('# Feature Specification: Bank\n\n## REQ-01 Receipts\n\n' + WHERE
-             + '| [billing.md](billing.md) | REQ-03 | REQ-01 | |\n')
+PAYMENTS_NUMBERED = ('# Feature Specification: Payments\n\n## REQ-01 Charge a card\n\n## REQ-02 Receipts\n\n'
+                     + WHERE
+                     + '| [billing.md](billing.md) | REQ-01 | REQ-01 | |\n'
+                     + '| [billing.md](billing.md) | REQ-02 | Left out | Nobody retries. PRD: None |\n'
+                     + '| [billing.md](billing.md) | REQ-03 | REQ-02 | |\n')
 
 
 # ------------------------------------------------------------------ helpers
@@ -81,15 +79,11 @@ def accepted(draft) -> None:
     assert reshape_accept.accept(draft['review'], the_manager()) is None
 
 
-def split(env, session, library) -> dict:
-    """A split of Billing into the cards and the bank."""
+def numbered_merge(env, session, library, text: str = PAYMENTS_NUMBERED) -> dict:
+    """A merge of Billing, with numbered requirements, and Invoices into
+    the payments, whose table lists where Billing's requirements went."""
     imported(env, {f'{FEATURES}/billing.md': BILLING_NUMBERED}, 'numbered')
-    return drafted(env, session, library, {CARDS: CARDS_TEXT, BANK: BANK_TEXT}, action='split',
-                   features=[key(library['billing'])], text='Cards apart from bank transfers.')
-
-
-def cards_of(draft) -> Artifact:
-    return next(document for document in draft['documents'] if document.path.endswith(CARDS))
+    return drafted(env, session, library, {MERGED: text})
 
 
 def main_rev():
@@ -130,19 +124,6 @@ def test_req09_a_merge_of_a_feature_with_a_document_and_a_row_without_one(lib, l
         == [library['billing'].id]
 
 
-def test_req09_a_split_types_both_documents_and_each_supersedes_the_old_one(lib, library, session):  # noqa: F811
-    draft = split(lib, session, library)
-
-    accepted(draft)
-
-    for document in draft['documents']:
-        record = Artifact.objects.get(id=document.id)
-        assert (record.document_type_id, record.status, record.governing_prd_id) \
-            == (FEATURE_TYPE, 'Draft', library['pay'].id)
-        assert list(ArtifactSupersession.objects.filter(superseding_id=document.id)
-                    .values_list('superseded_id', flat=True)) == [library['billing'].id]
-
-
 def test_req11_the_old_documents_keep_their_status_and_their_prd(lib, library, session):  # noqa: F811
     draft = drafted(lib, session, library)
     old_ids = [library['billing'].id, library['invoices'].id]
@@ -173,42 +154,24 @@ def test_req11_row1_a_story_of_a_merge_gets_the_new_feature(lib, library, sessio
     assert comments(item) == []
 
 
-def test_req11_row2_a_story_whose_requirement_went_to_one_new_document_gets_it(lib, library, session):  # noqa: F811
-    draft = split(lib, session, library)
-    item = story(library['billing'], 'REQ-01')
-
-    accepted(draft)
-
-    assert link(item) == (key(cards_of(draft)), '')
-    assert comments(item) == []
-
-
-@pytest.mark.parametrize('requirement', ['', 'REQ-02', 'REQ-03', 'REQ-01, REQ-03', 'REQ-9', 'the receipts'])
-def test_req11_row3_any_other_story_of_a_split_loses_its_feature_and_gets_the_comment_once(
+@pytest.mark.parametrize('requirement', ['REQ-01', 'REQ-0001', 'REQ-02', 'REQ-03', '', 'REQ-9', 'the receipts'])
+def test_req11_row2_a_merge_moves_the_stories_of_both_old_ones_empties_their_requirement_and_comments_nothing(
         lib, library, session, requirement):  # noqa: F811
-    """An empty requirement, one that was left out (REQ-02), one that went
-    to two documents (REQ-03), a text that is not one requirement number,
-    and a number that the old document does not have."""
-    draft = split(lib, session, library)
-    item = story(library['billing'], requirement)
+    """A requirement that went to the new document (REQ-01, also written
+    REQ-0001, and REQ-03), one that was left out (REQ-02), an empty one, a
+    number that the old document does not have, and a text that is not one
+    requirement number: each story of either old specification gets the
+    one new document, with an empty requirement."""
+    draft = numbered_merge(lib, session, library)
+    [new] = draft['documents']
+    billing, invoices = story(library['billing'], requirement), story(library['invoices'], requirement)
     without = features.features_of(PROJECT)['storiesWithoutFeature']
 
     accepted(draft)
 
-    assert link(item) == (None, None)
-    assert comments(item) == [('manager', COMMENT)]
-    assert features.features_of(PROJECT)['storiesWithoutFeature'] == without + 1
-
-
-def test_req11_row4_the_old_number_is_read_before_the_change_and_the_requirement_becomes_empty(
-        lib, library, session):  # noqa: F811
-    draft = split(lib, session, library)
-    item = story(library['billing'], 'REQ-0001')
-
-    accepted(draft)
-
-    # REQ-0001 is REQ-01 of the old document, which went to the cards only.
-    assert link(item) == (key(cards_of(draft)), '')
+    assert link(billing) == link(invoices) == (key(new), '')
+    assert comments(billing) == comments(invoices) == []
+    assert features.features_of(PROJECT)['storiesWithoutFeature'] == without
 
 
 def test_req11_after_a_merge_the_new_feature_counts_the_proposed_stories_of_both(lib, library, session):  # noqa: F811

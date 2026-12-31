@@ -27,9 +27,9 @@ from tests.test_library_decision_put import manager, pm_agents
 from tests.test_library_work_item import PROJECT
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 from tests.test_reshape_accept_checks import (
-    BANK, CARDS, FEATURES, drafted, imported, library, session, state, the_manager, working_copy,
+    FEATURES, drafted, imported, library, session, state, the_manager, working_copy,
 )
-from tests.test_reshape_accept_writes import BANK_TEXT, BILLING_NUMBERED, CARDS_TEXT, accepted, main_rev, split, story
+from tests.test_reshape_accept_writes import accepted, main_rev, story
 from workitems import store
 from workitems.models import WorkItem, WorkItemSpecificationLink
 
@@ -194,29 +194,6 @@ def test_req09_a_row_that_names_a_missing_file_that_the_new_document_has_as_its_
     assert on_main() == before.replace(BILLING_CELL, link).replace(MISSING_CELL, link)
 
 
-def test_req09_a_split_writes_the_links_in_the_order_of_the_step_item(lib, library, session):  # noqa: F811
-    draft = split(lib, session, library)
-    before = on_main()
-
-    accepted(draft)
-
-    assert on_main() == before.replace(
-        BILLING_CELL, b'[Cards](features/refunds-cards.md), [Bank](features/refunds-bank.md)')
-
-
-def test_req09_a_split_whose_step_item_links_the_bank_first_names_the_bank_first(
-        lib, library, session):  # noqa: F811
-    imported(lib, {f'{FEATURES}/billing.md': BILLING_NUMBERED}, 'numbered')
-    draft = drafted(lib, session, library, {BANK: BANK_TEXT, CARDS: CARDS_TEXT}, action='split',
-                    features=[key(library['billing'])], text='Cards apart from bank transfers.')
-    before = on_main()
-
-    accepted(draft)
-
-    assert on_main() == before.replace(
-        BILLING_CELL, b'[Bank](features/refunds-bank.md), [Cards](features/refunds-cards.md)')
-
-
 def test_req09_a_document_saved_and_not_merged_is_not_in_the_commit_and_stays_saved(
         lib, library, session):  # noqa: F811
     draft = drafted(lib, session, library)
@@ -260,12 +237,10 @@ def test_req09_work_stays_when_it_has_a_commit_that_main_lacks(lib, library, ses
 # ---------------------------------------------- REQ-09, no change, the audit
 
 def test_req09_no_commit_and_no_announcement_when_no_cell_changes(lib, library, session):  # noqa: F811
-    draft = drafted(lib, session, library, {CARDS: '# Cards\n', BANK: '# Bank\n'}, action='split',
-                    features=[refunds(library)], text='Cards apart from bank transfers.')
+    draft = drafted(lib, session, library, features=[key(library['billing']), refunds(library)])
     imported(lib, {'prds/pay/PRD.md': '# Payments\n\n' + PAY_TABLE.replace(
-        REFUNDS_ROW,
-        '| Refunds | Optional | [Cards](features/refunds-cards.md), [Bank](features/refunds-bank.md) |\n')},
-        'already')
+        BILLING_CELL.decode(), PAYMENTS_LINK.decode()).replace(
+        REFUNDS_ROW, f'| Refunds | Optional | {PAYMENTS_LINK.decode()} |\n')}, 'already')
     rev = main_rev()
     prd_commit = Artifact.objects.get(id=library['pay'].id).latest_commit
 

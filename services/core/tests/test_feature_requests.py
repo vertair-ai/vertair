@@ -114,9 +114,10 @@ def request_body(library, **changes) -> dict:
     return {name: value for name, value in body.items() if value is not ...}
 
 
-def split_body(library, **changes) -> dict:
-    return request_body(library, **{'action': 'split', 'features': [key(library['billing'])],
-                                    'text': 'Cards apart from bank transfers.', **changes})
+def other_merge(library, **changes) -> dict:
+    """A second merge, which shares Billing with ``request_body``'s."""
+    return request_body(library, **{'features': [key(library['billing']), refunds(library)],
+                                    'text': 'Refunds beside billing.', **changes})
 
 
 def ask(client: Client, body, *, token: str | None = None):
@@ -172,15 +173,6 @@ def test_req01_a_merge_creates_one_step_item_one_ready_drafting_task_and_one_dra
     assert library_state() == before
 
 
-def test_req01_a_split_of_a_planned_row_names_the_feature_and_no_document(library):
-    body = split_body(library, features=[refunds(library)])
-    response = ask(manager(), body)
-    assert response.status_code == 201, response.content
-    task = WorkItem.objects.get(pk=body['id'])
-    assert task.display_name == 'Draft Feature Specification: Split Refunds'
-    assert f'- Feature: {refunds(library)} | no document' in task.description.split('\n\n')[0]
-
-
 def test_req01_a_title_over_120_characters_is_cut_and_ends_with_an_ellipsis(lib, pm_agents):  # noqa: F811
     library = _make_library(lib)
     long_name = 'Very long name ' * 12
@@ -232,13 +224,12 @@ def test_req01_a_repeat_is_found_before_the_refusals_of_the_project_the_person_a
     nothing_written(before)
 
 
-@pytest.mark.parametrize('change', ['text', 'action', 'features', 'project'])
+@pytest.mark.parametrize('change', ['text', 'features', 'project'])
 def test_req01_the_same_id_with_other_values_answers_409_id_in_use(library, change):
     session = manager()
     body = request_body(library)
     ask(session, body)
     other = {'text': {'text': 'Something else.'},
-             'action': {'action': 'split', 'features': [key(library['billing'])]},
              'features': {'features': [key(library['billing']), refunds(library)]},
              'project': {'project': BARE_PROJECT}}[change]
     before = counts()
@@ -288,13 +279,26 @@ def test_req02_row_3_a_body_that_breaks_the_table_answers_400(library, change):
     nothing_written(before)
 
 
-@pytest.mark.parametrize('change', [
-    {'features': ['one', 'two']}, {'text': ''}, {'text': ' \n'},
-])
-def test_req02_row_3_a_split_of_two_features_or_with_a_blank_text_answers_400(library, change):
+@pytest.mark.parametrize('features', [None, 'one'])
+def test_req02_row_3_a_split_answers_400_with_the_sentence_and_creates_no_work_item(library, features):
+    """Core knows only the merge: ``split`` is refused as every other
+    action, with one feature or with the two of a merge."""
+    change = {'action': 'split'}
+    if features is not None:
+        change['features'] = [key(library['billing'])]
+    body = request_body(library, **change)
     before = counts()
-    refused(ask(manager(), split_body(library, **change)), 400, 'INVALID_REQUEST')
+    message = refused(ask(manager(), body), 400, 'INVALID_REQUEST')
+    assert message == 'The key action must be merge.'
     nothing_written(before)
+    assert not WorkItem.all_objects.filter(pk=body['id']).exists()
+
+
+@pytest.mark.parametrize('text', ['', ' \n'])
+def test_req02_row_3_a_merge_with_an_empty_or_blank_text_is_accepted(library, text):
+    body = request_body(library, text=text)
+    assert ask(manager(), body).status_code == 201
+    assert WorkItem.objects.get(pk=body['id']).description.endswith('\n\n' + NO_TEXT)
 
 
 @pytest.mark.parametrize('body', [b'', b'not json', b'[]', b'null'])
@@ -332,15 +336,13 @@ def test_req02_row_5_an_unknown_project_answers_400(library):
     nothing_written(before)
 
 
-@pytest.mark.parametrize('action,word', [('merge', 'merge'), ('split', 'split')])
-def test_req02_row_6_a_person_who_cannot_be_assigned_answers_409_with_the_request_in_the_sentence(
-        library, action, word):
+def test_req02_row_6_a_person_who_cannot_be_assigned_answers_409_with_the_request_in_the_sentence(library):
     session = manager()
     Group.objects.get(name=assignment.ASSIGNABLE_USERS_GROUP).user_set.clear()
-    body = request_body(library) if action == 'merge' else split_body(library)
+    body = request_body(library)
     before = counts()
     message = refused(ask(session, body), 409, 'REQUESTER_NOT_ASSIGNABLE')
-    assert message.startswith(f'You cannot be assigned a work item, so you cannot request a {word}.')
+    assert message.startswith('You cannot be assigned a work item, so you cannot request a merge.')
     nothing_written(before)
 
 
@@ -356,8 +358,8 @@ def test_req02_row_6_a_project_whose_gate_does_not_record_answers_409_with_the_g
     session = manager()
     project_config.set_mode(PROJECT, 'jira')
     before = counts()
-    message = refused(ask(session, split_body(library)), 409, 'WRITE_GATE_REJECTED')
-    assert 'requesting a split' in message
+    message = refused(ask(session, request_body(library)), 409, 'WRITE_GATE_REJECTED')
+    assert 'requesting a merge' in message
     nothing_written(before)
     assert permissive_jira.received == []
 
@@ -407,9 +409,14 @@ def test_req02_row_11_features_of_two_prds_answer_409_and_name_the_prds(library)
     nothing_written(before)
 
 
-def test_req02_row_12_a_prd_whose_table_cannot_be_read_answers_409_and_names_it(library):
+def test_req02_row_12_a_prd_whose_table_cannot_be_read_answers_409_and_names_it(lib, library):  # noqa: F811
+    # A second planned feature of the PRD without a table, so that a merge
+    # can name two.
+    import_into(lib, PROJECT, {'prds/know/features/memory.md': b'# Feature Specification: Memory\n'},
+                folder=FOLDER, name='memory')
+    memory = typed('prds/know/features/memory.md', FEATURE_TYPE, prd=library['know'], status='Draft')
     before = counts()
-    message = refused(ask(manager(), split_body(library, features=[key(library['recall'])])), 409,
+    message = refused(ask(manager(), request_body(library, features=[key(library['recall']), key(memory)])), 409,
                       'PRD_NOT_READABLE')
     assert 'Knowing' in message
     nothing_written(before)
@@ -419,7 +426,7 @@ def test_req02_row_13_a_feature_in_another_open_request_answers_409_with_its_dra
     session = manager()
     first = ask(session, request_body(library)).json()
     before = counts()
-    response = ask(session, split_body(library))
+    response = ask(session, other_merge(library))
     message = refused(response, 409, 'FEATURE_IN_REQUEST')
     assert 'Billing' in message and first['draftingTask'] in message
     assert response.json()['draftingTask'] == first['draftingTask']
@@ -436,16 +443,16 @@ def test_req02_a_stopped_request_frees_its_features_unless_its_review_task_is_op
     store.create_work_item({'id': review, 'project': PROJECT, 'type': 'task', 'displayName': 'review'},
                            actor='tester')
     store.create_link(review, first['draftingTask'], REVIEWS_LINK_TYPE, actor='tester')
-    refused(ask(session, split_body(library)), 409, 'FEATURE_IN_REQUEST')
+    refused(ask(session, other_merge(library)), 409, 'FEATURE_IN_REQUEST')
     WorkItem.objects.filter(pk=review).update(status='done')
-    assert ask(session, split_body(library)).status_code == 201
+    assert ask(session, other_merge(library)).status_code == 201
 
 
 def test_req02_a_deleted_request_frees_its_features(library):
     session = manager()
     first = ask(session, request_body(library)).json()
     store.mark_work_item_deleted(first['stepItem'], actor='admin')
-    assert ask(session, split_body(library)).status_code == 201
+    assert ask(session, other_merge(library)).status_code == 201
 
 
 def test_req02_feature_refusals_gives_every_unknown_key_then_every_replaced_one_then_every_one_not_planned(library):
@@ -513,6 +520,7 @@ def test_req03_a_description_whose_block_cannot_be_read_is_no_request(library):
     ask(manager(), body)
     task = WorkItem.objects.get(pk=body['id'])
     for broken in ('', task.description.replace('Request: merge', 'Request: join'),
+                   task.description.replace('Request: merge', 'Request: split'),
                    task.description.replace('Produced type: Feature Specification\n', ''),
                    task.description.replace('\n- Feature', '\n\n- Feature', 1)):
         task.description = broken
@@ -568,11 +576,11 @@ def test_req02_two_different_requests_at_the_same_moment_that_share_a_feature_gi
     library = _make_library(committed_lib)
     session = manager()
     token = csrf(session)
-    merge, split = request_body(library), split_body(library)
+    merge, other = request_body(library), other_merge(library)
     created, commit = _held_at_the_link(monkeypatch)
     first = in_thread(lambda: ask(session, merge, token=token))
     assert created.wait(15)
-    second = in_thread(lambda: ask(session, split, token=token))
+    second = in_thread(lambda: ask(session, other, token=token))
     wait_for_a_blocked_backend()
     assert second[1] == {}
     commit.set()

@@ -146,7 +146,7 @@ def test_a_link_is_resolved_against_the_folder_of_the_new_document():
 
 # --- A requirement with a target is left out in none ---------------------
 
-def test_a_split_whose_two_documents_share_the_requirements():
+def test_two_new_documents_that_share_the_requirements():
     old = {OLD: _spec(1, 2, 3)}
     first = _draft([_row('REQ-01', 'REQ-01'), _row('REQ-02', 'REQ-01, REQ-02')])
     second = _draft([_row('REQ-02', 'REQ-01'), _row('REQ-03', 'Left out', 'Not needed. PRD: None')])
@@ -359,8 +359,8 @@ FIRST = 'prds/work-in-the-ui/features/a.md'
 SECOND = 'prds/work-in-the-ui/features/b.md'
 
 
-def _split_leaving_req_02_out(none_path, passage_path):
-    """A split of OLD in which ``none_path`` takes REQ-01 and leaves REQ-02
+def _two_documents_leaving_req_02_out(none_path, passage_path):
+    """Two new documents of OLD: ``none_path`` takes REQ-01 and leaves REQ-02
     out with ``PRD: None``, and ``passage_path`` leaves it out with a
     passage that stands in the PRD."""
     new = {
@@ -370,9 +370,9 @@ def _split_leaving_req_02_out(none_path, passage_path):
     return new, compare({OLD: _spec(1, 2)}, new)
 
 
-def test_a_split_keeps_both_rows_that_leave_a_requirement_out_and_checks_the_passage():
+def test_two_new_documents_keep_both_rows_that_leave_a_requirement_out_and_check_the_passage():
     for none_path, passage_path in ((FIRST, SECOND), (SECOND, FIRST)):
-        new, result = _split_leaving_req_02_out(none_path, passage_path)
+        new, result = _two_documents_leaving_req_02_out(none_path, passage_path)
         assert result.problems == []
         # Sorted by path and number, then in the order of reading: the new
         # documents are read in the order of their paths.

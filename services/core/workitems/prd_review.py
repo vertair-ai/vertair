@@ -36,7 +36,7 @@ Nothing is created:
 
 **A reshape drafting task** (Reshape Features REQ-07). When
 ``library.feature_requests.reshape_request`` recognizes the drafting task, a
-request to merge or split planned features, the review task is made by the
+request to merge planned features, the review task is made by the
 same rule, with other texts: it is named ``Feature draft: <title>``, where
 the title is the step item's name without ``FEATURE_STEP_NAME_PREFIX``, its
 description is ``FEATURE_DESCRIPTION``, and the comment for a requester who
