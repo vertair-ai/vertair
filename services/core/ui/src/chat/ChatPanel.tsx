@@ -49,7 +49,7 @@ function AssistantReply({ text }: { text: string }) {
   const shown = usePaced(text);
   return (
     <div data-entry="assistant" className="px-2 py-1">
-      <MarkdownView text={shown} />
+      <MarkdownView text={shown} links />
     </div>
   );
 }
