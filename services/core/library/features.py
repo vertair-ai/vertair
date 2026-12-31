@@ -36,7 +36,9 @@ theirs, the open markers, the links of open decisions, those of
 **The single read** answers with the feature as the list gives it, built by
 the same code (``_features_of``), and adds ``stateReason``, ``causes``,
 ``storyList``, ``tokens``, ``replaces`` and ``replacedBy``
-(``feature_details``). Its key is the one of the list: a Feature
+(``feature_details``), and ``start``, whether this reader may start the
+feature (Reshape Features REQ-14, ``feature_start``); the list has no
+``start``. Its key is the one of the list: a Feature
 Specification's id, or ``<PRD id>:<name>`` for a planned row. The document
 of the key names the project, by the repository of its record; a key that
 the list of that project does not hold answers 404. Its statements are a
@@ -45,7 +47,8 @@ of ``feature_details``: the linked stories, their subtasks, the open
 decisions that affect a story, the pull requests, those of
 ``acceptance.current_checks``, those of ``token_totals.stories_total``, which
 depend on the depth of the tree and not on its width, and one for the
-supersession links.
+supersession links, and those of ``feature_start.start_of``, which are a
+fixed number too.
 
 The access rule is that of every library read (``library_view``): a
 signed-in library account, else 401; any method but GET answers 405.
@@ -71,7 +74,7 @@ from workitems.releases import parse_version
 from workitems.status_vocabulary import baseline_of
 from workitems.store import normalize_reference
 
-from . import capability_table, gitrepo
+from . import capability_table, feature_start, gitrepo
 from .decision_state import open_decisions
 from .decisions import AFFECTS_LINKS
 from .prd_requests import project_repository
@@ -670,5 +673,6 @@ def read_feature(request, caller, key: str):
         listed = {feature['key']: feature for feature in body['features']}
         feature = listed.get(key)
         if feature is not None:
-            return JsonResponse({**feature, **feature_details(feature, listed, extra)})
+            start = feature_start.for_reader(feature_start.start_of(feature), request.user)
+            return JsonResponse({**feature, **feature_details(feature, listed, extra), 'start': start})
     return JsonResponse({'error': f'no feature {key!r}'}, status=404)
