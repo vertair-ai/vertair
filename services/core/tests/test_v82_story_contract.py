@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from library import feature_start
 from workitems import store
 
 PROJECT = 'test-project'
@@ -82,3 +83,10 @@ def test_a_story_with_every_field_the_contract_names_leaves_proposed(clean_db):
                                    'displayName': 'A story with its five fields', 'status': 'ready',
                                    'storyDetail': detail}, actor='tester')
     assert item.status == 'ready'
+
+
+def test_req15_the_contract_of_a_start_is_the_file_white_space_at_the_end_aside():
+    """Reshape Features REQ-15: Core's API cannot read ``setup/commons`` in an
+    install, so ``feature_start.STORY_CONTRACT`` holds the text; it is the
+    file's."""
+    assert feature_start.STORY_CONTRACT.rstrip() == CONTRACT.read_text(encoding='utf-8').rstrip()

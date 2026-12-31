@@ -23,26 +23,47 @@ the key's document, one for the repository's briefs and specifications, one
 for their supersession links, one for the tasks of the covering briefs, and
 those of ``prd_requests.project_reason``.
 
-Nothing here writes, keeps a result between two calls, takes a lock or
-opens a transaction: the start (track G) checks the conditions again inside
-its own transaction, after its locks.
+**The start** (REQ-15). ``start`` is ``POST /api/features/<key>/start``.
+It checks, in this order, the permission, the body, the key and the repeat;
+then it takes the library's lock (``gitrepo.git_lock``) and opens its one
+transaction inside it, as the acceptance does. Inside, it reads the feature
+once to learn the brief and the specifications of ``covers``, locks all of
+them with one call of ``lock_records``, looks for the repeat again, and reads
+the feature again: only that second read decides. It then creates the
+story-writing task and sets each covered specification In Progress
+(``in_progress.set_in_progress``). Every refusal rolls the whole transaction
+back. It creates no story and moves no story.
+
+``start_of`` and ``for_reader`` write nothing, keep no result between two
+calls, take no lock and open no transaction: the start checks the conditions
+again inside its own transaction, after its locks.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass, field
 
-from artifacts.models import FEATURE_TYPE, Artifact, ArtifactSupersession
+from django.db import IntegrityError, transaction
+from django.http import JsonResponse
+from django.urls.converters import UUIDConverter
+
+from artifacts import in_progress
+from artifacts.models import FEATURE_TYPE, Artifact, ArtifactSupersession, lock_records
+from workitems import store, write_gate
 from workitems.models import WorkItem
 
-from . import build_brief
-from .prd_requests import REQUEST_PERMISSION, project_reason, project_repository
+from . import build_brief, gitrepo
+from .decisions import Refused, _body, _malformed
+from .prd_requests import DRAFTING_AGENT, REQUEST_PERMISSION, project_reason, project_repository
+from .views import library_view
 from .work_items import _document
 
 __all__ = ['BRIEF_TYPE', 'STORY_TASKS', 'task_id', 'start_of', 'for_reader',
            'REPLACED', 'REQUESTED', 'NOT_PLANNED', 'HAS_STORIES', 'NO_DOCUMENT', 'NO_BRIEF', 'NOT_APPROVED',
-           'MORE_THAN_ONE', 'MAY_NOT_START']
+           'MORE_THAN_ONE', 'MAY_NOT_START', 'STORY_CONTRACT', 'TASK_PREFIX', 'START_DELETED', 'BRIEF_CHANGED',
+           'start']
 
 BRIEF_TYPE = 'Build Brief'
 
@@ -65,6 +86,22 @@ _DOING = 'starting a feature'
 MAY_NOT_START = f'Starting a feature needs the permission {REQUEST_PERMISSION}.'
 
 _PLANNED = 'planned'
+
+# REQ-15: the story contract, ``setup/commons/story-contract.md`` to the
+# letter. Core's API cannot read ``setup/commons`` in an install, so the text
+# stands here; ``tests/test_v82_story_contract.py`` compares the two.
+STORY_CONTRACT = '''- Only a work item whose status is literally `ready` is dispatched, so a story created `proposed` starts nothing.
+- A story cannot leave `proposed` unless `behavior`, `acceptanceCriteria`, `constraints`, `edgeCases` and `outOfScope` are all non-blank.
+- A story carries at most one specification link, so one story names one requirement.
+- A story's first artifact link is the build brief.
+- The agent creates stories, their links and comments on its own task, and never changes a status.
+'''
+
+# The start's name of the task, and its refusals' sentences (REQ-15).
+TASK_PREFIX = 'Write stories: '
+START_DELETED = ('The story-writing task for this brief was deleted, so this brief cannot start a feature again. '
+                 'Remove the feature from this brief and write a new build brief for it.')
+BRIEF_CHANGED = 'The build brief of this feature changed. Open the feature again and check it before you start.'
 
 
 def task_id(brief_id) -> uuid.UUID:
@@ -218,3 +255,157 @@ def for_reader(content: dict, user) -> dict:
         content['offered'] = False
         content['missing'] = MAY_NOT_START
     return content
+
+
+# -------------------------------------------------------------------- start
+
+START_KEYS = {'brief'}
+
+
+def _start_body(request) -> str:
+    """The body: exactly the key ``brief``, a UUID in text. The id is
+    returned in lower case."""
+    body = _body(request, START_KEYS)
+    if 'brief' not in body:
+        raise _malformed("The request is missing the key 'brief'.")
+    brief = body['brief']
+    if not isinstance(brief, str) or not re.fullmatch(UUIDConverter.regex, brief.lower()):
+        raise _malformed('The key brief must be a UUID.')
+    return brief.lower()
+
+
+def _feature_of(key: str) -> tuple[str | None, dict | None]:
+    """The key's project and its feature, as ``features.read_feature`` finds
+    them; (None, None) for a key that names no feature."""
+    from . import features as features_view  # features imports this module
+
+    project = features_view._project_of(key)
+    if project is None:
+        return None, None
+    body, _extra = features_view._features_of(project)
+    feature = next((entry for entry in body['features'] if entry['key'] == key), None)
+    return (project, feature) if feature is not None else (None, None)
+
+
+def _no_feature(key: str) -> Refused:
+    """404, with the body of ``features.read_feature``."""
+    refusal = Refused(404, 'NOT_FOUND', f'no feature {key!r}')
+    refusal.response = JsonResponse({'error': f'no feature {key!r}'}, status=404)
+    return refusal
+
+
+def _answer(item_id, status: int) -> JsonResponse:
+    return JsonResponse({'task': str(item_id)}, status=status)
+
+
+def _repeated(brief_id: str) -> JsonResponse | None:
+    """The repeat: 200 with the task's id when the task of this brief exists,
+    409 ``START_DELETED`` when it was deleted, None when there is none. A
+    deleted task keeps its id, so ``all_objects`` is read."""
+    task = WorkItem.all_objects.filter(id=task_id(brief_id)).first()
+    if task is None:
+        return None
+    if task.deleted_at is not None:
+        raise Refused(409, 'START_DELETED', START_DELETED)
+    return _answer(task.id, 200)
+
+
+def _keys(start: dict) -> set:
+    return {uuid.UUID(entry['key']) for entry in start['covers']}
+
+
+def _title(project: str, brief_id: str) -> str:
+    """The brief's title: the first heading of its text on ``main``, or the
+    file's name in words when it has none."""
+    from . import features as features_view
+
+    repo = project_repository(project)
+    path = features_view._relative(Artifact.objects.get(id=brief_id), repo)
+    return features_view._feature_name(features_view.read_main(repo, [path]).get(path), path)
+
+
+def _create(project: str, brief_id: str, covered: set, caller) -> str:
+    """The story-writing task, then In Progress for each covered
+    specification, in the order of the ids. Returns the task's id."""
+    item_id = str(task_id(brief_id))
+    store.create_work_item({
+        'id': item_id, 'project': project, 'type': 'task', 'status': 'ready',
+        'displayName': TASK_PREFIX + _title(project, brief_id), 'assigneeAgentId': DRAFTING_AGENT,
+        'description': STORY_CONTRACT, 'artifactLinks': [brief_id],
+    }, actor=caller.username, origin=write_gate.Origins.ADMIN_UI)
+    for specification_id in sorted(covered):
+        # A specification that the function leaves as it is does not stop
+        # the start.
+        in_progress.set_in_progress(specification_id)
+    return item_id
+
+
+def _locked_and_judged(key: str, brief_id: str) -> tuple[str, set] | JsonResponse:
+    """Inside the transaction: the first read, the row locks, the repeat
+    again, and the second read, which alone decides. Returns the project and
+    the covered specifications' ids, or the repeat's answer."""
+    _project, first = _feature_of(key)
+    first_start = start_of(first) if first is not None else None
+    locked = _keys(first_start) if first_start is not None else set()
+    briefs = {uuid.UUID(brief_id)}
+    if first_start is not None and first_start['brief'] is not None:
+        briefs.add(uuid.UUID(first_start['brief']['id']))
+    lock_records(briefs | locked)
+
+    repeated = _repeated(brief_id)
+    if repeated is not None:
+        return repeated
+
+    project, feature = _feature_of(key)
+    if feature is None:
+        raise _no_feature(key)
+    now = start_of(feature)
+    if now['brief'] is not None and (now['brief']['id'] != brief_id or not _keys(now) <= locked):
+        raise Refused(409, 'BRIEF_CHANGED', BRIEF_CHANGED)
+    if not now['offered']:
+        raise Refused(409, 'NOT_OFFERED', now['missing'])
+    return project, _keys(now)
+
+
+def _start(request, caller, key: str) -> JsonResponse:
+    if not request.user.has_perm(REQUEST_PERMISSION):
+        raise Refused(403, 'MAY_NOT_REQUEST', MAY_NOT_START)
+    brief_id = _start_body(request)
+    if _feature_of(key)[1] is None:
+        raise _no_feature(key)
+    repeated = _repeated(brief_id)
+    if repeated is not None:
+        return repeated
+    # The library's lock first, then the one transaction inside it (REQ-15,
+    # as the acceptance does): a merge locks the brief and its
+    # specifications in another order, under the same lock.
+    with gitrepo.git_lock():
+        try:
+            with transaction.atomic():
+                judged = _locked_and_judged(key, brief_id)
+                if isinstance(judged, JsonResponse):
+                    return judged
+                project, covered = judged
+                return _answer(_create(project, brief_id, covered, caller), 201)
+        except store.AssignmentRejectedError as err:
+            # The project's agents changed after the check.
+            raise Refused(409, 'AGENT_NOT_ENABLED', str(err)) from err
+        except write_gate.WriteGateRejectedError as err:
+            raise Refused(409, err.code, str(err)) from err
+        except IntegrityError:
+            # Another start of this brief committed first: the task's
+            # primary key let that one through. The repeat answers.
+            repeated = _repeated(brief_id)
+            if repeated is None:
+                raise
+            return repeated
+
+
+@library_view(['POST'])
+def start(request, caller, key: str):
+    """``POST /api/features/<key>/start`` (REQ-15): ``{"brief": "<id>"}``
+    gives ``{"task": "<id>"}``, 201 for a new task and 200 for a repeat."""
+    try:
+        return _start(request, caller, key)
+    except Refused as refusal:
+        return refusal.response
