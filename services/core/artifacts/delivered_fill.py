@@ -8,7 +8,7 @@ status history and the metadata event are written as for every other status.
 ``CALLER_CORE`` skips the delivery-check task and the basis that an agent
 must name (``artifacts.models``); no HTTP route passes that caller.
 
-It follows ``artifacts.in_progress._set_in_progress``: in one transaction it
+It follows ``artifacts.in_progress.set_in_progress``: in one transaction it
 locks the document's record and checks again that the type is Feature
 Specification, that the status is empty and that no document replaces it,
 then sets the status. A document that has changed between the fill's read

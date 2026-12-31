@@ -283,7 +283,7 @@ Which status each caller may set (Definition Work Tracking REQ-10):
 | --- | --- |
 | A person (admin login, `artifacts.change_artifact`) | Draft, WIP, Ready for Audit |
 | An agent (bearer token, `status` scope) | Draft, WIP, Ready for Audit, Delivered (with `taskId` and `basis`) |
-| Core itself (the In Progress pass and registration trigger, and the audit record) | In Progress, Audited, Ready for Audit |
+| Core itself (a person's start of a feature, through `in_progress.set_in_progress`, and the audit record) | In Progress, Audited, Ready for Audit |
 
 These rows are `SETTABLE_BY_CALLER` in `artifacts/models.py`. Audited is reachable only through `artifacts.audited`: no HTTP route passes the Core caller class. A person's call never sets Delivered. A status refusal answers
 `{"error": "<code>", "message": "<reason>"}`, the code being one of these,
