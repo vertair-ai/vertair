@@ -24,7 +24,11 @@ const {
   handleBlockedClearedSideEffect,
   issueLikeFromCanonical,
   preparedIssueLike,
+  offerHeldWork,
+  _resetOffers,
+  dispatchRePrompt,
 } = require('./dispatchConsumer');
+const admission = require('./admission');
 
 const PROJECT = 'hello-world';
 
@@ -828,4 +832,117 @@ test('REQ-08: the dispatch of an item that a decision affects carries the sectio
   assert.match(dispatched[0], /## DECISIONS THAT AFFECT THIS TASK/);
   assert.match(dispatched[0], /### Decision 3: Which store\?/);
   assert.match(dispatched[0], /^2 because it must last$/m);
+});
+
+// ---------------------------------------------------------------------------
+// Decision and Approval Types REQ-10 — a decision or an approval starts no
+// agent, on any dispatch path, even when it names one. The gate's type check
+// comes before every other step, so no admission step is reached: nothing is
+// held, admitted or commented on.
+// ---------------------------------------------------------------------------
+
+// The admission steps passGate takes after its type check, each recorded.
+// `isCancelled` answers true, so that an item which does pass the type check
+// stops at the very next step: the control below proves the spies are wired.
+function spyOnGateSteps(t) {
+  const reached = [];
+  const spy = (name, answer) => t.mock.method(admission, name, async (...args) => { reached.push(name); return answer(...args); });
+  t.mock.method(admission, 'isCancelled', () => { reached.push('isCancelled'); return true; });
+  spy('settleOldHold', () => false);
+  spy('itemStillWanting', () => true);
+  spy('holdForBlockers', () => null);
+  spy('holdForRepairs', () => null);
+  spy('admit', () => null);
+  spy('dispatchAdmitted', () => undefined);
+  spy('clarifyForStoppedBlockers', () => undefined);
+  // The clean-up that prepareDispatch runs for every null answer.
+  t.mock.method(admission, 'release', async () => {});
+  t.mock.method(admission, 'dropHold', async () => {});
+  t.mock.method(admission, 'readFlights', async () => ({}));
+  t.mock.method(admission, 'isOwnMove', async () => false);
+  const published = [];
+  t.mock.method(canonicalWorkItems, 'publishCommand', async (project, payload) => { published.push(payload.command); });
+  const dispatched = [];
+  t.mock.method(handlers, 'dispatchTask', async (issue) => { dispatched.push(issue.key); });
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => { logs.push(args.join(' ')); });
+  return { reached, published, dispatched, logs };
+}
+
+// An item of the type that names an agent, in the state each path needs.
+function personItem(id, type, status, history = []) {
+  return {
+    id, project: PROJECT, type, status, assignee_agent_id: 'backend-agent', assignee_user: 'owner',
+    external_key: null, parent_id: null, display_name: 'X', description: 'desc', comments: [], links: [], history,
+  };
+}
+
+const REWORK_HISTORY = [
+  { field: 'status', old_value: 'in-progress', new_value: 'in-review' },
+  { field: 'status', old_value: 'in-review', new_value: 'in-progress' },
+];
+
+// Each dispatch path, run for an item: [name, status, history, run].
+const DISPATCH_PATHS = [
+  ['a new item at ready', 'ready', [{ id: 41, field: 'status', old_value: 'proposed', new_value: 'ready' }],
+    id => maybeDispatch(id, { messageId: `env-arrival-${id}` })],
+  ['rework', 'in-progress', REWORK_HISTORY,
+    id => maybeRedispatchForRework(id, { messageId: `env-rework-${id}` })],
+  ['a cleared block', 'in-progress', [],
+    id => handleBlockedClearedSideEffect(id, { messageId: `env-cleared-${id}` })],
+  ['a re-prompt', 'in-progress', [],
+    async (id, full) => dispatchRePrompt(full, `reprompt-${id}`, { endedDispatchId: `ended-${id}`, path: 'arrival' })],
+  ['a held item', 'ready', [{ id: 42, field: 'status', old_value: 'proposed', new_value: 'ready' }],
+    async (id, full, t) => {
+      _resetOffers();
+      const hold = { workItemId: id, dispatchId: `held-${id}`, path: admission.PATHS.ARRIVAL, firstHeldAt: '2026-12-31T08:00:00Z', status: full.status };
+      t.mock.method(admission, 'listProjectWorkItems', async () => [{ id, status: full.status, priority: 0 }]);
+      t.mock.method(admission, 'dropEndedFlights', async () => {});
+      t.mock.method(admission, 'dropEndedRepairs', async () => {});
+      t.mock.method(admission, 'readHolds', async () => ({ [id]: hold }));
+      t.mock.method(admission, 'hasLeftHeldStatus', () => false);
+      let offered = 0;
+      t.mock.method(admission, 'asOffer', async (workItemId, dispatchId, run) => { offered += 1; return run(); });
+      await offerHeldWork(PROJECT);
+      assert.equal(offered, 1, 'the held item was offered');
+    }],
+];
+
+for (const type of ['decision', 'approval']) {
+  for (const [name, status, history, run] of DISPATCH_PATHS) {
+    test(`Decision and Approval Types REQ-10: ${a(type)} that names an agent starts no agent on ${name}, and is not held, admitted or commented on`, async (t) => {
+      const id = `wi-${type}-${name.replace(/\W+/g, '-')}`;
+      const full = personItem(id, type, status, history);
+      t.mock.method(canonicalWorkItems, 'getWorkItem', async () => full);
+      t.mock.method(canonicalWorkItems, 'getMode', async () => ({ mode: 'local', jiraProjectKey: null }));
+      const seen = spyOnGateSteps(t);
+
+      await run(id, full, t);
+
+      assert.deepEqual(seen.dispatched, [], 'no call to the dispatch handler');
+      assert.deepEqual(seen.reached, [], 'the type check comes before every admission step: no hold, no admission');
+      assert.deepEqual(seen.published, [], 'no comment and no status change');
+      assert.equal(seen.logs.filter(line => line.includes(`${id} is a ${type}`)).length, 1, 'one log line says why');
+    });
+  }
+}
+
+function a(type) {
+  return type === 'approval' ? 'an approval' : 'a decision';
+}
+
+test('Decision and Approval Types REQ-10, the control: a task on the same paths reaches the admission steps, so the spies above are wired', async (t) => {
+  for (const [name, status, history, run] of DISPATCH_PATHS) {
+    const id = `wi-task-${name.replace(/\W+/g, '-')}`;
+    const full = personItem(id, 'task', status, history);
+    t.mock.method(canonicalWorkItems, 'getWorkItem', async () => full);
+    t.mock.method(canonicalWorkItems, 'getMode', async () => ({ mode: 'local', jiraProjectKey: null }));
+    const seen = spyOnGateSteps(t);
+    await run(id, full, t);
+    assert.deepEqual(seen.reached, ['isCancelled'], `${name}: a task reaches the gate's next step`);
+    assert.deepEqual(seen.dispatched, [], name);
+    t.mock.restoreAll();
+    fakeRedis = fakeRedisClient();
+    t.mock.method(redis, 'getClient', () => fakeRedis);
+  }
 });

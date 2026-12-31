@@ -791,7 +791,9 @@ async function handleA2ASubmission(envelope, projectName) {
         case 'record_decision':
         case 'update_open_decision':
         case 'create_link':
-          // PM Agents REQ-25 (and REQ-12, REQ-14, REQ-15, REQ-17): accepted
+        case 'create_approval':
+          // PM Agents REQ-25 (and REQ-12, REQ-14, REQ-15, REQ-17; Decision and
+          // Approval Types REQ-06 for `create_approval`): accepted
           // only from a PM Agent task, as REQ-24 recognises one. From any other
           // agent each is reported exactly as an unsupported operation is.
           if (!pmActor) {
@@ -1082,15 +1084,16 @@ async function flagForAttention(ticketKey, actor, ctx) {
 
 // Every operation the gateway carries out, as the unsupported-operation
 // comment lists them (PM Agents REQ-25; Shovel Ready Audit Story REQ-01's
-// `create_link`). The last six are accepted from a PM Agent task only.
+// `create_link`; Decision and Approval Types REQ-06's `create_approval`). The
+// last seven are accepted from a PM Agent task only.
 const SUPPORTED_OPERATIONS = [
   'comment', 'reassign', 'create_subtask',
   'create_work_item', 'add_artifact_link', 'create_person_task', 'record_decision', 'update_open_decision',
-  'create_link',
+  'create_link', 'create_approval',
 ];
 const SUPPORTED_OPERATIONS_TEXT =
   `${SUPPORTED_OPERATIONS.slice(0, -1).join(', ')} and ${SUPPORTED_OPERATIONS[SUPPORTED_OPERATIONS.length - 1]}` +
-  ' (the last six from a PM Agent task only)';
+  ' (the last seven from a PM Agent task only)';
 
 // Report an operation request that cannot be acted on because required data
 // was missing, mode-aware. A dropped request used to leave the parent work
@@ -1561,6 +1564,7 @@ async function handlePmOperation(operation, data, body, op) {
     case 'record_decision': return handleRecordDecision(data, op);
     case 'update_open_decision': return handleUpdateOpenDecision(data, body, op);
     case 'create_link': return handleCreateLink(data, op);
+    case 'create_approval': return handleCreateApproval(data, op);
     default: throw new Error(`handlePmOperation has no handler for "${operation}"`);
   }
 }
@@ -1674,6 +1678,41 @@ async function handleCreateLink(data, { workItemId, pmActor, ctx }) {
   }, { dedupeKey: `${ctx.messageId}:create-link` });
   console.log(`[gateway] create_link from ${workItemId}: ${data.fromWorkItemId} ${data.linkType} ${data.toWorkItemId}`);
   return { fromWorkItemId: data.fromWorkItemId, toWorkItemId: data.toWorkItemId, linkType: data.linkType };
+}
+
+// Decision and Approval Types REQ-06: Core's `createApproval`, with the PM
+// Agent as actor and the agent's own item as `workItemId`, so that Core turns a
+// permanent refusal into a comment there. The input carries the seven keys of
+// REQ-05; the approval's id is minted once per message, so a redelivery sends
+// the same id and Core creates nothing more. Core checks the person, the
+// document and its version.
+async function handleCreateApproval(data, { workItemId, project, pmActor, ctx }) {
+  const missing = ['assigneeUser', 'artifactId', 'displayName', 'allows', 'doesNotAllow']
+    .filter(field => !nonEmpty(data[field]));
+  if (missing.length > 0) {
+    await reportMissingFields(workItemId, 'create_approval', missing, [], ctx);
+    return null;
+  }
+  const client = redis.getClient();
+  const ids = await mintIdsOnce(client, 'pm-create-approval', ctx.messageId, ['approvalId']);
+  await canonicalWorkItems.publishCommand(ctx.projectName, {
+    command: 'createApproval',
+    actor: pmActor,
+    workItemId,
+    input: {
+      id: ids.approvalId,
+      project,
+      assignee: data.assigneeUser,
+      document: data.artifactId,
+      title: data.displayName,
+      allows: data.allows,
+      doesNotAllow: data.doesNotAllow,
+    },
+  }, { dedupeKey: `${ctx.messageId}:create-approval` });
+  console.log(
+    `[gateway] create_approval from ${workItemId}: ${ids.approvalId} for "${data.assigneeUser}" on document ${data.artifactId}`
+  );
+  return ids;
 }
 
 // The record task's display name, built from the open decision's.
