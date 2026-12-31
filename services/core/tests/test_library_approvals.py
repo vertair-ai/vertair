@@ -223,7 +223,7 @@ def test_req04_a_document_that_moved_with_the_same_content_has_not_changed(lib):
 def test_req04_a_status_set_in_core_does_not_count_and_an_edit_of_the_status_row_does(lib):
     _, session, docs = setup(lib)
     row = asked(session, docs[DOC])
-    Artifact.objects.filter(pk=docs[DOC].pk).update(status='Approved')
+    Artifact.objects.filter(pk=docs[DOC].pk).update(status='Audited')
     assert approvals.has_changed(row) is False
     (tree_of(lib) / DOC).write_bytes(A.replace(b'| Status | Draft |', b'| Status | Approved |'))
     assert approvals.has_changed(row) is True
@@ -290,8 +290,9 @@ def test_req05_a_caller_without_the_permission_and_an_agent_get_403(lib):
 ])
 def test_req05_an_unknown_or_missing_key_or_a_bad_value_answers_400_naming_the_key(lib, change, named):
     _, session, docs = setup(lib)
+    body = {key: value for key, value in {**ask_body(docs[DOC]), **change}.items() if value is not ...}
     before = counts()
-    assert named in refused(ask(session, ask_body(docs[DOC], **change)), 400, 'INVALID_REQUEST')
+    assert named in refused(ask(session, body), 400, 'INVALID_REQUEST')
     assert counts() == before
 
 
