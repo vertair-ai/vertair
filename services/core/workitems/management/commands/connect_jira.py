@@ -130,7 +130,14 @@ STORY_FIELD_VARS = (
 # push existed. The canonical `type` is a vocabulary, not an exhaustive
 # enum, so an unrecognised type falls back to a capitalised guess rather
 # than failing the push.
-ISSUE_TYPE_BY_CANONICAL_TYPE = {'story': 'Story', 'task': 'Task'}
+# A decision is sent as a task, so the result is as before the type existed
+# (decision-and-approval-types.md REQ-14).
+ISSUE_TYPE_BY_CANONICAL_TYPE = {'story': 'Story', 'task': 'Task', 'decision': 'Task'}
+
+# Types never pushed: a release (v5.2 REQ-10), and an approval, because a
+# status in Jira cannot approve anything (decision-and-approval-types.md
+# REQ-14).
+UNPUSHED_TYPES = ('release', 'approval')
 
 OPEN_RELEASE_BASELINES = ('done', 'cancelled', 'failed')
 
@@ -173,10 +180,13 @@ def open_releases(project: str) -> list[WorkItem]:
 
 
 def _pushable_items(project: str) -> list[WorkItem]:
-    """Every work item of the project but a `release`, parents before
-    children, so an item with a parent always finds its parent's issue key
-    already recorded. A release is never pushed (v5.2 REQ-10)."""
-    items = list(WorkItem.objects.filter(project=project).exclude(type='release').order_by('created_at'))
+    """Every work item of the project but a `release` or an `approval`,
+    parents before children, so an item with a parent always finds its
+    parent's issue key already recorded. A release is never pushed (v5.2
+    REQ-10), and neither is an approval (decision-and-approval-types.md
+    REQ-14)."""
+    items = list(WorkItem.objects.filter(project=project).exclude(type__in=UNPUSHED_TYPES)
+                 .order_by('created_at'))
     by_id = {str(item.id): item for item in items}
 
     def depth(item: WorkItem, seen: Optional[set] = None) -> int:
@@ -363,7 +373,7 @@ def _resync_links(project: str, items: list[WorkItem], failures: _Failures, say)
         blocker = keyed.get(str(blocker_id))
         dependent = keyed.get(str(dependent_id))
         if blocker is None or dependent is None:
-            continue  # a release, or an end whose create failed: both ends must have keys.
+            continue  # a release or an approval, or an end whose create failed: both ends must have keys.
         try:
             existing = jira_client.get_issue_links(dependent.external_key)
             if blocker.external_key in (existing.get('isBlockedBy') or []):
