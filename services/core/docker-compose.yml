@@ -41,10 +41,10 @@
 #                     `librarian` read-only, and nothing else
 #   - library-main  — the git portion's `main` checkout, seen at the fixed
 #                     subpath `git/` of the artifact root; `api` read-write,
-#                     `librarian`, `pm-agents` and `library-reconcile`
-#                     read-only
+#                     `librarian`, `pm-agents`, `library-reconcile` and
+#                     `consumers` read-only
 #   - library-work  — the git portion's single working tree; `api` and
-#                     `pm-agents` read-write
+#                     `pm-agents` read-write, `consumers` read-only
 name: vertair-core
 
 services:
@@ -200,11 +200,23 @@ services:
     container_name: core-consumers
     env_file: .env
     command: python manage.py run_consumers
+    environment:
+      # The library, where the command `createApproval` reads the version
+      # of a document (Decision and Approval Types REQ-06): the same two
+      # roots `api` states, at the mounts below.
+      - ARTIFACT_ROOT=/var/lib/vertair/artifacts
+      - LIBRARY_WORK_ROOT=/var/lib/vertair/library-work
     volumes:
       - ../scrummaster/registry:/app/config:ro
       # The installed agent modules, read-only, where every reader finds
       # them (Agent Discovery REQ-02): VERTAIR_MODULES_PATH defaults here.
       - ../../setup/modules:/agent-docs/modules:ro
+      # The library's git portion, READ-ONLY (Decision and Approval Types
+      # REQ-06): `main` at the subpath `api` sees it at, and the working
+      # tree. A request for an approval reads both and writes nothing to
+      # the library.
+      - library-main:/var/lib/vertair/artifacts/git:ro
+      - library-work:/var/lib/vertair/library-work:ro
     dns_search: .
     networks:
       - vertair

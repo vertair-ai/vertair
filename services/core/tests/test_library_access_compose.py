@@ -77,6 +77,9 @@ def test_main_is_read_write_only_in_api_and_read_only_at_the_git_subpath_elsewhe
     assert mounts.pop('api') == [f'library-main:{GIT_SUBPATH}']
     assert mounts.pop('librarian') == [f'library-main:{GIT_SUBPATH}:ro']
     assert mounts.pop('pm-agents') == [f'library-main:{GIT_SUBPATH}:ro']
+    # Decision and Approval Types REQ-06: the command `createApproval` reads
+    # the version of a document in `consumers`.
+    assert mounts.pop('consumers') == [f'library-main:{GIT_SUBPATH}:ro']
     # Core's reconcile container (REQ-19, piece B) is the one other reader.
     assert set(mounts) <= {'library-reconcile'}
     assert all(m.endswith(':ro') for hits in mounts.values() for m in hits)
@@ -86,7 +89,25 @@ def test_the_working_tree_is_read_write_in_api_and_pm_agents_only():
     assert _volume_mounts('library-work') == {
         'api': [f'library-work:{WORK_ROOT}'],
         'pm-agents': [f'library-work:{WORK_ROOT}'],
+        # Decision and Approval Types REQ-06: read-only, for `createApproval`.
+        'consumers': [f'library-work:{WORK_ROOT}:ro'],
     }
+
+
+def test_consumers_mounts_both_library_volumes_read_only_and_nothing_else_new():
+    """Decision and Approval Types REQ-06: `consumers` reads the library at
+    the roots `api` states, writes nothing to it, and mounts no artifact
+    volume. No other service gains a library mount (the tests above pin each
+    one)."""
+    block = _services()['consumers']
+    assert _mounts(block) == [
+        '../scrummaster/registry:/app/config:ro', '../../setup/modules:/agent-docs/modules:ro',
+        f'library-main:{GIT_SUBPATH}:ro', f'library-work:{WORK_ROOT}:ro',
+    ]
+    assert re.findall(r'^      - ([A-Z_]+=\S*)$', block, re.M) == [
+        f'ARTIFACT_ROOT={ARTIFACT_ROOT}', f'LIBRARY_WORK_ROOT={WORK_ROOT}',
+    ]
+    assert set(_volume_mounts('library-main')) == {'api', 'librarian', 'pm-agents', 'library-reconcile', 'consumers'}
 
 
 def test_the_git_mount_point_exists_before_the_read_only_librarian_starts():

@@ -70,6 +70,8 @@ def handle_command(envelope: dict[str, Any]) -> Any:
     from v8.0 recordDecision (decision-records.md REQ-07), likewise unrouted,
     and park and unpark (verdict-check-and-rework.md REQ-08), whose comment
     and status are routed and whose marker is Core's alone.
+    And createApproval (decision-and-approval-types.md REQ-06), a PM Agent's
+    request for a person's approval of a document; see `create_approval`.
 
     Origin is always DIRECT here — this consumer IS the "direct" internal-API
     write path the router routes; a Jira-originated write instead goes through
@@ -194,10 +196,34 @@ def handle_command(envelope: dict[str, Any]) -> Any:
         return parking.park(payload, actor=actor)
     if command == 'unpark':
         return parking.unpark(payload, actor=actor, message_id=message_id)
+    if command == 'createApproval':
+        return create_approval(payload, actor=actor)
 
     err = ValueError(f'unknown command "{command}"')
     err.permanent = True  # not retryable — a malformed/unsupported command will never succeed.
     raise err
+
+
+def create_approval(payload: dict[str, Any], *, actor) -> Any:
+    """decision-and-approval-types.md REQ-06: `{command, actor, workItemId,
+    input}`. `input` holds the seven keys of REQ-05, and the request runs as
+    the command's `actor`, with the origin DIRECT. `workItemId` is the asking
+    agent's own item, so that a refusal becomes one comment there
+    (`append_rejection_comment`). Each refusal of the request becomes
+    `store.ValidationError` with its sentence, so that it is permanent. A
+    repeated delivery finds the same approval and creates nothing. The
+    permission is the route's alone: the gateway has checked the operation.
+
+    `library.approvals` is imported here, as `prd_review` imports the
+    library: the library imports this application at its top."""
+    from library import approvals, decisions
+
+    try:
+        item, _created = approvals.request_approval(payload.get('input'), caller=actor,
+                                                    origin=write_gate.Origins.DIRECT)
+    except decisions.Refused as err:
+        raise store.ValidationError(str(err)) from err
+    return item
 
 
 # ---------------------------------------------------------------------------
