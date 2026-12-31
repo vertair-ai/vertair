@@ -327,7 +327,8 @@ CALLER_CORE = 'core'
 # only with a ``taskId`` naming its delivery-check task (REQ-17,
 # ``artifacts.delivered``); the row is the class's, the task is the call's.
 # No HTTP route passes ``CALLER_CORE``. Core's row is reached only by Core's
-# own callers: In Progress by ``artifacts.in_progress``, Audited and the
+# own callers: In Progress by ``artifacts.in_progress.set_in_progress``,
+# which only a person's start of a feature calls, Audited and the
 # return of an Audited document to Ready for Audit by ``artifacts.audited``
 # (REQ-15), and Delivered by ``artifacts.delivered_fill``, which the fill
 # of Features View REQ-06 calls. The set of values is the ladder,
@@ -450,7 +451,7 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
     that sets a type or a governing PRD. Both the
     authenticated HTTP call (``views.set_metadata``) and the admin's type
     choice go through it, and so does the library API's status set and Core's
-    In Progress reconciler.
+    setting of In Progress at a person's start of a feature.
 
     ``caller`` is the class of who is calling (``CALLER_PERSON``,
     ``CALLER_AGENT`` or ``CALLER_CORE``), given by the call's own view and
