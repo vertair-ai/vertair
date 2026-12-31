@@ -497,6 +497,52 @@ def test_a_pass_that_fails_part_way_leaves_seen_and_the_next_pass_reads_everythi
     assert seen == {REPO: head(lib)}
 
 
+def _import_into(env, repo: str, files: dict[str, bytes]) -> None:
+    """``library_import --folder strategy/ --from <dir> --repo <repo>``."""
+    from django.core.management import call_command
+    import io
+    source = env.tmp / f'{repo}-source'
+    for relative, content in files.items():
+        (source / relative).parent.mkdir(parents=True, exist_ok=True)
+        (source / relative).write_bytes(content)
+    call_command('library_import', '--folder', 'strategy/', '--from', str(source), '--repo', repo, stdout=io.StringIO())
+
+
+def test_a_repository_git_cannot_read_fails_the_pass_and_the_others_are_still_read(lib, monkeypatch):
+    _three(lib)
+    _import_into(lib, 'acme', {'d.md': b'# D\n'})
+    acme = lib.root / 'git' / 'acme'
+    (acme / 'strategy' / 'd.md').write_bytes(b'# D\n\nhost\n')
+    git(acme, 'commit', '-q', '-am', 'host edit')
+    acme_head = git(acme, 'rev-parse', 'main')
+    real = gitrepo.Repo.rev
+
+    def damaged(self, ref):
+        if self.name == REPO:
+            raise gitrepo.GitError(['rev-parse'], 128, 'fatal: not a git repository')
+        return real(self, ref)
+
+    monkeypatch.setattr(gitrepo.Repo, 'rev', damaged)
+    seen = {}
+    with pytest.raises(gitrepo.GitError) as raised:
+        library_reconcile.reconcile_pass(seen)
+    assert raised.value.returncode == 128
+    assert Artifact.objects.get(file='git/acme/strategy/d.md').latest_commit == acme_head
+    assert seen == {'acme': acme_head}
+    with pytest.raises(gitrepo.GitError):
+        reconcile()
+
+
+def test_a_repository_whose_main_has_no_commit_fails_nothing_and_counts_no_document(lib):
+    _three(lib)
+    gitrepo.Repo('empty').create()
+    Artifact.objects.create(file='git/empty/strategy/x.md', original_filename='x.md', source='git')
+    seen = {}
+    assert library_reconcile.reconcile_pass(seen) == (3, 0)
+    assert seen == {REPO: head(lib)}
+    assert '3 document(s) checked, 0 announced' in reconcile()
+
+
 # --------------------------------------------------------------- the lock
 
 def test_a_save_waits_for_the_lock_another_thread_holds(committed_lib):
