@@ -366,7 +366,19 @@ def test_req03_an_open_decision_is_refused_open_decision(lib):
 def test_req03_a_closed_decision_may_be_changed(lib):
     alice = changer()
     decision, _ = new_decision(status='done', task_statuses=('done',))
-    assert change(alice, decision, assigneeAgentId=AGENT_ID).status_code == 200
+    person('bob')
+    response = change(alice, decision, assigneeUser='bob')
+    assert response.status_code == 200, response.content
+    assert row(decision)[2] is not None
+
+
+def test_a_closed_decision_takes_no_agent(lib):
+    """Decision and approval types, REQ-10: a decision is a person's work."""
+    alice = changer()
+    decision, _ = new_decision(status='done', task_statuses=('done',))
+    before = snapshot(decision)
+    body = refused(change(alice, decision, assigneeAgentId=AGENT_ID), before, decision, 409)
+    assert 'takes no agent' in body['message']
 
 
 @pytest.mark.parametrize('item_type, status', [
