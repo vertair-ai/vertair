@@ -8,9 +8,9 @@ with neither a session nor a token is answered 401, not 404 (REQ-11)."""
 from django.urls import path, re_path
 
 from . import (
-    acceptance, activity, chat, decisions, dispatch_pause, feature_requests, feature_start, features, new_work_item,
-    prd_requests, prd_reviews, prototypes, releases, search, semantics, statuses, views, work_item_changes,
-    work_items,
+    acceptance, activity, approvals, chat, decisions, dispatch_pause, feature_requests, feature_start, features,
+    new_work_item, prd_requests, prd_reviews, prototypes, releases, search, semantics, statuses, views,
+    work_item_changes, work_items,
 )
 
 urlpatterns = [
@@ -29,12 +29,14 @@ urlpatterns = [
     path('api/work-items/<str:work_item_id>/links/<str:link_id>', work_item_changes.remove_link),
     path('api/work-items/<str:work_item_id>/review', prd_reviews.review),
     path('api/work-items/<str:work_item_id>/acceptance', acceptance.acceptance),
+    path('api/work-items/<str:work_item_id>/approval', approvals.answer),
     path('api/work-items/<str:work_item_id>/release', releases.read),
     path('api/work-items/<str:work_item_id>/release/request', releases.request_release),
     path('api/work-items/<str:work_item_id>/release/cancel', releases.cancel),
     path('api/work-items/<str:work_item_id>/release/approve', releases.approve),
     path('api/work-items/<str:work_item_id>/release/check', releases.check),
     path('api/releases', releases.create),
+    path('api/approvals', approvals.approvals),
     path('api/decisions', decisions.decisions),
     path('api/decisions/<uuid:decision_id>', decisions.decision),
     path('api/decisions/<uuid:decision_id>/answer', decisions.answer),
