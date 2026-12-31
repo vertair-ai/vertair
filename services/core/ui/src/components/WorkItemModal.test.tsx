@@ -349,6 +349,48 @@ describe('REQ-04: the modal shows the work item', () => {
     expect((window as unknown as { __ran?: number }).__ran).toBeUndefined();
   });
 
+  it('shows a link in the description as a real link, which Tab reaches and the Tab trap counts', async () => {
+    const { user } = setup('#/tasks?project=alpha&item=a1', { details: { a1: { description: 'See [the plan](https://plan.example.org/x) here' } } });
+    const d = await dialog();
+    const region = await within(d).findByRole('region', { name: 'Description' });
+    const link = await within(region).findByRole('link', { name: 'the plan' });
+    expect(link).toHaveAttribute('href', 'https://plan.example.org/x');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    const items = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    expect(items).toContain(link);
+    // Tab moves through the dialog's controls in order until it reaches the link.
+    items[0].focus();
+    for (let i = 0; i < items.length && document.activeElement !== link; i++) await user.tab();
+    expect(document.activeElement).toBe(link);
+    await user.tab({ shift: false });
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(link);
+  });
+
+  it('the Tab trap goes round from and to the link when it is the last and the first control', async () => {
+    const { user } = setup('#/tasks?project=alpha&item=a3', { details: { a3: { description: '[the plan](https://plan.example.org/x)' } } });
+    const d = await dialog();
+    const link = await within(d).findByRole('link', { name: 'the plan' });
+    const items = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    // Every control after the link is taken out of the trap's list, so that the link is its last one, and then its first.
+    const after = items.slice(items.indexOf(link) + 1);
+    const before = items.slice(0, items.indexOf(link));
+    for (const el of after) (el.setAttribute('disabled', ''), el.setAttribute('tabindex', '-1'));
+    const last = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    expect(last[last.length - 1]).toBe(link);
+    link.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(last[0]);
+    for (const el of after) (el.removeAttribute('disabled'), el.removeAttribute('tabindex'));
+    for (const el of before) (el.setAttribute('disabled', ''), el.setAttribute('tabindex', '-1'));
+    const first = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    expect(first[0]).toBe(link);
+    link.focus();
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(first[first.length - 1]);
+  });
+
   it('shows the card place and no comment form for an open decision', async () => {
     setup('#/tasks?project=alpha&item=d1');
     const d = await dialog();

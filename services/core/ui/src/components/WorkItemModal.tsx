@@ -102,7 +102,7 @@ function Details({ item }: { item: WorkItemDetail }) {
       )}
       {item.decision === null && (
         <section aria-label="Description" className={`flex shrink-0 flex-col ${sidewaysScroll} [&_.cm-content]:!px-0 [&_.cm-content]:!pb-2 [&_.cm-content]:!pt-0`}>
-          {description.trim() === '' ? <p className="m-0 text-muted-foreground">No description.</p> : <MarkdownView text={description} />}
+          {description.trim() === '' ? <p className="m-0 text-muted-foreground">No description.</p> : <MarkdownView text={description} links />}
         </section>
       )}
     </>

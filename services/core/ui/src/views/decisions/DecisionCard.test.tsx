@@ -47,6 +47,16 @@ describe('REQ-04: the card shows the decision', () => {
     expect(el.textContent).not.toContain('Question key:');
   });
 
+  it('shows a link in the text as a real link with its label', async () => {
+    setup(decision('d1', { description: `See [the load test](https://load.example.org/run/4) first.\n${MENU}` }));
+    const el = await card();
+    const text = within(el).getByRole('region', { name: 'Description' });
+    const link = await within(text).findByRole('link', { name: 'the load test' });
+    expect(link).toHaveAttribute('href', 'https://load.example.org/run/4');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveClass('cm-link');
+  });
+
   it('puts the controls, then the box, then the outcome, then the earlier comments with author and time', async () => {
     setup(decision('d1', { comments: [comment('c1', 'bob', 'See the load test'), comment('c2', 'carol', 'Agreed')] }));
     const el = await card();
