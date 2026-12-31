@@ -3,6 +3,7 @@ import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { announceWorkItem, parkedOf, postComment, readWorkItem, type TokenTotal, type WorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
 import { AcceptancePanel } from './AcceptancePanel';
+import { ApprovalPanel } from './ApprovalPanel';
 import { ItemChange, ItemFeature } from './ItemChange';
 import { ItemRecord } from './ItemRecord';
 import { ParkedPanel } from './ParkedPanel';
@@ -100,7 +101,8 @@ function Details({ item }: { item: WorkItemDetail }) {
           {tokens}
         </p>
       )}
-      {item.decision === null && (
+      {/* An approval's card shows what it allows in the description's place (Decision and Approval Types REQ-12). */}
+      {item.decision === null && item.approval == null && (
         <section aria-label="Description" className={`flex shrink-0 flex-col ${sidewaysScroll} [&_.cm-content]:!px-0 [&_.cm-content]:!pb-2 [&_.cm-content]:!pt-0`}>
           {description.trim() === '' ? <p className="m-0 text-muted-foreground">No description.</p> : <MarkdownView text={description} links />}
         </section>
@@ -188,7 +190,7 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
 
 /** The item as `GET /api/work-items` gives it, for the view behind: the single read's own fields are left out (Act REQ-08, point 12). */
 export function listedOf(item: WorkItemDetail): WorkItem {
-  const { description, comments, decision, commentable, prdReview, tokens, updated_at, storyDetail, links, history, choices, ...listed } = item;
+  const { description, comments, decision, commentable, prdReview, approval, tokens, updated_at, storyDetail, links, history, choices, ...listed } = item;
   return listed;
 }
 
@@ -424,6 +426,21 @@ export function WorkItemModal({
                   announceWorkItem(listedOf(next));
                 }}
                 onRefused={() => void load(true)}
+              />
+            )}
+            {item.approval != null && (
+              <ApprovalPanel
+                key={item.id}
+                itemId={item.id}
+                approval={item.approval}
+                assignee={item.assignee_user}
+                onDone={(next) => {
+                  // The answer is the item as the single read gives it; the view behind is told, so that its card moves.
+                  ++latest.current;
+                  setRead({ state: 'ok', item: next });
+                  announceWorkItem(listedOf(next));
+                }}
+                onReread={() => void load(true)}
               />
             )}
             {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={async () => void (await load(true))} onAnswered={onAnswered} />}

@@ -110,6 +110,11 @@ export interface WorkItemDetail extends WorkItem {
    * release gives no field, which counts as null.
    */
   prdReview?: PrdReview | null;
+  /**
+   * The approval of one version of one document (Decision and Approval Types REQ-11): set for an approval, null for any other
+   * item. Core older than this release gives no field, which counts as null.
+   */
+  approval?: Approval | null;
   /** The item's token totals (Build Cost Telemetry REQ-04). Core older than this release gives no field, and the modal then shows no line. */
   tokens?: WorkItemTokens;
   /**
@@ -237,6 +242,41 @@ export interface ReshapeReview {
   mayAccept: boolean;
   /** The sentence of the first refusal for a draft that is `done`, or null. */
   problem: string | null;
+}
+
+/** The state of an approval (Decision and Approval Types REQ-11). */
+export type ApprovalState = 'open' | 'changed' | 'approved' | 'sent-back' | 'closed';
+
+/** What Core says of an approval (Decision and Approval Types REQ-11), word for word. */
+export interface Approval {
+  /** The artifact id, and the path at the request. */
+  document: { id: string; path: string };
+  /** Whether the document's file exists now. */
+  documentExists: boolean;
+  version: { commit: string; sha256: string };
+  allows: string;
+  doesNotAllow: string;
+  requestedBy: string;
+  requestedAt: string;
+  state: ApprovalState;
+  /** True only when the state is `open` and the caller is the assignee. */
+  mayApprove: boolean;
+  /** True only when the state is `open` or `changed` and the caller is the assignee. */
+  maySendBack: boolean;
+  answeredBy: string | null;
+  answeredAt: string | null;
+  sentence: string | null;
+}
+
+/** What the assignee answers to an approval (Decision and Approval Types REQ-08). */
+export type ApprovalAction = { action: 'approve' } | { action: 'send-back'; text: string };
+
+/**
+ * Approves or sends back an approval: `POST /api/work-items/<id>/approval`. Resolves the item as `GET /api/work-items/<id>` gives
+ * it. A refusal rejects with an ApiError whose message is Core's sentence.
+ */
+export function answerApproval(id: string, body: ApprovalAction): Promise<WorkItemDetail> {
+  return postJson<WorkItemDetail>(`/api/work-items/${encodeURIComponent(id)}/approval`, body);
 }
 
 /** What a person does with a review task (New PRD REQ-06; `accept` for a feature draft, Reshape Features REQ-07). */

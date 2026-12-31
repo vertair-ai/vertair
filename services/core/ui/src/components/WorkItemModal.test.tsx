@@ -677,6 +677,62 @@ describe('New PRD: the review panel in the modal', () => {
   });
 });
 
+// Decision and Approval Types REQ-12: the modal shows the approval's card where it shows a PRD review, and no description.
+describe('Decision and Approval Types: the approval card in the modal', () => {
+  const approval = {
+    document: { id: 'doc7', path: 'git/library/prds/orders.md' },
+    documentExists: true,
+    version: { commit: 'abcdef0123456789abcdef0123456789abcdef01', sha256: '0'.repeat(64) },
+    allows: 'Building it.',
+    doesNotAllow: 'Billing.',
+    requestedBy: 'pm-agent',
+    requestedAt: '2026-12-30T09:00:00Z',
+    state: 'open' as const,
+    mayApprove: true,
+    maySendBack: true,
+    answeredBy: null,
+    answeredAt: null,
+    sentence: null,
+  };
+
+  it('shows the card with no description and no change control, and an answer moves the card on the board without the approval in it', async () => {
+    const announced: WorkItem[] = [];
+    const listen = (e: Event) => announced.push((e as CustomEvent<WorkItem>).detail);
+    window.addEventListener('vertair:work-item-changed', listen);
+    const api = mockApi({
+      workItems: [...ITEMS, item('ap', { display_name: 'Approve the PRD', type: 'approval' })],
+      details: { ...DETAILS, ap: { description: 'Not shown.', approval } },
+    });
+    const user = renderApp('#/tasks?project=alpha&item=ap');
+    const d = await screen.findByRole('dialog', { name: 'Approve the PRD' });
+    const p = await within(d).findByRole('region', { name: 'Approval' });
+    expect(within(d).queryByRole('region', { name: 'Description' })).toBeNull();
+    expect(d).not.toHaveTextContent('Not shown.');
+    expect(within(d).queryByRole('region', { name: 'The draft is ready to review' })).toBeNull();
+    await user.click(within(p).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(p.querySelector('[data-field="state"]')).toHaveTextContent('Approved by alice'));
+    const board = screen.getByRole('list', { name: 'Board', hidden: true });
+    await waitFor(() => expect(within(within(board).getByRole('listitem', { name: 'Column done', hidden: true })).getByText('Approve the PRD')).toBeInTheDocument());
+    window.removeEventListener('vertair:work-item-changed', listen);
+    expect(announced.map((i) => i.id)).toEqual(['ap']);
+    expect(announced[0]).not.toHaveProperty('approval');
+    expect(api.approvalRequests).toHaveLength(1);
+  });
+
+  it('shows no card for an item that is not an approval', async () => {
+    mockApi({ workItems: ITEMS, details: DETAILS });
+    renderApp('#/tasks?project=alpha&item=a1');
+    const d = await screen.findByRole('dialog', { name: 'Alpha story' });
+    await within(d).findByRole('region', { name: 'Description' });
+    expect(d.querySelector('[data-approval]')).toBeNull();
+  });
+
+  it('listedOf leaves the approval out', () => {
+    const detail = { ...item('ap'), description: null, comments: [], decision: null, commentable: true, prdReview: null, approval, updated_at: DEFAULT_UPDATED_AT, storyDetail: null, links: [], history: [], choices: null } as WorkItemDetail;
+    expect(listedOf(detail)).not.toHaveProperty('approval');
+  });
+});
+
 describe('Act on a Work Item REQ-08: the record and its controls in the modal', () => {
   const CHOICES = { statuses: ['proposed', 'ready', 'in-progress', 'cancelled'], agents: ['agent-9', 'coder'], people: ['alice', 'bob'], linkTypes: ['blocks', 'relates-to'] };
   const STORY = { work_item_id: 'a1', behavior: 'It works.', acceptance_criteria: 'It is checked.', constraints: '', edge_cases: 'None known.', out_of_scope: 'More.', value_hypothesis: '', test_measurement: '' };
@@ -776,7 +832,7 @@ describe('Act on a Work Item REQ-08: the record and its controls in the modal', 
     // Only the changed field, and the read's own text of `updated_at` to the last digit.
     expect(sent).toEqual([{ updatedAt: DEFAULT_UPDATED_AT, status: 'cancelled' }]);
     expect(announced.map((i) => [i.id, i.status])).toEqual([['a1', 'cancelled']]);
-    for (const key of ['updated_at', 'storyDetail', 'links', 'history', 'choices', 'description', 'comments', 'decision', 'commentable', 'prdReview']) expect(announced[0]).not.toHaveProperty(key);
+    for (const key of ['updated_at', 'storyDetail', 'links', 'history', 'choices', 'description', 'comments', 'decision', 'commentable', 'prdReview', 'approval']) expect(announced[0]).not.toHaveProperty(key);
   });
 
   // Build audit F7: the modal gives the control a read again that reads the item, so the second read's values show.
