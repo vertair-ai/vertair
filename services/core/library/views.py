@@ -78,6 +78,12 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
   POST /api/work-items/<id>/acceptance  accept a story or send it back, as a session's
                                       person who may accept (Story Acceptance REQ-03,
                                       REQ-05; ``library.acceptance``)
+  POST /api/work-items/<id>/approval  an approval, approved or sent back by its
+                                      assignee (Decision and Approval Types
+                                      REQ-08; ``library.approvals``)
+  POST /api/approvals                 ask a person for an approval of one
+                                      version of a document (Decision and
+                                      Approval Types REQ-05; ``library.approvals``)
   POST /api/releases                  create a release (Release in Vertair REQ-01;
                                       ``library.releases``)
   /api/work-items/<id>/release...     read, request, cancel and approve a release,
