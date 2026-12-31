@@ -26,8 +26,8 @@ PRD_STEP_IRI = STEP_NAMESPACE + 'lifecycleStep2'
 PRD_STEP_NAME_PREFIX = '2 Draft the PRD: '
 
 # The feature step's IRI (Reshape Features REQ-01): a person's request to
-# merge or split planned features creates a step item of this type, without
-# a parent, named with this prefix before the title.
+# merge planned features creates a step item of this type, without a
+# parent, named with this prefix before the title.
 FEATURE_STEP_IRI = STEP_NAMESPACE + 'lifecycleStep4'
 FEATURE_STEP_NAME_PREFIX = '4 Draft feature docs: '
 

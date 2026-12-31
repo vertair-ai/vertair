@@ -32,10 +32,10 @@ from tests.test_library_prd_review import draft as prd_draft
 from tests.test_library_prd_review import refused as refused_review
 from tests.test_library_work_item import PROJECT, person, read_item
 from tests.test_reshape_accept_checks import (
-    BANK, CARDS, FEATURES, MERGED, drafted, imported, library, session, state, the_manager,
+    FEATURES, MERGED, drafted, imported, library, session, state, the_manager,
 )
 from tests.test_reshape_accept_commit import full_result_of_a_merge, merged_cells, on_main
-from tests.test_reshape_accept_writes import BANK_TEXT, BILLING_NUMBERED, CARDS_TEXT, split
+from tests.test_reshape_accept_writes import PAYMENTS_NUMBERED, numbered_merge
 from workitems import project_config
 from workitems.models import WorkItem, WorkItemComment
 
@@ -103,14 +103,15 @@ def test_req07_a_merge_of_a_document_feature_and_a_row_without_one_gives_the_exa
     }
 
 
-def test_req07_a_split_lists_its_one_feature_and_its_left_out_requirement_without_a_passage(
+def test_req07_a_merge_lists_its_features_and_its_left_out_requirement_without_a_passage(
         lib, library, session):  # noqa: F811
-    draft = split(lib, session, library)
+    draft = numbered_merge(lib, session, library)
 
     assert reshape_of(session, draft['review']) == {
-        'action': 'split',
-        'features': [document_feature(library['billing'], 'Billing')],
-        'unnumbered': [],
+        'action': 'merge',
+        'features': [document_feature(library['billing'], 'Billing'),
+                     document_feature(library['invoices'], 'Invoices')],
+        'unnumbered': [{'id': key(library['invoices']), 'path': shown(library['invoices'])}],
         'leftOut': [{'specification': f'{PROJECT}/{BILLING_PATH}', 'requirement': 'REQ-02',
                      'reason': 'Nobody retries.', 'passage': None}],
         'mayAccept': True,
@@ -119,11 +120,9 @@ def test_req07_a_split_lists_its_one_feature_and_its_left_out_requirement_withou
 
 
 def test_req07_a_left_out_requirement_with_a_passage_carries_it(lib, library, session):  # noqa: F811
-    imported(lib, {f'{FEATURES}/billing.md': BILLING_NUMBERED}, 'numbered')
-    cards = CARDS_TEXT.replace('Nobody retries. PRD: None', 'Nobody retries. PRD: "Retries were removed."')
-    assert cards != CARDS_TEXT
-    draft = drafted(lib, session, library, {CARDS: cards, BANK: BANK_TEXT}, action='split',
-                    features=[key(library['billing'])], text='Cards apart from bank transfers.')
+    payments = PAYMENTS_NUMBERED.replace('Nobody retries. PRD: None', 'Nobody retries. PRD: "Retries were removed."')
+    assert payments != PAYMENTS_NUMBERED
+    draft = numbered_merge(lib, session, library, payments)
 
     body = reshape_of(session, draft['review'])
 
@@ -132,17 +131,18 @@ def test_req07_a_left_out_requirement_with_a_passage_carries_it(lib, library, se
     assert (body['mayAccept'], body['problem']) == (True, None)
 
 
-def test_req07_two_documents_that_leave_out_one_requirement_are_both_listed_and_both_checked(
+def test_req07_two_rows_that_leave_out_one_requirement_are_both_listed_and_both_checked(
         lib, library, session):  # noqa: F811
-    """REQ-06 and REQ-07: the PRD still holds the passage of the second
-    document's row only. Both rows are listed, and the draft is refused."""
-    imported(lib, {'prds/pay/PRD.md': '# Payments\n\nA retry runs each night.\n\n' + PAY_TABLE,
-                   f'{FEATURES}/billing.md': BILLING_NUMBERED}, 'numbered')
-    cards = CARDS_TEXT.replace('Nobody retries. PRD: None', 'Nobody retries. PRD: "A retry runs each night."')
-    bank = BANK_TEXT + '| [billing.md](billing.md) | REQ-02 | Left out | No bank retry. PRD: "Retries were removed." |\n'
-    assert cards != CARDS_TEXT
-    draft = drafted(lib, session, library, {CARDS: cards, BANK: bank}, action='split',
-                    features=[key(library['billing'])], text='Cards apart from bank transfers.')
+    """REQ-06 and REQ-07: the PRD still holds the passage of one row only.
+    Both rows are listed, and the draft is refused."""
+    imported(lib, {'prds/pay/PRD.md': '# Payments\n\nA retry runs each night.\n\n' + PAY_TABLE}, 'retry')
+    # The second row stands first in the table, so it is listed first.
+    first = '| [billing.md](billing.md) | REQ-02 | Left out | No bank retry. PRD: "Retries were removed." |\n'
+    payments = PAYMENTS_NUMBERED.replace(
+        '| [billing.md](billing.md) | REQ-02 | Left out | Nobody retries. PRD: None |\n',
+        first + '| [billing.md](billing.md) | REQ-02 | Left out | Nobody retries. PRD: "A retry runs each night." |\n')
+    assert payments.count('| REQ-02 | Left out |') == 2
+    draft = numbered_merge(lib, session, library, payments)
 
     body = reshape_of(session, draft['review'])
 

@@ -47,7 +47,8 @@ __all__ = ['lib', 'committed_lib', 'permissive_jira', 'pm_agents']
 FEATURES = 'prds/pay/features'
 MERGED = f'{FEATURES}/payments.md'
 MERGED_TEXT = '# Feature Specification: Payments\n\nBilling and invoices on one page.\n'
-CARDS, BANK = f'{FEATURES}/refunds-cards.md', f'{FEATURES}/refunds-bank.md'
+CARDS = f'{FEATURES}/refunds-cards.md'
+CREDITS_ROW = '| Credits | Optional | to be drafted |\n'
 
 
 # ------------------------------------------------------------------ helpers
@@ -64,6 +65,11 @@ def session(library):
 
 def the_manager():
     return get_user_model().objects.get(username='manager')
+
+
+def credits(library) -> str:
+    """The key of the planned row ``CREDITS_ROW`` without a document."""
+    return f'{library["pay"].id}:credits'
 
 
 def move(item_id, *statuses):
@@ -162,9 +168,10 @@ def test_row02_an_earlier_acceptance_that_finished_returns_and_writes_nothing(li
     assert state() == before
 
 
-def test_row02_without_old_documents_new_documents_of_the_type_count_as_accepted(lib, library, session):
-    draft = drafted(lib, session, library, {CARDS: '# Cards\n', BANK: '# Bank\n'}, action='split',
-                    features=[refunds(library)], text='Cards apart from bank transfers.')
+def test_row02_without_old_documents_a_new_document_of_the_type_counts_as_accepted(lib, library, session):
+    # A second planned row without a document, so that a merge can name two.
+    imported(lib, {'prds/pay/PRD.md': '# Payments\n\n' + PAY_TABLE + CREDITS_ROW}, 'credits')
+    draft = drafted(lib, session, library, features=[refunds(library), credits(library)])
     Artifact.objects.filter(id__in=[d.id for d in draft['documents']]).update(document_type_id=FEATURE_TYPE)
     move(draft['review'], 'done')
     before = state()
@@ -217,6 +224,15 @@ def test_row07_every_document_that_breaks_the_rule_is_named(lib, library, sessio
     assert 'does not end in .md' in message
 
 
+def test_row07_a_merge_that_links_two_documents_is_refused(lib, library, session):
+    """Two documents that each break no other rule: a merge has exactly
+    one new document."""
+    draft = drafted(lib, session, library, {MERGED: MERGED_TEXT, CARDS: '# Cards\n'})
+    message = refused(draft['review'], 409, 'DRAFT_INCOMPLETE')
+    assert message == ('The draft is not complete. '
+                       'A merge needs exactly one new document, and the step item links 2.')
+
+
 def test_row07_a_document_that_has_a_type_already_is_named(lib, library, session):
     draft = drafted(lib, session, library)
     [new] = draft['documents']
@@ -260,8 +276,7 @@ def test_row08_a_feature_of_another_prd_now(lib, library, session):
 
 
 def test_row08_a_row_without_a_document_that_is_gone_is_unknown(lib, library, session):
-    draft = drafted(lib, session, library, {CARDS: '# Cards\n', BANK: '# Bank\n'}, action='split',
-                    features=[refunds(library)], text='Cards apart from bank transfers.')
+    draft = drafted(lib, session, library, features=[key(library['billing']), refunds(library)])
     imported(lib, {'prds/pay/PRD.md': '# Payments\n\n' + PAY_TABLE.replace(
         '| Refunds | Optional | to be drafted |\n', '')}, 'no-refunds')
     message = refused(draft['review'], 409, 'UNKNOWN_FEATURE')
@@ -269,14 +284,13 @@ def test_row08_a_row_without_a_document_that_is_gone_is_unknown(lib, library, se
 
 
 def test_row08_the_row_of_an_interrupted_acceptance_is_not_gone(lib, library, session):
-    """After an interrupted acceptance the row names the new documents, so
+    """After an interrupted acceptance the row names the new document, so
     the feature's key is unknown to the Features view, and it is not
     gone."""
-    draft = drafted(lib, session, library, {CARDS: '# Cards\n', BANK: '# Bank\n'}, action='split',
-                    features=[refunds(library)], text='Cards apart from bank transfers.')
+    draft = drafted(lib, session, library, features=[key(library['billing']), refunds(library)])
     imported(lib, {'prds/pay/PRD.md': '# Payments\n\n' + PAY_TABLE.replace(
-        '| Refunds | Optional | to be drafted |\n',
-        '| Refunds | Optional | [Cards](features/refunds-cards.md), [Bank](features/refunds-bank.md) |\n')},
+        '[billing.md](features/billing.md)', '[Payments](features/payments.md)').replace(
+        '| Refunds | Optional | to be drafted |\n', '| Refunds | Optional | [Payments](features/payments.md) |\n')},
         'interrupted')
     passes(draft['review'])
 

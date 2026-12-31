@@ -1,5 +1,5 @@
 """
-Reshape Features REQ-05 and REQ-06 — the rules for a merge or split draft.
+Reshape Features REQ-05 and REQ-06 — the rules for a merge draft.
 
 These are functions of text only. They read no file and no database, and
 they import nothing from Django, so the acceptance (REQ-08) can call them

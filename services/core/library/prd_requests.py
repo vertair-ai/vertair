@@ -199,7 +199,7 @@ def person_and_project_reason(project: str, username: str, asking: str = 'reques
     """The first of REQ-02's three refusals that depend only on the person
     and a known project, as its status, code and message; or None. The
     request (``_check``) and the list of projects (REQ-03) both ask here,
-    and so does a request to merge or split features
+    and so does a request to merge features
     (``library.feature_requests``), with its own words: ``asking`` follows
     "so you cannot", and ``doing`` is given to ``project_reason``."""
     if not assignment.validate_assignment(project, username=username)['ok']:
