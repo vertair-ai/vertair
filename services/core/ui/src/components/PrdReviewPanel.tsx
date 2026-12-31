@@ -75,7 +75,7 @@ function Reshape({ reshape }: { reshape: ReshapeReview }) {
   return (
     <div data-reshape={reshape.action} className="flex min-w-0 flex-col gap-2 text-[13px]">
       <p data-field="reshape-action" className="m-0">
-        {reshape.action === 'merge' ? 'Asked: a merge of these features into one.' : 'Asked: a split of this feature.'}
+        Asked: a merge of these features into one.
       </p>
       <ul aria-label="Features" className="m-0 flex list-none flex-col gap-1 p-0">
         {reshape.features.map((f) => (

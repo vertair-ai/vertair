@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useSendFocus } from './useSendFocus';
 import { ApiError, GateError } from '../platform/api';
-import { requestReshape, type ReshapeAction } from '../platform/features';
+import { requestReshape } from '../platform/features';
 import { refusalText } from '../platform/library';
 import { newRequestId } from '../platform/prdRequests';
 import { button } from './WorkItemModal';
@@ -13,14 +13,11 @@ export const DRAFTING_TEXT = 'The agent is drafting. You get a review task when 
 export const RESHAPE_LOST =
   'No answer arrived, so the request may or may not have been made. Send it again: the same request is sent, and it does not make a second one.';
 
-/** The label of the one text field, by action (REQ-16). */
-export const TEXT_LABELS: Record<ReshapeAction, string> = {
-  merge: 'What should the merged feature achieve?',
-  split: 'How should it be divided?',
-};
+/** The label of the one text field (REQ-16). */
+export const TEXT_LABEL = 'What should the merged feature achieve?';
 
-export const SUBMIT_LABELS: Record<ReshapeAction, string> = { merge: 'Request the merge', split: 'Request the split' };
-const FORM_LABELS: Record<ReshapeAction, string> = { merge: 'Merge features', split: 'Split feature' };
+export const SUBMIT_LABEL = 'Request the merge';
+const FORM_LABEL = 'Merge features';
 
 const field = 'w-full min-w-0 rounded-control border border-border bg-surface-sunken px-2 py-1';
 const link = 'text-primary underline';
@@ -28,21 +25,19 @@ const link = 'text-primary underline';
 type Notice = { kind: 'refused'; message: string; draftingTask: string | null } | { kind: 'lost' };
 
 /**
- * The form of a merge or a split (Reshape Features REQ-16): it names the chosen features and has the one text field, optional
- * for a merge and required for a split. The request's id is chosen when the form opens and kept while it is open, so a second
+ * The form of a merge (Reshape Features REQ-16): it names the chosen features and has the one text field, which is optional.
+ * The request's id is chosen when the form opens and kept while it is open, so a second
  * press while a request runs sends nothing, and a send after a lost answer repeats the same request. A refusal keeps the
  * text and shows Core's sentence, with a link to the other drafting task when Core names one. After success it shows the
  * sentence of REQ-16 with a link to the drafting task; `taskLink` gives the address that opens a task in the work item modal.
  */
 export function ReshapeForm({
-  action,
   project,
   features,
   taskLink,
   onCancel,
   onDone,
 }: {
-  action: ReshapeAction;
   project: string;
   features: { key: string; name: string }[];
   taskLink: (id: string) => string;
@@ -75,16 +70,14 @@ export function ReshapeForm({
   }, [task]);
   useSendFocus(notice, sending, sendButton);
 
-  const blank = action === 'split' && text.trim() === '';
-
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (busy.current || blank || task !== null) return;
+    if (busy.current || task !== null) return;
     busy.current = true;
     setSending(true);
     setNotice(null);
     try {
-      const answer = await requestReshape({ id, project, action, features: features.map((f) => f.key), text });
+      const answer = await requestReshape({ id, project, action: 'merge', features: features.map((f) => f.key), text });
       if (!live.current) return;
       setTask(answer.draftingTask);
     } catch (err) {
@@ -104,12 +97,12 @@ export function ReshapeForm({
 
   return (
     <form
-      aria-label={FORM_LABELS[action]}
+      aria-label={FORM_LABEL}
       onSubmit={(e) => void submit(e)}
       className="flex min-w-0 flex-col gap-3 rounded-control border border-border bg-surface p-3"
     >
       <div className="min-w-0">
-        <p className="m-0 mb-1">{action === 'merge' ? 'Merge these features into one:' : 'Split this feature:'}</p>
+        <p className="m-0 mb-1">Merge these features into one:</p>
         <ul aria-label="Chosen features" className="m-0 flex list-disc flex-col gap-0.5 pl-5">
           {features.map((f) => (
             <li key={f.key} data-chosen={f.key} className="min-w-0 break-words">
@@ -122,8 +115,8 @@ export function ReshapeForm({
         <>
           <div className="flex min-w-0 flex-col gap-1">
             <label htmlFor={`${ids}-text`}>
-              {TEXT_LABELS[action]}
-              {action === 'merge' && <span className="text-muted-foreground"> (optional)</span>}
+              {TEXT_LABEL}
+              <span className="text-muted-foreground"> (optional)</span>
             </label>
             <textarea
               id={`${ids}-text`}
@@ -131,13 +124,12 @@ export function ReshapeForm({
               value={text}
               onChange={(e) => setText(e.target.value)}
               rows={5}
-              required={action === 'split'}
               className={field}
             />
           </div>
           <div className="flex flex-wrap gap-2">
-            <button ref={sendButton} type="submit" disabled={sending || blank} className={button}>
-              {SUBMIT_LABELS[action]}
+            <button ref={sendButton} type="submit" disabled={sending} className={button}>
+              {SUBMIT_LABEL}
             </button>
             <button type="button" onClick={onCancel} className={button}>
               Cancel

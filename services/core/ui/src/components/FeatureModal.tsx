@@ -4,8 +4,7 @@ import { readFeature, type FeatureCause, type FeatureDetail, type FeatureState, 
 import { refusalText } from '../platform/library';
 import { onWorkItemChanged } from '../platform/workItems';
 import { formatRoute, type Route } from '../route';
-import { reshapeable, shippedText, useReshapeContext } from '../views/FeaturesView';
-import { ReshapeForm } from './ReshapeForm';
+import { shippedText } from '../views/FeaturesView';
 import { button, FOCUSABLE, tokensText } from './WorkItemModal';
 
 type FeaturesRoute = Extract<Route, { view: 'features' }>;
@@ -112,44 +111,6 @@ function FeatureLinks({ label, field, features, featureLink }: { label: string; 
         </span>
       ))}
     </p>
-  );
-}
-
-/**
- * "Split feature" and its form (Reshape Features REQ-16), for a Planned feature that is not replaced and a person who may
- * request. The form opens inside the modal; the modal's Escape and focus rules stay as they are.
- */
-function Split({ feature, route }: { feature: FeatureDetail; route: FeaturesRoute }) {
-  const { project, mayRequest } = useReshapeContext();
-  const [open, setOpen] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
-  const back = useRef(false);
-  useEffect(() => {
-    if (!open && back.current) {
-      back.current = false;
-      opener.current?.focus();
-    }
-  }, [open]);
-  if (!mayRequest || project === null || !reshapeable(feature)) return null;
-  const close = () => {
-    back.current = true;
-    setOpen(false);
-  };
-  return open ? (
-    <ReshapeForm
-      action="split"
-      project={project}
-      features={[{ key: feature.key, name: feature.name }]}
-      taskLink={(id) => formatRoute({ ...route, item: id })}
-      onCancel={close}
-      onDone={close}
-    />
-  ) : (
-    <div>
-      <button ref={opener} type="button" onClick={() => setOpen(true)} className={button}>
-        Split feature
-      </button>
-    </div>
   );
 }
 
@@ -375,8 +336,6 @@ export function FeatureModal({ featureKey, route, covered, onClose }: { featureK
           </div>
         )}
         {feature !== null && <Details feature={feature} route={route} />}
-        {/* Keyed by the feature, so a link to another feature closes an open form and its request's id. */}
-        {feature !== null && <Split key={feature.key} feature={feature} route={route} />}
       </div>
     </div>
   );
