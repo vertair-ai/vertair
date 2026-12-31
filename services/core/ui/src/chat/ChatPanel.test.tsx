@@ -118,6 +118,14 @@ describe('the Chat panel (REQ-01)', () => {
     expect(prompt.querySelector('.cm-content')).toBeNull();
   });
 
+  it('draws a web address in a reply as a link that a click opens', async () => {
+    const env = await setup();
+    const session = await startAndOpen(env);
+    act(() => env.chat.emit(session.sessionId, { type: 'text', text: 'See [the guide](https://example.com/guide).' }));
+    const log = screen.getByRole('log', { name: 'Conversation' });
+    expect(await within(log).findByRole('link', { name: 'the guide' })).toHaveAttribute('href', 'https://example.com/guide');
+  });
+
   it('a reply streamed in many quick chunks ends on its whole text in one editor view', async () => {
     const env = await setup();
     const session = await startAndOpen(env);
