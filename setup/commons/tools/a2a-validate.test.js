@@ -381,7 +381,7 @@ const FIELD_CASES = [
       payload.message.parts[1].data.operation = 'set_blocked';
       return payload;
     },
-    expect: /data\.operation must be one of comment\/reassign\/create_subtask\/create_work_item\/add_artifact_link\/create_person_task\/record_decision\/update_open_decision\/create_link, or absent for a plain progress note/,
+    expect: /data\.operation must be one of comment\/reassign\/create_subtask\/create_work_item\/add_artifact_link\/create_person_task\/record_decision\/update_open_decision\/create_link\/create_approval, or absent for a plain progress note/,
   },
   {
     id: 'a reference with no file',
@@ -798,8 +798,8 @@ test('row 9: an unreachable Redis exits non-zero within seconds instead of retry
 });
 
 // ---------------------------------------------------------------------------
-// PM Agents REQ-12, REQ-14, REQ-15, REQ-17, REQ-25 — the six operations the
-// gateway carries out for a PM Agent task are routed, and each is refused
+// PM Agents REQ-12, REQ-14, REQ-15, REQ-17, REQ-25; Decision and Approval
+// Types REQ-06 — the seven operations the gateway carries out for a PM Agent task are routed, and each is refused
 // before it is written when a field its gateway handler needs is missing.
 // ---------------------------------------------------------------------------
 
@@ -823,6 +823,11 @@ const PM_WELL_FORMED = {
   record_decision: () => pmPayload({ operation: 'record_decision', record: { id: 'r-1', question: 'q' } }),
   update_open_decision: () => pmPayload({ operation: 'update_open_decision', close: true }, 'Recorded.'),
   create_link: () => pmPayload({ operation: 'create_link', fromWorkItemId: 'check-1', toWorkItemId: 'pass-1', linkType: 'blocks' }),
+  // Decision and Approval Types REQ-06
+  create_approval: () => pmPayload({
+    operation: 'create_approval', assigneeUser: 'owner', artifactId: 'artifact-9', displayName: 'Approve the PRD',
+    allows: 'The build starts.', doesNotAllow: 'A release.',
+  }),
   // v8.2 (Story Foundry E6; Shovel Ready Audit Story Escalation 10)
   create_work_item_story: () => pmPayload({
     operation: 'create_work_item', type: 'story', displayName: 'REQ-04 Resolution', status: 'proposed',
@@ -863,6 +868,15 @@ test('PM Agents: each new operation is refused, naming the field, when its gatew
     [pmPayload({ operation: 'record_decision', record: 'not an object' }), /data\.record must be an object/],
     [pmPayload({ operation: 'update_open_decision' }), /non-empty text Part, the comment, for the "update_open_decision" operation/],
     [pmPayload({ operation: 'update_open_decision', close: 'yes' }, 'x'), /data\.close is present but is not true or false/],
+    // Decision and Approval Types REQ-06: each of the five fields is required.
+    ...['assigneeUser', 'artifactId', 'displayName', 'allows', 'doesNotAllow'].map(field => {
+      const data = {
+        operation: 'create_approval', assigneeUser: 'owner', artifactId: 'artifact-9', displayName: 'Approve',
+        allows: 'a', doesNotAllow: 'b',
+      };
+      delete data[field];
+      return [pmPayload(data), new RegExp(`data\\.${field} must be a non-empty string for the "create_approval" operation`)];
+    }),
   ];
   for (const [payload, expected] of cases) {
     await client.del(STREAM);

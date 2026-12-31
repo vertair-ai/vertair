@@ -373,6 +373,11 @@ comment, keyed on the dispatch (the arrival at `ready`, the triggering
 event's `messageId`, or `pipeline-retry:<id>:<build>`) so a redelivery posts
 it once; its status is left as it is, and nothing reaches an agent stream.
 
+**A person's work.** A work item of the type `decision` or `approval` starts
+no agent on any dispatch path, even when it names one. The check comes before
+every other: the item is not held, admitted or commented on, and one log line
+says so (Decision and Approval Types REQ-10).
+
 **Admission.** The admission gate (`admission.js`, Dispatch Admission) decides whether a dispatch is sent now or held. It checks the first two cases below before the agent's definition is resolved, and the third after it. It holds the work item in three cases, checked in this order:
 
 1. **A blocker is not `done`.** This rule applies on every dispatch path. An item at `ready` that is not in flight, and whose blocker is `cancelled` or `failed`, is not held: it moves to `needs-clarification`, with one comment that says so.
@@ -504,7 +509,7 @@ its own `ready` event.
 assignee is a PM Agent must carry `message.metadata.sessionId`; one that does
 not is refused (`invalid`) and nothing is written. Every write it makes names
 `<agentId>:<sessionId>` as actor and as comment author (PM Agents REQ-19).
-Six more operations are carried out for such a Task only; from any other
+Seven more operations are carried out for such a Task only; from any other
 Task each is refused as an unsupported operation:
 
 - **Create Work Item** — `create_work_item` (`type`, `parentId`,
@@ -534,6 +539,13 @@ Task each is refused as an unsupported operation:
   `linkType`). Publishes a `createLink` command with the PM Agent as actor;
   Core applies it once per item pair and type (Shovel Ready Audit Story
   REQ-01).
+- **Create Approval** — `create_approval` (`assigneeUser`, `artifactId`,
+  `displayName`, `allows`, `doesNotAllow`). Publishes one `createApproval`
+  command with the PM Agent as actor and the Task's own work item as
+  `workItemId`. Its input is the approval's id, minted once per gateway
+  message, the Task's project, `assignee`, `document`, `title`, `allows` and
+  `doesNotAllow`; Core checks the person and the document (Decision and
+  Approval Types REQ-06).
 
 A PM Agent task that reports `completed` without a `pull-request` artifact is
 moved to `done` once every child it has in `core` is `done` and every
@@ -653,7 +665,7 @@ Envelope `kind: "gateway_operation"`. `payload` is one A2A submission:
     "metadata": { "sessionId": "<agent-session-id>" },
     "parts": [
       { "kind": "text", "text": "<human-readable content>" },
-      { "kind": "data", "data": { "operation": "comment | reassign | create_subtask | create_work_item | add_artifact_link | create_person_task | record_decision | update_open_decision | create_link" } }
+      { "kind": "data", "data": { "operation": "comment | reassign | create_subtask | create_work_item | add_artifact_link | create_person_task | record_decision | update_open_decision | create_link | create_approval" } }
     ]
   },
   "artifacts": [
@@ -691,6 +703,7 @@ what to do:
 | `working` | `record_decision` (`data.record`) | PM Agent Task only: publish the decision record |
 | `working` | `update_open_decision` (text Part — required; `data.close` — optional) | PM Agent Task only: comment on the open decision the Task records and, with `close: true`, move it to `done` |
 | `working` | `create_link` (`data.fromWorkItemId`, `data.toWorkItemId`, `data.linkType`) | PM Agent Task only: link the two work items |
+| `working` | `create_approval` (`data.assigneeUser`, `data.artifactId`, `data.displayName`, `data.allows`, `data.doesNotAllow` — all required) | PM Agent Task only: ask the person for an approval of the document |
 | `working` | *(none)* | Plain progress comment (the text Part is posted as-is) |
 | `working` | any other value | Refused: a comment naming the unsupported operation and the ones that are supported, and the ticket is left Blocked |
 | `input-required` / `auth-required` | *(none — state carries the meaning)* | Set Blocked field + comment |

@@ -339,6 +339,30 @@ const OPERATIONS = {
     },
   },
 
+  // PM Agents only (Decision and Approval Types REQ-06): ask a person for an
+  // approval of one registered document. The gateway mints the approval's id.
+  'create-approval': {
+    summary: 'PM Agents only: ask the person --user to approve the document --artifact; --allows and --does-not-allow say what an approval allows and does not allow.',
+    state: 'working',
+    flags: {
+      ...TEXT,
+      user: { type: 'string' },
+      artifact: { type: 'string' },
+      'display-name': { type: 'string' },
+      allows: { type: 'string' },
+      'does-not-allow': { type: 'string' },
+    },
+    required: ['user', 'artifact', 'display-name', 'allows', 'does-not-allow'],
+    data: args => ({
+      operation: 'create_approval',
+      assigneeUser: args.user,
+      artifactId: args.artifact,
+      displayName: args['display-name'],
+      allows: args.allows,
+      doesNotAllow: args['does-not-allow'],
+    }),
+  },
+
   completed: {
     summary: 'Your work on this task is done. Add --pull-request when you opened one.',
     state: 'completed',

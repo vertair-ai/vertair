@@ -24,7 +24,7 @@ export const scriptTools: ScriptTool[] = [
   {
     name: 'a2a-submit',
     description:
-      'Submits to the gateway: every gateway operation (comment, progress, input-required, auth-required, reassign, create-subtask, create-work-item, add-artifact-link, create-link, create-person-task, record-decision, update-open-decision, completed, failed, canceled, rejected), one operation per call, its fields given as flags.',
+      'Submits to the gateway: every gateway operation (comment, progress, input-required, auth-required, reassign, create-subtask, create-work-item, add-artifact-link, create-link, create-person-task, record-decision, update-open-decision, create-approval, completed, failed, canceled, rejected), one operation per call, its fields given as flags.',
     script: 'setup/commons/tools/a2a-submit.js',
   },
   {

@@ -847,6 +847,16 @@ const PM_CASES = [
     text: 'Re-presented as a new open decision.',
     data: { operation: 'update_open_decision' },
   },
+  // Decision and Approval Types REQ-06
+  {
+    name: 'create-approval',
+    args: ['create-approval', '--user', 'owner', '--artifact', 'artifact-9', '--display-name', 'Approve the PRD',
+      '--allows', 'The build of the release starts.', '--does-not-allow', 'A release to production.'],
+    data: {
+      operation: 'create_approval', assigneeUser: 'owner', artifactId: 'artifact-9', displayName: 'Approve the PRD',
+      allows: 'The build of the release starts.', doesNotAllow: 'A release to production.',
+    },
+  },
 ];
 
 for (const testCase of PM_CASES) {
@@ -877,6 +887,13 @@ test('PM Agents: each operation refuses a request missing what it needs, and pub
     [['record-decision', '--record', '[1,2]'], /--record is a JSON object/],
     [['update-open-decision', '--close', 'true'], /--text is required/],
     [['update-open-decision', '--text', 'x', '--close', 'yes'], /--close is "true" or "false"/],
+    // Decision and Approval Types REQ-06: each of the five flags is required.
+    ...['user', 'artifact', 'display-name', 'allows', 'does-not-allow'].map(flag => {
+      const flags = { user: 'owner', artifact: 'artifact-9', 'display-name': 'Approve', allows: 'a', 'does-not-allow': 'b' };
+      delete flags[flag];
+      return [['create-approval', ...Object.entries(flags).flatMap(([name, value]) => [`--${name}`, value])],
+        new RegExp(`--${flag} is required`)];
+    }),
   ];
   for (const [args, expected] of refusals) {
     await client.del(STREAM);
@@ -890,7 +907,7 @@ test('PM Agents: each operation refuses a request missing what it needs, and pub
 test('PM Agents: the usage text names each new operation', async () => {
   const result = await submit(newDispatch(), ['help']);
   assert.equal(result.code, 0, result.stderr);
-  for (const operation of ['create-work-item', 'add-artifact-link', 'create-person-task', 'record-decision', 'update-open-decision', 'create-link']) {
+  for (const operation of ['create-work-item', 'add-artifact-link', 'create-person-task', 'record-decision', 'update-open-decision', 'create-link', 'create-approval']) {
     assert.match(result.stdout, new RegExp(`\\n  ${operation}  \\(state: working\\)`), `${operation} is missing from the usage text`);
   }
 });

@@ -560,6 +560,9 @@ async function reportVersionChanges(full, configuration, refusalKey) {
 // when the task must wait (Dispatch Admission REQ-05). The third argument is
 // the attempt: { path, dispatchId, evidence }. In order:
 //
+//  - a decision or an approval is a person's work: no agent starts for it, on
+//    any path, even when it still names an agent. It is not held, admitted or
+//    commented on (Decision and Approval Types REQ-10);
 //  - a cancelled item is dispatched on no path and is not held;
 //  - a hold of the item from a status it has left is removed (REQ-08);
 //  - the assignee's index entry; an agent no installed module offers is
@@ -592,7 +595,15 @@ async function prepareDispatch(full, refusalKey, attempt) {
   return prepared;
 }
 
+// The types whose items are a person's work and start no agent (Decision and
+// Approval Types REQ-10).
+const PERSON_ONLY_TYPES = ['decision', 'approval'];
+
 async function passGate(full, refusalKey, attempt) {
+  if (PERSON_ONLY_TYPES.includes(full.type)) {
+    console.log(`[dispatch] ${full.id} is a ${full.type}, a person's work — no agent is dispatched (${attempt.path})`);
+    return null;
+  }
   if (admission.isCancelled(full)) {
     console.log(`[dispatch] ${full.id} is cancelled — not dispatched (${attempt.path})`);
     return null;

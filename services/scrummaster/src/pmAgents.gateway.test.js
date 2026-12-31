@@ -409,6 +409,8 @@ const PM_OPERATIONS = {
   record_decision: op({ operation: 'record_decision', record: { id: 'd-1', question: 'q' } }),
   update_open_decision: op({ operation: 'update_open_decision' }, 'Recorded.'),
   create_link: op({ operation: 'create_link', fromWorkItemId: 'check-1', toWorkItemId: 'pass-1', linkType: 'blocks' }),
+  // Decision and Approval Types REQ-06
+  create_approval: op({ operation: 'create_approval', assigneeUser: 'owner', artifactId: 'art-9', displayName: 'Approve the PRD', allows: 'The build starts.', doesNotAllow: 'A release.' }),
 };
 
 test('REQ-25: each PM operation from an agent that is not a PM Agent creates nothing, and the comment lists every supported operation', async (t) => {
@@ -420,7 +422,7 @@ test('REQ-25: each PM operation from an agent that is not a PM Agent creates not
     assert.equal(out.commands[1].payload.status, 'needs-clarification');
     const body = out.commands[0].payload.body;
     assert.match(body, new RegExp(`Cannot carry out the requested operation "${name}"`));
-    assert.match(body, /Supported operations are comment, reassign, create_subtask, create_work_item, add_artifact_link, create_person_task, record_decision, update_open_decision and create_link \(the last six from a PM Agent task only\)\./);
+    assert.match(body, /Supported operations are comment, reassign, create_subtask, create_work_item, add_artifact_link, create_person_task, record_decision, update_open_decision, create_link and create_approval \(the last seven from a PM Agent task only\)\./);
     t.mock.restoreAll();
   }
 });
@@ -547,6 +549,62 @@ test('REQ-12: a redelivered create_person_task sends the same ids', async (t) =>
   assert.equal(affects.length, 1);
   assert.equal(affects[0][0].toWorkItemId, 'p');
   assert.equal(affects[0][1].dedupeKey, `${env.messageId}:affects-link`);
+});
+
+// ---------------------------------------------------------------------------
+// Decision and Approval Types REQ-06 — a PM Agent asks a person for an approval
+// ---------------------------------------------------------------------------
+
+test('Decision and Approval Types REQ-06: create_approval publishes one createApproval command with the seven keys, and a redelivery publishes the same one', async (t) => {
+  const env = envelope({ parts: PM_OPERATIONS.create_approval });
+  const fakeRedis = fakeRedisClient();
+  const runs = [];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    registerTask('pm-adjudicating-agent');
+    const out = harness(t, { assignee: 'pm-adjudicating-agent', fakeRedis });
+    const outcome = await handleA2ASubmission(env, PROJECT);
+    assert.deepEqual(Object.keys(outcome), ['approvalId']);
+    const approvals = commandsOf(out, 'createApproval');
+    assert.equal(approvals.length, 1, 'one createApproval per delivery');
+    assert.deepEqual(out.commands.map(c => c.payload.command), ['createApproval'], 'nothing else is published');
+    const [command] = approvals;
+    assert.equal(command.project, PROJECT);
+    assert.deepEqual(command.payload, {
+      command: 'createApproval',
+      actor: `pm-adjudicating-agent:${SESSION}`,
+      workItemId: WORK_ITEM_ID,
+      input: {
+        id: outcome.approvalId,
+        project: PROJECT,
+        assignee: 'owner',
+        document: 'art-9',
+        title: 'Approve the PRD',
+        allows: 'The build starts.',
+        doesNotAllow: 'A release.',
+      },
+    });
+    assert.deepEqual(command.opts, { dedupeKey: `${env.messageId}:create-approval` });
+    runs.push(command);
+    t.mock.restoreAll();
+  }
+  assert.deepEqual(runs[1], runs[0], 'the redelivery sends the same id under the same dedupe key, so Core creates one approval');
+});
+
+test('Decision and Approval Types REQ-06: create_approval missing a field is reported on the task, which is flagged, and creates nothing', async (t) => {
+  const full = { operation: 'create_approval', assigneeUser: 'owner', artifactId: 'art-9', displayName: 'D', allows: 'a', doesNotAllow: 'b' };
+  for (const field of ['assigneeUser', 'artifactId', 'displayName', 'allows', 'doesNotAllow']) {
+    for (const value of [undefined, '   ']) {
+      const data = { ...full, [field]: value };
+      if (value === undefined) delete data[field];
+      registerTask('pm-adjudicating-agent');
+      const out = harness(t, { assignee: 'pm-adjudicating-agent' });
+      assert.equal(await handleA2ASubmission(envelope({ parts: op(data) }), PROJECT), null, field);
+      assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus'], field);
+      assert.equal(out.commands[1].payload.status, 'needs-clarification');
+      assert.match(out.commands[0].payload.body, new RegExp(`Cannot create_approval — the request is missing ${field}\\.`));
+      t.mock.restoreAll();
+    }
+  }
 });
 
 test('REQ-15: record_decision forwards the decision record\'s fields as one recordDecision command, actor the PM Agent', async (t) => {
