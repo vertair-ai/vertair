@@ -183,7 +183,8 @@ def test_req02_an_open_decision_has_no_choices_and_a_closed_one_has_them(lib):
     set_status(decision, 'cancelled')
     body = body_of(alice, decision)
     assert body['decision'] == 'closed'
-    assert body['choices'] == work_item_choices(PROJECT, 'task')
+    # Decision and Approval Types REQ-10: a decision takes no agent.
+    assert body['choices'] == work_item_choices(PROJECT, 'decision') and body['choices']['agents'] == []
 
 
 def test_req02_core_accepts_every_offered_status_agent_and_person(lib):

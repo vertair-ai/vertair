@@ -104,6 +104,7 @@ def test_req03_a_story_answers_its_list_entry_with_its_comments_oldest_first(lib
             'linkTypes': ['blocks', 'relates-to'],
         },
         'tokens': {'sessions': [], 'item': NO_TOKENS, 'story': NO_TOKENS},
+        'approval': None,
     }
     assert body['history'] and not {'storyDetail', 'links', 'history', 'choices', 'tokens'} & set(entry)
     assert [(c['id'], c['work_item_id'], c['author'], c['body']) for c in comments] == [

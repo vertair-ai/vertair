@@ -28,7 +28,7 @@ when every value is equal.
 
 The refusals come in the order of REQ-03's table: the session
 (``library_view``), the permission, the body, the item, the open decision,
-the ``updatedAt`` comparison, ``story`` and ``feature`` for an item that is
+the approval (``IS_APPROVAL``), the ``updatedAt`` comparison, ``story`` and ``feature`` for an item that is
 not a story, the offered statuses, the offered feature
 (``FEATURE_NOT_OFFERED``, ``feature_refusal``), then the store. Each refusal with a code answers
 ``{"error": "<CODE>", "message": "<text>"}``.
@@ -46,8 +46,8 @@ its stored requirement stays. A refusal by the store leaves the
 so that an assignment already written, its history row and its event are
 taken back (REQ-03; the shape of ``library.prd_reviews.review``).
 
-The checks of the permission and of the open decision are functions of their
-own, because the link routes (REQ-06, REQ-07) make the same checks.
+The checks of the permission, of the open decision and of the approval are
+functions of their own, because the link routes (REQ-06, REQ-07) make the same checks.
 
 The link routes lock the rows of both items in one ``select_for_update()``
 query ordered by id, before their other checks, so that two people at the
@@ -138,6 +138,14 @@ def check_not_open_decision(item: WorkItem, tasks: list[WorkItem]) -> None:
     if decision_state.decision_state(item, tasks) == decision_state.OPEN:
         raise Refused(409, 'OPEN_DECISION',
                       'This is an open decision. Answer it instead of changing it here.')
+
+
+def check_not_approval(item: WorkItem) -> None:
+    """Refuses 409 ``IS_APPROVAL`` for an approval, open or closed (Decision
+    and Approval Types REQ-09): only its assignee's answer changes it
+    (``library.approvals``). Another item may still link to it."""
+    if item.type == store.APPROVAL_TYPE:
+        raise Refused(409, 'IS_APPROVAL', 'This is an approval. Its assignee approves it or sends it back.')
 
 
 # ---------------------------------------------- value checks the create shares
@@ -320,6 +328,7 @@ def _change(request, caller, work_item_id) -> JsonResponse:
     if item is None:
         return _not_found()
     check_not_open_decision(item, tasks)
+    check_not_approval(item)
     # REQ-04: under the lock, the text against the text the read gives.
     if body[UPDATED_AT] != serialize_work_item(item)['updated_at']:
         raise Refused(409, 'ITEM_CHANGED',
@@ -421,6 +430,7 @@ def _lock_tasks_and_check_decision(item: WorkItem) -> list[WorkItem]:
     then the open decision is refused."""
     tasks = decision_state.record_tasks(item.id, lock=True)
     check_not_open_decision(item, tasks)
+    check_not_approval(item)
     return tasks
 
 

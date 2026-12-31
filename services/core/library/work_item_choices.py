@@ -15,7 +15,8 @@ Each list comes from the source Core's own validation uses:
   status for a release, every status whose baseline is ``done`` for a story,
   custom ones included, and none for any other type;
 - ``agents``: ``registry.get_installed_project_agents``, the list
-  ``assignment.validate_assignment`` accepts;
+  ``assignment.validate_assignment`` accepts; none for a decision, which is
+  a person's work and takes no agent (Decision and Approval Types REQ-10);
 - ``people``: the usernames of the active members of the group
   ``assignable-users``, by name, the people ``assignment.validate_assignment``
   accepts;
@@ -26,7 +27,7 @@ from __future__ import annotations
 
 from django.contrib.auth import get_user_model
 
-from workitems import assignment, project_config, registry, status_vocabulary
+from workitems import assignment, project_config, registry, status_vocabulary, store
 
 RELEASE = 'release'
 STORY = 'story'
@@ -59,7 +60,7 @@ def work_item_choices(project: str, item_type: str) -> dict:
 
     return {
         'statuses': _statuses(project, item_type),
-        'agents': registry.get_installed_project_agents(project),
+        'agents': [] if item_type == store.DECISION_TYPE else registry.get_installed_project_agents(project),
         'people': _people(),
         'linkTypes': list(AFFECTS_LINKS),
     }

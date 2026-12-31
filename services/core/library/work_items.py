@@ -13,8 +13,9 @@ A person's work-item calls through the library API:
                                       ``library.prd_reviews``)
 
 The single read also gives the item's ``storyDetail``, ``links``, ``history``
-and ``choices`` (Act on a Work Item REQ-01, REQ-02) and ``tokens`` (Build Cost
-Telemetry REQ-03, ``workitems.token_totals``); the list does not.
+and ``choices`` (Act on a Work Item REQ-01, REQ-02), ``tokens`` (Build Cost
+Telemetry REQ-03, ``workitems.token_totals``) and ``approval`` (Decision and
+Approval Types REQ-11); the list does not, and it opens no document.
 
 Each is authenticated as every library API call is (``library.auth``): a
 person's session holding ``artifacts.change_artifact``, else 401 with
@@ -41,7 +42,8 @@ from artifacts.models import FEATURE_TYPE, PRD_TYPE, SOURCE_GIT, Artifact
 from artifacts.storage import GIT_DIR
 from workitems import parking, readstore, store, token_totals
 from workitems.models import (
-    WorkItem, WorkItemComment, WorkItemHistory, WorkItemLink, WorkItemSpecificationLink, WorkItemStoryDetail,
+    WorkItem, WorkItemApproval, WorkItemComment, WorkItemHistory, WorkItemLink, WorkItemSpecificationLink,
+    WorkItemStoryDetail,
 )
 from workitems.serializers import serialize_comment, serialize_history, serialize_story_detail, serialize_work_item
 from workitems.write_gate import Origins, WriteGateRejectedError
@@ -54,6 +56,11 @@ from .work_item_choices import work_item_choices
 FILTERS = {'project': 'project', 'type': 'type', 'status': 'status'}
 ASSIGNEE_ME = 'me'
 COMMENT_KEYS = {'body'}
+# The states of an approval's card (Decision and Approval Types REQ-11); the
+# other two are ``WorkItemApproval``'s outcomes.
+APPROVAL_OPEN = 'open'
+APPROVAL_CHANGED = 'changed'
+APPROVAL_CLOSED = 'closed'
 
 
 def _document(artifact: Artifact) -> dict:
@@ -177,6 +184,47 @@ def _links(item) -> list[dict]:
     return out
 
 
+def approval_body(item, caller) -> dict | None:
+    """Decision and Approval Types REQ-11: the key ``approval`` of the single
+    read, null for an item that is not an approval. Only an unanswered open
+    approval computes whether its document has changed, so a later edit
+    alters no answered card. Read without a lock: the answer decides again
+    under its locks (REQ-08). The list read never calls this.
+
+    ``library.approvals`` imports ``library.decisions``, which imports this
+    module at its top, so it is imported here, at the time of a call."""
+    if item.type != store.APPROVAL_TYPE:
+        return None
+    from . import approvals  # it reaches this module through ``decisions``
+
+    record = WorkItemApproval.objects.filter(work_item_id=item.id).first()
+    if record is None:
+        return None
+    if record.outcome is not None:
+        state = record.outcome
+    elif approvals._is_closed(item, record):
+        state = APPROVAL_CLOSED
+    else:
+        state = APPROVAL_CHANGED if approvals.has_changed(record) else APPROVAL_OPEN
+    assignee = item.assignee_user.get_username() if item.assignee_user_id is not None else None
+    is_assignee = assignee is not None and caller.username == assignee
+    return {
+        'document': {'id': str(record.artifact_id), 'path': record.document_path},
+        'documentExists': approvals.document_exists(record),
+        'version': {'commit': record.commit, 'sha256': record.sha256},
+        'allows': record.allows,
+        'doesNotAllow': record.does_not_allow,
+        'requestedBy': record.requested_by,
+        'requestedAt': record.requested_at.isoformat(),
+        'state': state,
+        'mayApprove': is_assignee and state == APPROVAL_OPEN,
+        'maySendBack': is_assignee and state in (APPROVAL_OPEN, APPROVAL_CHANGED),
+        'answeredBy': record.answered_by,
+        'answeredAt': record.answered_at.isoformat() if record.answered_at is not None else None,
+        'sentence': record.sentence,
+    }
+
+
 def work_item_body(item, caller) -> dict:
     """The single read's answer, also the answer of a PRD review
     (``library.prd_reviews``). ``prdReview`` is New PRD REQ-05's;
@@ -186,7 +234,9 @@ def work_item_body(item, caller) -> dict:
     ``choices`` is null for an open decision. ``tokens`` is Build Cost
     Telemetry REQ-03's: the item's totals, and a story's, computed now
     (``workitems.token_totals.item_tokens``). The answers of a created,
-    changed or reviewed item are this body too, so they carry it as well."""
+    changed or reviewed item are this body too, so they carry it as well.
+    ``approval`` is Decision and Approval Types REQ-11's (``approval_body``);
+    an approval has no ``choices``."""
     tasks = decision_state.record_tasks(item.id)
     comments = WorkItemComment.objects.filter(work_item_id=item.id).order_by('created_at', 'id')
     story_detail = WorkItemStoryDetail.objects.filter(work_item_id=item.id).first()
@@ -202,8 +252,10 @@ def work_item_body(item, caller) -> dict:
         'storyDetail': serialize_story_detail(story_detail),
         'links': _links(item),
         'history': [serialize_history(row) for row in history],
-        'choices': None if decision == decision_state.OPEN else work_item_choices(item.project, item.type),
+        'choices': (None if decision == decision_state.OPEN or item.type == store.APPROVAL_TYPE
+                    else work_item_choices(item.project, item.type)),
         'tokens': token_totals.item_tokens(item),
+        'approval': approval_body(item, caller),
     }
 
 
