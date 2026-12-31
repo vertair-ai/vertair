@@ -474,6 +474,23 @@ The fill sets Delivered only for a specification that has no status, is not repl
 
 The report starts with `linked <number>` and one line for each story, and goes on with `delivered <number>` and one line for each specification. A dry run ends with "dry run: nothing was written; run again with --apply to write". A second run with `--apply` changes nothing.
 
+### Upgrading to decision and approval types
+
+This release gives each decision the type `decision`, and it adds approvals; see [Approving a document](#approving-a-document). Its migration gives the type to the decisions that exist. Then run this command once, after the new release is up:
+
+```bash
+docker exec core-api python manage.py type_decisions
+```
+
+It gives the type to a decision that the earlier release completed while the upgrade ran. It prints the number of items that it changed, and normally prints 0. A second run changes nothing.
+
+**The way back.** Core's database needs no step. The earlier release runs with the new table. It finds a decision by its link, so the **Decisions** list, the card and the answers keep working. These limits hold:
+
+- A decision that the earlier release creates has the type `task`. After the next upgrade, run `type_decisions` again, and it gets its type.
+- The earlier release does not know the approval's card or its guard. An open approval looks like a task there, and a person can close it with a status change. The new release then says "This item was closed without an answer. Nothing was approved." An answered approval keeps its record.
+- The earlier release rejects a request for an approval that waits in the queue, and creates nothing. The agent asks again after the next upgrade.
+- Do not connect a project to the external tracker while the earlier release runs. Its command would send a decision with the issue type "Decision".
+
 ---
 
 ## Running Vertair behind a reverse proxy
@@ -1033,6 +1050,7 @@ In every other case Core creates no task. It also creates none:
 ## Answering decisions
 
 A decision is a question that an agent or a manager puts to a person, with numbered options.
+A decision is a work item of its own type, `decision`. The **Type** filter of the **Tasks** view finds decisions by that type. Vertair starts no agent for a decision, and the modal offers no agent for it. The task that carries the answer on to an agent stays a `task`.
 The **Decisions** view, in the header beside **Tasks**, lists the open decisions. Open one to see its card.
 
 Each decision has a number, shown on its card as **Decision 7**, for example.
@@ -1091,6 +1109,67 @@ This holds for **Blocks** and for **Relates to**. The answer to a decision that 
 Your own answer, sent with **Submit** under **Other**, shows **Mark done** too.
 An answer that chose **Need more info**, or a comment that is neither an option nor your own answer, gives no **Mark done**. Neither does a decision with no answer yet.
 If Core refuses the close, its reason shows beside the button.
+
+---
+
+## Approving a document
+
+An approval asks one person to approve one version of one document in the library. A session or a PM Agent asks for it and names the person. The approval is a work item of the type `approval`.
+
+The **Type** filter of the **Tasks** view finds your approvals. The **Decisions** list shows no approval. Click an approval to open it in its modal.
+
+### What the card shows
+
+The modal shows the approval's card under the heading **Approval**, in the place of the description. The history, the links and the comments stay. The modal offers no control for the status, the agent, the person or the links.
+
+The card shows, in this order:
+
+1. **Document**: the document's path, as a link that opens the document. When the document is no longer in the library, the path is plain text, with "This document is no longer in the library."
+2. **Version**: the first 10 characters of the commit that the approval is for.
+3. **Asked by**, with the name of who asked and the time.
+4. **This approval allows**: what an approval allows, as the one who asked wrote it.
+5. **This approval does not allow**: what it does not allow, as the one who asked wrote it.
+6. The state of the approval, and the buttons.
+
+| State | What the card says | Buttons for the assignee |
+|---|---|---|
+| Open | Nothing | **Approve**, **Send back** |
+| Changed | "The document has changed since this approval was requested. It cannot be approved. Send it back, and ask for a new approval." | **Send back** |
+| Approved | "Approved by <name>, <time>. Version <commit>." | None |
+| Sent back | "Sent back by <name>, <time>." and the sentence that was sent, below it | None |
+| Closed | "This item was closed without an answer. Nothing was approved." | None |
+
+### The two buttons
+
+**Approve** sends at once. No second question follows. The approval closes as `done`, and an item that waits for it can start.
+
+**Send back** opens a form with the box **What is wrong?**, and the cursor is in the box. Write what is wrong, and click **Send back** under the box. An empty box sends nothing, and the form says "Write what is wrong." **Cancel** closes the form, and the cursor goes back to the first **Send back**. A sent-back approval closes as `cancelled`, and an item that waits for it does not start.
+
+While an answer is sent, every button is disabled, and a second click sends nothing. After the answer, the card shows the new state.
+
+If Core refuses the answer, the card shows Core's reason and keeps the text you wrote. If the answer is lost on the way, the card reads the item again and says "The approval may or may not have been answered. The item was read again."
+
+An answer does not change the document, its status or the library. Nothing else happens by itself after an answer. The session or the agent that asked reads the answer and acts on it.
+
+### A changed document
+
+An approval is for the version that the card names. When the document's content changes after the request, the approval cannot be approved. Every change counts, even a change of only spaces. The card then says "The document has changed since this approval was requested. It cannot be approved. Send it back, and ask for a new approval." It offers only **Send back**.
+
+A document can also change while the card is open. **Approve** is then refused with Core's reason, the card reads the item again, and **Approve** goes away.
+
+### Who can answer
+
+Only the approval's assignee can answer it. This holds for an administrator too. Anyone else sees no button, and the card says "Only <assignee> can answer this approval."
+
+An admin can give the approval to another person. The new assignee then answers it. An approval always has a person.
+
+### A status change approves nothing
+
+Only **Approve** approves. The status of an approval cannot be changed by hand, not in the modal, not in the admin and not through the API. An approval cannot be deleted either. To close a wrong request, its assignee sends it back.
+
+A comment on an approval answers nothing.
+
+An earlier release does not know approvals, and there a person can close an open approval with a status change. That approves nothing. This release shows such an approval as "This item was closed without an answer. Nothing was approved." See [Upgrading to decision and approval types](#upgrading-to-decision-and-approval-types).
 
 ---
 
