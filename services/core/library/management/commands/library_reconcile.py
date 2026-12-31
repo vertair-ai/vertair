@@ -26,6 +26,12 @@ commit of ``main`` that pass started from. The first pass after a start, and
 ``--once``, read every document. A repository with no commit on ``main`` yet
 has nothing to read and is skipped.
 
+A repository that git cannot read (``rev-parse`` fails other than by finding
+no commit on ``main``) does not stop the pass: its error is logged with its
+name, its documents are not read, and the other repositories are. The pass
+then raises the first such error, so it is reported as failed and ``--once``
+exits with it; ``seen`` keeps the repositories that were read.
+
 This is also how a merge whose database write failed after its commit is
 announced (``coreNotified`` ``no``).
 """
@@ -55,8 +61,14 @@ def reconcile_pass(seen: dict[str, str] | None = None) -> tuple[int, int]:
     pass to finish without an error started from; a repository still at that
     commit is skipped and its documents are not counted as checked. The pass
     writes the commits it started from into ``seen`` only once it has gone
-    through every document. Without ``seen``, every document is read."""
+    through every document. Without ``seen``, every document is read.
+
+    A repository whose ``main`` git cannot read is logged and left out, and
+    the other repositories are read; once they are, and ``seen`` holds them,
+    the pass raises the first such error. A failed read of a document raises
+    at once and leaves ``seen`` as it was."""
     checked = announced = 0
+    unreadable: list[gitrepo.GitError] = []
     # name -> (the repository, the commit of main this pass started from), or
     # None for a repository the pass does not read.
     repos: dict[str, tuple[gitrepo.Repo, str] | None] = {}
@@ -66,7 +78,12 @@ def reconcile_pass(seen: dict[str, str] | None = None) -> tuple[int, int]:
             continue
         name, relative = parts
         if name not in repos:
-            repos[name] = _start_repo(name, seen)
+            try:
+                repos[name] = _start_repo(name, seen)
+            except gitrepo.GitError as error:
+                logger.error('%s: repository %s cannot be read: %s', ACTOR, name, error)
+                unreadable.append(error)
+                repos[name] = None
         entry = repos[name]
         if entry is None:
             continue
@@ -89,13 +106,16 @@ def reconcile_pass(seen: dict[str, str] | None = None) -> tuple[int, int]:
         logger.info('%s: %s is at %s', ACTOR, artifact.path, commit)
     if seen is not None:
         seen.update({name: entry[1] for name, entry in repos.items() if entry is not None})
+    if unreadable:
+        raise unreadable[0]
     return checked, announced
 
 
 def _start_repo(name: str, seen: dict[str, str] | None) -> tuple[gitrepo.Repo, str] | None:
     """The repository and the commit of its ``main`` now, or None when the
     pass skips it: no such repository, no commit on ``main`` yet, or ``main``
-    where ``seen`` says the last finished pass found it."""
+    where ``seen`` says the last finished pass found it. Any other failure of
+    git raises its ``GitError``."""
     try:
         repo = gitrepo.Repo(name)
     except gitrepo.BadPath:
@@ -104,8 +124,12 @@ def _start_repo(name: str, seen: dict[str, str] | None) -> tuple[gitrepo.Repo, s
         return None
     try:
         main = repo.rev(gitrepo.MAIN_BRANCH)
-    except gitrepo.GitError:  # ``rev-parse --verify`` fails while main has no commit
-        return None
+    except gitrepo.GitError as error:
+        # ``rev-parse --verify --quiet`` exits 1 while main has no commit;
+        # any other exit (128 for a damaged repository) is a failure.
+        if error.returncode == 1:
+            return None
+        raise
     if not main or (seen is not None and seen.get(name) == main):
         return None
     return repo, main
