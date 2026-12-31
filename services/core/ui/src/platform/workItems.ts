@@ -224,9 +224,9 @@ export interface PrdReview {
   reshape?: ReshapeReview | null;
 }
 
-/** What Core says of a merge or a split in its review (Reshape Features REQ-07). Paths are as the library shows them. */
+/** What Core says of a merge in its review (Reshape Features REQ-07). Paths are as the library shows them. */
 export interface ReshapeReview {
-  action: 'merge' | 'split';
+  action: 'merge';
   /** Each feature of the request, in its order. `document` is null for a feature without a document. */
   features: { key: string; name: string; document: { id: string; path: string } | null }[];
   /** Each old specification without numbered requirements, which Core did not compare. `id` is null when Core knows none. */

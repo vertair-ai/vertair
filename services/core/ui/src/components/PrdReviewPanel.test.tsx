@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import type { PrdReview, ReshapeReview, WorkItem } from '../platform/workItems';
-import { mockApi, renderApp, RESHAPE_MERGE, RESHAPE_SPLIT } from '../testing/mockApi';
+import { mockApi, renderApp, RESHAPE_MERGE } from '../testing/mockApi';
 import { ACCEPT_CONFIRMATION, UNNUMBERED } from './PrdReviewPanel';
 
 /** New PRD REQ-05 and REQ-06, the interface halves: the review panel in the work item modal, against the mocked Core. */
@@ -271,11 +271,11 @@ describe('Reshape REQ-07: the parts of the panel', () => {
     expect(p.querySelector('[data-field="problem"]')).toBeNull();
   });
 
-  it('a split: what is asked and its one feature, with nothing left out', async () => {
-    setup({ documents: [NEW_DOC], reshape: RESHAPE_SPLIT });
+  it('a merge with nothing left out and every specification compared: the features and the new documents, and neither list', async () => {
+    feature({ leftOut: [], unnumbered: [] });
     const p = await ready();
-    expect(p.querySelector('[data-field="reshape-action"]')).toHaveTextContent('Asked: a split of this feature.');
-    expect(within(within(p).getByRole('list', { name: 'Features' })).getByRole('link', { name: 'Checkout' })).toBeInTheDocument();
+    expect(p.querySelector('[data-field="reshape-action"]')).toHaveTextContent('Asked: a merge of these features into one.');
+    expect(within(within(p).getByRole('list', { name: 'Features' })).getByRole('link', { name: 'Order history' })).toBeInTheDocument();
     expect(within(p).getByRole('list', { name: 'New documents' })).toBeInTheDocument();
     expect(within(p).queryByRole('list', { name: 'Requirements left out' })).toBeNull();
     expect(within(p).queryByRole('list', { name: 'Specifications not compared' })).toBeNull();

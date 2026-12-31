@@ -63,7 +63,7 @@ export interface MockOptions {
   feature?: (key: string) => FeatureDetail | undefined;
   /**
    * What `GET /api/prd-requests/projects` answers (New PRD REQ-01), which also says for which project a person may request a
-   * merge or a split (Reshape Features REQ-16). None when no list is given, so that no request control shows unless a test asks.
+   * merge (Reshape Features REQ-16). None when no list is given, so that no request control shows unless a test asks.
    */
   prdRequestProjects?: PrdRequestProject[];
   /**
@@ -184,9 +184,9 @@ let etagSeq = 0;
 const nextEtag = () => `"e${++etagSeq}"`;
 
 /**
- * Examples of `reshape` in a review (Reshape Features REQ-07), as Core gives it: a merge of two features into one, with a
- * requirement left out and an old specification without numbers, and a split of one feature with nothing left out. A test
- * puts one into `details[id].prdReview.reshape`; no review has one by default.
+ * An example of `reshape` in a review (Reshape Features REQ-07), as Core gives it: a merge of two features into one, with a
+ * requirement left out and an old specification without numbers. A test puts it into `details[id].prdReview.reshape`; no
+ * review has one by default.
  */
 export const RESHAPE_MERGE: ReshapeReview = {
   action: 'merge',
@@ -203,15 +203,6 @@ export const RESHAPE_MERGE: ReshapeReview = {
       passage: 'The history MUST offer a download of the shown orders.',
     },
   ],
-  mayAccept: true,
-  problem: null,
-};
-
-export const RESHAPE_SPLIT: ReshapeReview = {
-  action: 'split',
-  features: [{ key: '8c3f2e5a-4d6f-4a7b-8c1d-2e3f4a5b6c7d', name: 'Checkout', document: { id: '8c3f2e5a-4d6f-4a7b-8c1d-2e3f4a5b6c7d', path: 'vertair-source/strategy/prds/orders/features/checkout.md' } }],
-  unnumbered: [],
-  leftOut: [],
   mayAccept: true,
   problem: null,
 };

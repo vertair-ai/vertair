@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GateError } from '../platform/api';
 import { readFeatures, type Feature, type FeaturePrd, type FeatureState, type Features } from '../platform/features';
 import { refusalText } from '../platform/library';
@@ -25,34 +25,7 @@ const GROUPS: { state: FeatureState; label: string }[] = [
 const chosenButton = `${button.replace('bg-transparent', 'bg-inverse')} text-on-inverse`;
 const select = 'w-fit max-w-full rounded-control border border-border bg-surface-sunken px-2 py-1';
 
-/** What the feature modal needs of the view (Reshape Features REQ-16): the project shown, and whether the person may request. */
-export interface ReshapeContext {
-  project: string | null;
-  mayRequest: boolean;
-}
-
-const NO_CONTEXT: ReshapeContext = { project: null, mayRequest: false };
-let reshapeContext = NO_CONTEXT;
-const contextListeners = new Set<() => void>();
-
-function publishContext(next: ReshapeContext) {
-  if (next.project === reshapeContext.project && next.mayRequest === reshapeContext.mayRequest) return;
-  reshapeContext = next;
-  for (const l of contextListeners) l();
-}
-
-/** The project that the Features view shows and whether the person may request a merge or a split for it; for the feature modal. */
-export function useReshapeContext(): ReshapeContext {
-  return useSyncExternalStore(
-    (l) => {
-      contextListeners.add(l);
-      return () => void contextListeners.delete(l);
-    },
-    () => reshapeContext,
-  );
-}
-
-/** Whether a merge or a split may be requested for a feature: it is Planned and not replaced (REQ-16). */
+/** Whether a merge may be requested for a feature: it is Planned and not replaced (REQ-16). */
 export function reshapeable(f: Pick<Feature, 'state' | 'replaced'>): boolean {
   return f.state === 'planned' && !f.replaced;
 }
@@ -204,8 +177,6 @@ export function FeaturesView({ route, go }: { route: FeaturesRoute; go: (next: R
   const group: FeatureState = route.group ?? 'in-progress';
   const project = data?.project ?? null;
   const mayRequest = project !== null && allowed !== null && allowed.has(project);
-  useEffect(() => publishContext({ project, mayRequest }), [project, mayRequest]);
-  useEffect(() => () => publishContext(NO_CONTEXT), []);
   useEffect(() => {
     const target = focusNext.current;
     focusNext.current = null;
@@ -307,7 +278,6 @@ export function FeaturesView({ route, go }: { route: FeaturesRoute; go: (next: R
           {mayRequest && project !== null && chosen !== null && merging && (
             <div className="mb-4 min-w-0 max-w-[40rem]">
               <ReshapeForm
-                action="merge"
                 project={project}
                 features={chosenFeatures}
                 taskLink={(id) => formatRoute({ ...route, item: id })}

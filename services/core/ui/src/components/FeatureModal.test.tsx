@@ -363,87 +363,15 @@ describe('the link "Feature" in the work item modal (REQ-12)', () => {
   });
 });
 
-// Reshape Features REQ-16: "Split feature" and its form inside the modal.
-describe('splitting a feature (Reshape Features REQ-16)', () => {
-  const MAY = [{ project: 'vertair-source', folder: 'vertair-source/prds', repository: 'vertair-source', reason: null }];
-  const splitButton = (d: HTMLElement) => within(d).queryByRole('button', { name: 'Split feature' });
-
-  it('shows "Split feature" for a Planned feature that is not replaced, to a person who may request', async () => {
-    setup('#/features?open=row-5', { prdRequestProjects: MAY });
+// Reshape Features REQ-16 without the split: the product owner removed it, so the modal offers no split.
+describe('no split of a feature (Reshape Features REQ-16)', () => {
+  it('the modal of a planned feature shows no button whose name contains "Split", to a person who may request', async () => {
+    const MAY = [{ project: 'vertair-source', folder: 'vertair-source/prds', repository: 'vertair-source', reason: null }];
+    const { api } = setup('#/features?open=row-5', { prdRequestProjects: MAY });
     const d = await featureDialog('Nothing Started');
-    expect(await within(d).findByRole('button', { name: 'Split feature' })).toBeInTheDocument();
-  });
-
-  it('shows no "Split feature" for a feature in progress, a delivered or a replaced one, or to a person without the right', async () => {
-    const replacedPlanned = { ...seeded('row-5'), key: 'row-5', replaced: true };
-    for (const [hash, options, name] of [
-      ['#/features?open=row-3', { prdRequestProjects: MAY }, 'Features View'],
-      ['#/features?open=row-1', { prdRequestProjects: MAY }, 'All Stories Done'],
-      ['#/features?open=row-5', { prdRequestProjects: MAY, feature: () => featureDetail(replacedPlanned) }, 'Nothing Started'],
-      ['#/features?open=row-5', {}, 'Nothing Started'],
-      ['#/features?open=row-5', { prdRequestProjects: [{ ...MAY[0], reason: { error: 'AGENT_NOT_ENABLED', message: 'No.' } }] }, 'Nothing Started'],
-    ] as const) {
-      const { api } = setup(hash, options as MockOptions);
-      const d = await featureDialog(name);
-      await waitFor(() => expect(api.requests.some((r) => r.path === '/api/prd-requests/projects')).toBe(true));
-      await screen.findByRole('link', { name: 'Features View' });
-      expect(splitButton(d)).toBeNull();
-      document.body.innerHTML = '';
-    }
-  });
-
-  it('opens the form inside the modal, sends a split of the one feature, and links the drafting task over the same view', async () => {
-    const { api, user } = setup('#/features?open=row-5', { prdRequestProjects: MAY });
-    const d = await featureDialog('Nothing Started');
-    await user.click(await within(d).findByRole('button', { name: 'Split feature' }));
-    const form = within(d).getByRole('form', { name: 'Split feature' });
-    expect(within(form).getByRole('listitem')).toHaveTextContent('Nothing Started');
-    const text = within(form).getByRole('textbox', { name: 'How should it be divided?' });
-    expect(text).toHaveFocus();
-    expect(within(form).getByRole('button', { name: 'Request the split' })).toBeDisabled();
-    await user.type(text, 'By screen.');
-    await user.click(within(form).getByRole('button', { name: 'Request the split' }));
-    expect(await within(form).findByRole('status')).toHaveTextContent('The agent is drafting. You get a review task when it stops.');
-    const body = api.reshapeRequests[0];
-    expect(body).toEqual({ id: body.id, project: 'vertair-source', action: 'split', features: ['row-5'], text: 'By screen.' });
-    expect(within(form).getByRole('link', { name: 'Open the drafting task' })).toHaveAttribute('href', `#/features?open=row-5&item=${body.id}`);
-    // The form is not in the address.
-    expect(window.location.hash).toBe('#/features?open=row-5');
-  });
-
-  it('a refusal keeps the text; Cancel gives the focus back to "Split feature"', async () => {
-    const { user } = setup('#/features?open=row-5', {
-      prdRequestProjects: MAY,
-      reshape: () => ({ status: 409, body: { error: 'FEATURE_IN_REQUEST', message: 'Nothing Started is in another open request.', draftingTask: 'task-9' } }),
-    });
-    const d = await featureDialog('Nothing Started');
-    await user.click(await within(d).findByRole('button', { name: 'Split feature' }));
-    const form = within(d).getByRole('form', { name: 'Split feature' });
-    await user.type(within(form).getByRole('textbox'), 'In two.');
-    await user.click(within(form).getByRole('button', { name: 'Request the split' }));
-    const alert = await within(form).findByRole('alert');
-    expect(alert).toHaveTextContent('Nothing Started is in another open request.');
-    expect(within(alert).getByRole('link', { name: 'Open the drafting task' })).toHaveAttribute('href', '#/features?open=row-5&item=task-9');
-    expect(within(form).getByRole('textbox')).toHaveValue('In two.');
-    await user.click(within(form).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(api.requests.some((r) => r.path === '/api/prd-requests/projects')).toBe(true));
+    await screen.findByRole('link', { name: 'Features View' });
+    expect(within(d).queryAllByRole('button', { name: /split/i })).toEqual([]);
     expect(within(d).queryByRole('form')).toBeNull();
-    expect(within(d).getByRole('button', { name: 'Split feature' })).toHaveFocus();
-  });
-
-  it('with the form open, Tab stays inside the modal and Escape closes the modal as before', async () => {
-    const { user } = setup('#/features?open=row-5', { prdRequestProjects: MAY });
-    const d = await featureDialog('Nothing Started');
-    const split = await within(d).findByRole('button', { name: 'Split feature' });
-    split.focus();
-    await user.keyboard('{Enter}');
-    const form = within(d).getByRole('form', { name: 'Split feature' });
-    expect(within(form).getByRole('textbox')).toHaveFocus();
-    for (let i = 0; i < 12; i++) {
-      await user.tab();
-      expect(d.contains(document.activeElement)).toBe(true);
-    }
-    await user.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(window.location.hash).toBe('#/features');
   });
 });

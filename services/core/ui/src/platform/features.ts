@@ -103,8 +103,8 @@ export function readFeature(key: string): Promise<FeatureDetail> {
   return getJson<FeatureDetail>(`/api/features/${encodeURIComponent(key)}`);
 }
 
-/** What a person asks for (Reshape Features REQ-01): one new feature from several, or several from one. */
-export type ReshapeAction = 'merge' | 'split';
+/** What a person asks for (Reshape Features REQ-01): one new feature from several. A merge is the only action. */
+export type ReshapeAction = 'merge';
 
 /** The body of `POST /api/feature-requests` (Reshape Features REQ-01), with exactly these keys. */
 export interface ReshapeRequest {
@@ -113,9 +113,9 @@ export interface ReshapeRequest {
   /** The name of a project. */
   project: string;
   action: ReshapeAction;
-  /** The keys of the features. A merge has two or more different keys. A split has exactly one. */
+  /** The keys of the features: two or more different keys. */
   features: string[];
-  /** What the person wants. It may be empty for a merge. It must not be blank for a split. */
+  /** What the person wants. It may be empty. */
   text: string;
 }
 
@@ -125,7 +125,7 @@ export interface ReshapeAnswer {
   draftingTask: string;
 }
 
-/** Sends a request for a merge or a split. The same id with the same values answers the same items, so a request sent again creates nothing new. */
+/** Sends a request for a merge. The same id with the same values answers the same items, so a request sent again creates nothing new. */
 export function requestReshape(body: ReshapeRequest): Promise<ReshapeAnswer> {
   return postJson<ReshapeAnswer>('/api/feature-requests', body);
 }
