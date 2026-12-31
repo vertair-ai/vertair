@@ -132,10 +132,11 @@ function OutcomeDetails({ decision, options, closed, mine }: { decision: Decisio
 
 /**
  * The decision card (Decision Card REQ-04 … REQ-07), inside the work item modal: the decision as it was written, one
- * button for each option while the person may answer, and one more for an own answer (REQ-14), what became of the
- * answer, and the earlier comments. A click on an option sends it at once, with the text then in the box as its reason.
- * The one box sits beside its send button: after the last option, where it sends an own answer, or under the option
- * whose "Add a reason" moved it there, where it sends that option with the text as its reason.
+ * button for each option while the person may answer, and one more, "Other", for an own answer (REQ-14), what
+ * became of the answer, and the earlier comments. A click on an option sends it at once, with the text then in the box
+ * as its reason. No box shows at first. The one box sits above its send button: under "Other" once that is clicked,
+ * where "Submit" sends an own answer, or under the option whose "Add a reason" moved it there, where it sends that
+ * option with the text as its reason. "Cancel" beside either send button closes the box and clears its text.
  */
 export function DecisionCard({ item, username, version, onRefresh, onAnswered }: DecisionCardProps) {
   const [decision, setDecision] = useState<Decision | null>(null);
@@ -143,10 +144,13 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
   const [reason, setReason] = useState('');
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
-  // Where the one box is: after the last option (null), or under the option of that number.
-  const [place, setPlace] = useState<number | null>(null);
+  // Where the one box is: nowhere (null), under "Other" ('own'), or under the option of that number.
+  const [place, setPlace] = useState<number | 'own' | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const moved = useRef(false);
+  // Where the focus goes once the box is closed: "Other", or the "Add a reason" button of that option.
+  const back = useRef<'own' | number | null>(null);
+  const other = useRef<HTMLButtonElement>(null);
   const live = useRef(true);
   const latest = useRef(0);
   const busy = useRef(false);
@@ -185,16 +189,28 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
   const answerable = decision !== null && decision.outcome === 'open' && !closed && mine && options !== null;
   const blank = reason.trim() === '';
   const label = decision === null ? null : decisionLabel(decision);
-  // A place whose option is gone after a read puts the box back after the last option.
-  const under = place !== null && options?.some((o) => o.number === place) ? options.find((o) => o.number === place)! : null;
+  // A place whose option is gone after a read closes the box.
+  const under = typeof place === 'number' ? (options?.find((o) => o.number === place) ?? null) : null;
   const stopped = sending || readError !== null;
 
   /** Moves the box, with its text, and puts the focus in it. */
-  const move = (to: number | null) => {
+  const move = (to: number | 'own') => {
     moved.current = true;
     setPlace(to);
   };
+  /** Closes the box, clears its text and returns the focus to the control that opened it. */
+  const cancel = () => {
+    back.current = under === null ? 'own' : under.number;
+    setReason('');
+    setPlace(null);
+  };
   useLayoutEffect(() => {
+    if (back.current !== null) {
+      const to = back.current;
+      back.current = null;
+      (to === 'own' ? other.current : controls.current?.querySelector<HTMLElement>(`[data-add-reason="${to}"]`))?.focus();
+      return;
+    }
     if (!moved.current) return;
     moved.current = false;
     field.current?.focus();
@@ -318,13 +334,19 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
                   <div className="mt-2 flex w-full flex-col gap-2">
                     {box(o.needMoreInfo ? 'What is unclear' : `Your reason for option ${o.number}`)}
                     {/* No data-option: the option rows are counted by that attribute. */}
-                    <button type="button" disabled={stopped} onClick={(e) => void answer({ option: o.number, reason }, e.currentTarget)} className={CONTROL}>
-                      {o.needMoreInfo ? 'Send Need more info with this text' : `Send option ${o.number} with this reason`}
-                    </button>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={stopped} onClick={(e) => void answer({ option: o.number, reason }, e.currentTarget)} className={CONTROL}>
+                        {o.needMoreInfo ? 'Send Need more info with this text' : `Send option ${o.number} with this reason`}
+                      </button>
+                      <button type="button" disabled={stopped} onClick={cancel} className={CONTROL}>
+                        Cancel
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <button
                     type="button"
+                    data-add-reason={o.number}
                     disabled={stopped}
                     aria-label={o.needMoreInfo ? undefined : `Add a reason for option ${o.number}`}
                     onClick={() => move(o.number)}
@@ -336,30 +358,42 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
               </li>
             ))}
           </ul>
-          {under === null ? (
+          {/* No data-option: "Other" is no row of the table, and the option rows are counted by that attribute. */}
+          <button
+            ref={other}
+            type="button"
+            aria-expanded={place === 'own'}
+            disabled={stopped}
+            onClick={() => (place === 'own' ? field.current?.focus() : move('own'))}
+            className={`${CONTROL} self-start`}
+          >
+            Other
+          </button>
+          {place === 'own' && (
             <div className="flex flex-col gap-2">
-              {box('Or write your own answer')}
-              {/* No data-option: this is no row of the table, and the option rows are counted by that attribute. */}
-              <button
-                type="button"
-                data-own-answer=""
-                disabled={stopped || blank}
-                aria-describedby={blank ? ownHint : undefined}
-                onClick={(e) => void answer({ own: reason }, e.currentTarget)}
-                className={CONTROL}
-              >
-                Send my own answer
-              </button>
+              {box('Your answer')}
+              <div className="flex flex-wrap gap-2">
+                {/* No data-option here either. */}
+                <button
+                  type="button"
+                  data-own-answer=""
+                  disabled={stopped || blank}
+                  aria-describedby={blank ? ownHint : undefined}
+                  onClick={(e) => void answer({ own: reason }, e.currentTarget)}
+                  className={CONTROL}
+                >
+                  Submit
+                </button>
+                <button type="button" disabled={stopped} onClick={cancel} className={CONTROL}>
+                  Cancel
+                </button>
+              </div>
               {blank && (
                 <p id={ownHint} className="m-0 -mt-1 text-[13px] text-muted-foreground">
                   {OWN_HINT}
                 </p>
               )}
             </div>
-          ) : (
-            <button type="button" disabled={stopped} onClick={() => move(null)} className={`${SMALL} self-start`}>
-              Write my own answer instead
-            </button>
           )}
         </div>
       )}
