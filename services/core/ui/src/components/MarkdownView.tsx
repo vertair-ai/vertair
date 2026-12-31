@@ -13,6 +13,8 @@ interface Props {
 
 /** What makes the editor's view a reader: no editing, and no caret to reveal Markdown source. */
 const READ_ONLY = [EditorView.editable.of(false), EditorState.readOnly.of(true)];
+/** The Markdown package's Enter and Backspace edit lists; a reader leaves them out so that Enter on a link opens it. */
+const READER_MARKDOWN = { addKeymap: false };
 
 /**
  * The UI's one read-only Markdown rendering: the editor's Markdown language and live preview in a view that is not
@@ -24,7 +26,7 @@ export function MarkdownView({ text, links = false }: Props) {
 
   useEffect(() => {
     if (text === '') return;
-    const v = new EditorView({ state: createEditorState(text, false, links ? [READ_ONLY, realLinks.of(true)] : READ_ONLY), parent: host.current! });
+    const v = new EditorView({ state: createEditorState(text, false, links ? [READ_ONLY, realLinks.of(true)] : READ_ONLY, READER_MARKDOWN), parent: host.current! });
     view.current = v;
     return () => {
       v.destroy();

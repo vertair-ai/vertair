@@ -106,6 +106,13 @@ describe('block constructs', () => {
     e.done();
   });
 
+  test('the task box of the editor still changes the text, also with the caret elsewhere in the list', () => {
+    const e = show('- [ ] a\n- b', 10);
+    e.q('.cm-task-box')[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    expect(e.view.state.doc.toString()).toBe('- [x] a\n- b');
+    e.done();
+  });
+
   test('task items: checkbox widget in place of [ ] / [x]; clicking toggles the text', () => {
     const e = show('- [ ] a\n- [x] b\n\ntext', 20);
     const boxes = e.q('.cm-task-box');

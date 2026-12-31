@@ -40,6 +40,8 @@ class Checkbox extends WidgetType {
     el.setAttribute('aria-checked', String(this.checked));
     el.addEventListener('mousedown', (e) => {
       e.preventDefault();
+      // A reader shows the box; only the editor writes the text.
+      if (view.state.readOnly) return;
       const at = view.posAtDOM(el);
       // The widget stands for `[ ]` / `[x]`: flip the character between the brackets.
       const mark = view.state.sliceDoc(at, at + 3);
@@ -66,13 +68,38 @@ const HEADING = /^(?:ATX|Setext)Heading(\d)$/;
  */
 export const realLinks = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
 
+/** A backslash before ASCII punctuation, or a named, decimal or hexadecimal character reference. */
+const ESCAPE = /\\([!-/:-@[-`{-~])|&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z][A-Za-z0-9]{1,31}));/g;
+
+/** The character a named reference such as `amp` stands for, or undefined for a name HTML does not define. */
+function namedReference(name: string): string | undefined {
+  // The name is letters and digits only, so the parser can only make text of it; a textarea's content is never markup.
+  const el = document.createElement('textarea');
+  el.innerHTML = `&${name};`;
+  return el.value === `&${name};` ? undefined : el.value;
+}
+
+/**
+ * A link destination as CommonMark reads it, decoded in one pass from left to right: a backslash before ASCII punctuation is
+ * removed, and a character reference becomes its character. What one step produces is not read again, so `\&amp;` stays `&amp;`.
+ */
+export function decodeAddress(address: string): string {
+  return address.replace(ESCAPE, (all, punct?: string, hex?: string, dec?: string, name?: string) => {
+    if (punct !== undefined) return punct;
+    if (name !== undefined) return namedReference(name) ?? all;
+    const code = parseInt((hex ?? dec)!, hex !== undefined ? 16 : 10);
+    return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? '\ufffd' : String.fromCodePoint(code);
+  });
+}
+
 /**
  * The attributes of a real link to `address`, or null when it stays text: only `http:`, `https:`, `mailto:` and a view of
- * this interface (`#/…`) qualify. The address is judged as the browser parses it, so white space or a control character
- * cannot hide another scheme. A page of this origin opens in the same tab; any other web page in a new one.
+ * this interface (`#/…`) qualify. The address is decoded first (see `decodeAddress`) and then judged as the browser parses
+ * it, so an escape, a character reference, white space or a control character cannot hide another scheme. A page of this
+ * origin opens in the same tab; any other web page in a new one.
  */
 export function linkAttributes(address: string): Record<string, string> | null {
-  const raw = address.replace(/^<(.*)>$/s, '$1');
+  const raw = decodeAddress(address.replace(/^<(.*)>$/s, '$1'));
   let url: URL;
   try {
     url = new URL(raw, window.location.href);
