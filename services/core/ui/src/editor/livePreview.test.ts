@@ -463,3 +463,27 @@ describe('tables', () => {
     e.done();
   });
 });
+
+describe('links in the editor', () => {
+  test('a link is coloured text, not an `a` element, so a click places the caret', () => {
+    const t = show('a [b](https://x.test) [c](#/tasks) [d](mailto:e@x.test) end', 0);
+    expect(t.q('.cm-link').map((l) => l.textContent)).toEqual(['b', 'c', 'd']);
+    expect(t.q('a')).toHaveLength(0);
+    expect(t.q('[href]')).toHaveLength(0);
+    t.done();
+  });
+
+  test('Ctrl+click and Cmd+click still call the registered handler', async () => {
+    const { setLinkHandler } = await import('./openLink');
+    const opened: string[] = [];
+    const off = setLinkHandler((href) => opened.push(href));
+    const t = show('a [b](https://x.test) end', 0);
+    const link = t.q('.cm-link')[0] as HTMLElement;
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(opened).toEqual(['https://x.test', 'https://x.test']);
+    off();
+    t.done();
+  });
+});

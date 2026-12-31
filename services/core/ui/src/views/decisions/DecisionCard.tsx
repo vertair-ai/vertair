@@ -284,7 +284,7 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
       {decision !== null && <AffectedItems items={decision.affects} />}
       {decision !== null && (
         <section aria-label="Description" className={DESCRIPTION}>
-          <MarkdownView text={text} />
+          <MarkdownView text={text} links />
         </section>
       )}
       {decision !== null && options === null && <p className="m-0 rounded-control border border-border bg-surface-sunken p-3">{UNREADABLE}</p>}

@@ -107,4 +107,61 @@ describe('MarkdownView', () => {
     expect(added).toEqual([]);
     expect(pkg.dependencies['@codemirror/lang-markdown']).toBeDefined();
   });
+
+  describe('links', () => {
+    const anchor = (text: string, links = true) => {
+      const { container } = render(<MarkdownView text={text} links={links} />);
+      return content(container).querySelector('.cm-link') as HTMLElement;
+    };
+
+    test('a web page of another origin is a real link that opens in a new tab', () => {
+      const a = anchor('See [the plan](https://plan.example.org/x?y=1) now');
+      expect(a.tagName).toBe('A');
+      expect(a).toHaveClass('cm-link');
+      expect(a.textContent).toBe('the plan');
+      expect(a.getAttribute('href')).toBe('https://plan.example.org/x?y=1');
+      expect(a.getAttribute('target')).toBe('_blank');
+      expect(a.getAttribute('rel')).toBe('noopener noreferrer');
+    });
+
+    test('an address in angle brackets is judged without them', () => {
+      const a = anchor('[x](<https://plan.example.org/a>)');
+      expect(a.getAttribute('href')).toBe('https://plan.example.org/a');
+    });
+
+    test.each([
+      ['a page of this origin', `${window.location.origin}/elsewhere`, `${window.location.origin}/elsewhere`],
+      ['a view of this interface', '#/tasks?item=a1', new URL('#/tasks?item=a1', window.location.href).href],
+    ])('%s opens in the same tab', (_, address, href) => {
+      const a = anchor(`[x](${address})`);
+      expect(a.tagName).toBe('A');
+      expect(a.getAttribute('href')).toBe(href);
+      expect(a.hasAttribute('target')).toBe(false);
+    });
+
+    test('an email address is a real link', () => {
+      const a = anchor('[mail](mailto:someone@example.org)');
+      expect(a.tagName).toBe('A');
+      expect(a.getAttribute('href')).toBe('mailto:someone@example.org');
+      expect(a.hasAttribute('target')).toBe(false);
+    });
+
+    test.each([['javascript:alert(1)'], ['JaVaScRiPt:alert(1)'], ['data:text/html,hi'], ['docs/page.md'], ['java\tscript:alert(1)'], ['<java\tscript:alert(1)>'], ['<javascript:alert(1)>']])(
+      '%s stays text, with no address to follow',
+      (address) => {
+        const { container } = render(<MarkdownView text={`[x](${address})`} links />);
+        const c = content(container);
+        expect(c.textContent).toContain('x');
+        expect(c.querySelector('a')).toBeNull();
+        expect(c.querySelector('[href]')).toBeNull();
+      },
+    );
+
+    test('without the setting no link is a real one', () => {
+      const { container } = render(<MarkdownView text={'[x](https://plan.example.org/) and [y](#/tasks)'} />);
+      const c = content(container);
+      expect(c.querySelectorAll('.cm-link')).toHaveLength(2);
+      expect(c.querySelector('a')).toBeNull();
+    });
+  });
 });
