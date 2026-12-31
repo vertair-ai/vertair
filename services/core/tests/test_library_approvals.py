@@ -178,6 +178,36 @@ def test_req04_the_bytes_on_main_are_read_without_a_change_of_line_ends(lib):
     assert asked(session, docs['strategy/c.md']).sha256 == sha(crlf)
 
 
+def damage(env, path: str) -> None:
+    """Remove the object that holds ``path``'s content from ``main``'s repository."""
+    name = git(main_of(env), 'rev-parse', f'main:{path}')
+    os.remove(main_of(env) / '.git' / 'objects' / name[:2] / name[2:])
+
+
+def test_req04_a_directory_or_a_missing_path_is_no_file_on_main_and_a_failed_git_raises(lib):
+    setup(lib)
+    repo = gitrepo.Repo(PROJECT)
+    assert approvals.main_bytes(repo, 'strategy') is None
+    assert approvals.main_bytes(repo, 'strategy/none.md') is None
+    assert approvals.main_bytes(repo, f'{DOC}/below.md') is None
+    damage(lib, DOC)
+    with pytest.raises(gitrepo.GitError):
+        approvals.main_bytes(repo, DOC)
+
+
+def test_a_git_that_fails_answers_500_to_a_request_and_to_approve_and_writes_nothing(lib):
+    alice, session, docs = setup(lib)
+    approval = asked(session, docs[DOC])
+    before, state = counts(), state_of(approval.work_item_id)
+    damage(lib, DOC)
+    for client in (alice, session):
+        client.raise_request_exception = False
+    assert ask(session, ask_body(docs[DOC])).status_code == 500
+    assert answer(alice, approval.work_item_id, {'action': 'approve'}).status_code == 500
+    assert counts() == before
+    assert state_of(approval.work_item_id) == state
+
+
 def test_req04_a_saved_edit_counts_before_it_is_merged_and_an_undone_edit_no_longer_counts(lib):
     alice, session, docs = setup(lib)
     row = asked(session, docs[DOC])
