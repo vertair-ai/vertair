@@ -44,9 +44,13 @@ function usePaced(text: string): string {
   return shown;
 }
 
-/** The agent's reply, drawn as Markdown. HTML in it appears as characters. */
-function AssistantReply({ text }: { text: string }) {
+/**
+ * The agent's reply, drawn as Markdown. HTML in it appears as characters. `onDrawn` runs after each drawing, which can
+ * come up to REDRAW_MS after the event that brought the text, so that the panel can keep the reply's last line in view.
+ */
+function AssistantReply({ text, onDrawn }: { text: string; onDrawn: () => void }) {
   const shown = usePaced(text);
+  useEffect(() => onDrawn(), [shown, onDrawn]);
   return (
     <div data-entry="assistant" className="px-2 py-1">
       <MarkdownView text={shown} links />
@@ -54,12 +58,12 @@ function AssistantReply({ text }: { text: string }) {
   );
 }
 
-function EntryLine({ entry }: { entry: Entry }) {
+function EntryLine({ entry, onDrawn }: { entry: Entry; onDrawn: () => void }) {
   switch (entry.kind) {
     case 'user':
       return <p data-entry="user" className="m-0 whitespace-pre-wrap rounded-control bg-surface-sunken px-2 py-1">{entry.text}</p>;
     case 'assistant':
-      return <AssistantReply text={entry.text} />;
+      return <AssistantReply text={entry.text} onDrawn={onDrawn} />;
     case 'tool':
       return <p data-entry="tool" className="m-0 px-2 text-[12px] text-muted-foreground" title={entry.input}>Tool: {entry.name}</p>;
     case 'error':
@@ -178,11 +182,12 @@ export function ChatPanel({ repos }: { repos: string[] }) {
     if (interruptPressed !== null && (interruptPressed !== openId || !transcript.running)) setInterruptPressed(null);
   }, [interruptPressed, openId, transcript.running]);
 
-  // Keep the newest line in view.
-  useEffect(() => {
+  // Keep the newest line in view: on each event, and again after each delayed drawing of a reply.
+  const scrollToEnd = useCallback(() => {
     const el = log.current;
     if (el !== null) el.scrollTop = el.scrollHeight;
-  }, [transcript]);
+  }, []);
+  useEffect(() => scrollToEnd(), [transcript, scrollToEnd]);
 
   async function start() {
     setStarting(true);
@@ -308,7 +313,7 @@ export function ChatPanel({ repos }: { repos: string[] }) {
         <>
           <div ref={log} role="log" aria-label="Conversation" aria-live="polite" className="score-ui min-h-[80px] flex-1 overflow-auto rounded-control border border-border">
             {transcript.entries.map((entry, i) => (
-              <EntryLine key={i} entry={entry} />
+              <EntryLine key={i} entry={entry} onDrawn={scrollToEnd} />
             ))}
             {reconnecting && <p className="m-0 px-2 text-[12px] text-muted-foreground">Reconnecting…</p>}
           </div>

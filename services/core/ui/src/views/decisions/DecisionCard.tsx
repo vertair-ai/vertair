@@ -194,8 +194,19 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
   const answerable = decision !== null && decision.outcome === 'open' && !closed && mine && options !== null;
   const blank = reason.trim() === '';
   const label = decision === null ? null : decisionLabel(decision);
-  // A place whose option is gone after a read closes the box.
   const under = typeof place === 'number' ? (options?.find((o) => o.number === place) ?? null) : null;
+  // A read whose options lack the place's option: a box with text moves to "Other" with it, and keeps the focus if it
+  // had it; a box with only white space closes. This runs while the old box is still in the page, so that its focus
+  // can be seen. While the options cannot be read (null), nothing moves.
+  if (typeof place === 'number' && options !== null && under === null) {
+    if (blank) {
+      setReason('');
+      setPlace(null);
+    } else {
+      moved.current = field.current !== null && document.activeElement === field.current;
+      setPlace('own');
+    }
+  }
   const stopped = sending || readError !== null;
 
   /** Moves the box, with its text, and puts the focus in it. */
