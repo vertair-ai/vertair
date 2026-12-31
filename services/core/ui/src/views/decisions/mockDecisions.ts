@@ -6,7 +6,7 @@ import type { MockApi } from '../../testing/mockApi';
  * A stand-in for Core's decision routes as Decision Card REQ-01, REQ-02, REQ-06, REQ-13 and REQ-14 state them: the list
  * and its three parameters, the one read with its number, and the answer write, by option or in the person's own words,
  * with its refusals, and the close by its User Assignee (REQ-06 of the affects brief), with the refusals in Core's order. It also serves each decision's work item read, whose
- * `decision` and `commentable` follow Work Item Modal REQ-03 and REQ-05, and whose `prdReview` is null, as a decision is no review task (New PRD REQ-05), and whose `choices` is null while it is open (Act on a Work Item REQ-01). The card and its calls run for real; only Core is replaced.
+ * `decision` and `commentable` follow Work Item Modal REQ-03 and REQ-05, and whose `prdReview` is null, as a decision is no review task (New PRD REQ-05), and `approval` null, as it is no approval (Decision and Approval Types REQ-11), and whose `choices` is null while it is open (Act on a Work Item REQ-01). The card and its calls run for real; only Core is replaced.
  */
 export const MENU = [
   '### Decision 1: Which database?',
@@ -55,7 +55,8 @@ export const decision = (id: string, patch: Partial<Decision> = {}): Decision =>
   id,
   decisionNumber: ++numbered,
   project: 'alpha',
-  type: 'task',
+  // A decision has its own type (Decision and Approval Types REQ-01).
+  type: 'decision',
   display_name: `Question ${id}`,
   status: 'ready',
   assignee_user: 'alice',
@@ -119,7 +120,7 @@ export function mockDecisions(api: MockApi, seed: Decision[], options: { closedS
       const fields = { id, project, type, display_name, status, assignee_user, assignee_agent_id, priority, description, comments };
       // Act on a Work Item REQ-01 and REQ-02: no story detail, links or history, and `choices` only for a closed decision, a task's.
       const record = { updated_at: d.created_at, storyDetail: null, links: [], history: [], choices: closed ? TASK_CHOICES(api.username) : null };
-      return json(200, { ...fields, decision: closed ? 'closed' : 'open', commentable: closed && d.recordTask.status !== 'proposed', prdReview: null, ...record } satisfies WorkItemDetail);
+      return json(200, { ...fields, decision: closed ? 'closed' : 'open', commentable: closed && d.recordTask.status !== 'proposed', prdReview: null, approval: null, ...record } satisfies WorkItemDetail);
     }
     const added = /^\/api\/work-items\/([^/]+)\/comments$/.exec(url.pathname);
     if (added !== null && decisions.has(added[1])) {

@@ -9,7 +9,7 @@ import type { Feature, FeatureDetail, Features, FeatureStart, ReshapeRequest } f
 import type { PrdRequestProject } from '../platform/prdRequests';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
 import type { SearchAnswer } from '../platform/search';
-import type { PrdReview, ReshapeReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
+import type { Approval, PrdReview, ReshapeReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
 
 /**
  * An in-memory stand-in for Core's library API, installed as `fetch`. It answers the calls the UI makes with
@@ -37,7 +37,7 @@ export interface MockOptions {
    * is a plain item, commentable, with no comments, the null that Core sends for no description, `DEFAULT_UPDATED_AT`, no story
    * detail, no links, no history and `choices` null, so that no change control shows unless a test gives its own lists.
    */
-  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview' | 'tokens' | 'updated_at' | 'storyDetail' | 'links' | 'history' | 'choices'>>>;
+  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview' | 'approval' | 'tokens' | 'updated_at' | 'storyDetail' | 'links' | 'history' | 'choices'>>>;
   unmerged?: Record<string, number>;
   /**
    * What `GET /api/work-items/<id>/acceptance` answers (Story Acceptance REQ-07), by id; an item with none answers 404, as one that
@@ -78,6 +78,12 @@ export interface MockOptions {
    * The task's id is `task-<brief>`.
    */
   start?: (key: string, body: { brief: string }) => Answer | undefined;
+  /**
+   * What `POST /api/work-items/<id>/approval` answers (Decision and Approval Types REQ-08) before the default, as a function of
+   * the id and the body; undefined passes to the default. A test gives a refusal with it, such as a 409 the default would not give.
+   * The default refuses in the order of REQ-08's table and otherwise records the answer as Core does.
+   */
+  approvalAnswer?: (id: string, body: { action?: unknown; text?: unknown }) => Answer | undefined;
 }
 
 /** The `start` of a single read whose test gives none: not offered, with a sentence, empty lists and nulls (Reshape Features REQ-14). */
@@ -257,6 +263,11 @@ export function mockApi(options: MockOptions = {}) {
   /** Each review task's `prdReview` (New PRD REQ-05), copied so that a review changes this mock's answer and never the test's own. */
   const reviews: Record<string, PrdReview> = {};
   for (const [id, d] of Object.entries(options.details ?? {})) if (d.prdReview) reviews[id] = d.prdReview;
+  /** Each approval's `approval` (Decision and Approval Types REQ-11), copied so that an answer changes this mock's read and never the test's own. */
+  const approvals: Record<string, Approval> = {};
+  for (const [id, d] of Object.entries(options.details ?? {})) if (d.approval) approvals[id] = d.approval;
+  /** Every body sent to `POST /api/work-items/<id>/approval`, in order, with the id, whatever the answer. */
+  const approvalRequests: { id: string; body: { action?: unknown; text?: unknown } }[] = [];
   /** The review writes that Core accepted and that wrote something, in order, with the comment a send-back left on the drafting task. */
   const reviewWrites: { id: string; body: { action: string; text?: string }; comment: string | null }[] = [];
   /** Every body sent to `POST /api/feature-requests`, in order, whatever the answer. */
@@ -563,6 +574,43 @@ export function mockApi(options: MockOptions = {}) {
       reviewWrites.push({ id, body: body as { action: string; text?: string }, comment });
       return { status: 200, body: detail() };
     }
+    // An approval's answer (Decision and Approval Types REQ-08), with Core's refusals in the order of its table. Approve moves the
+    // item to `done`, Send back to `cancelled`; the answer is the item's single read.
+    const approval = /^\/api\/work-items\/([^/?]+)\/approval$/.exec(path);
+    if (approval) {
+      const id = decodeURIComponent(approval[1]);
+      if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
+      let body: { action?: unknown; text?: unknown };
+      try {
+        body = JSON.parse(String(req.body)) as typeof body;
+      } catch {
+        return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send a JSON object.' } };
+      }
+      approvalRequests.push({ id, body });
+      const given = options.approvalAnswer?.(id, body);
+      if (given !== undefined) return given;
+      const sendBack = body.action === 'send-back';
+      if (body.action !== 'approve' && !sendBack) return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send {"action": "approve"} or {"action": "send-back"} with a text.' } };
+      if (sendBack && (typeof body.text !== 'string' || body.text.trim() === '')) return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Write what is wrong.' } };
+      const index = workItems.findIndex((i) => i.id === id);
+      const found = approvals[id];
+      if (index < 0 || found === undefined) return { status: 404, body: { error: 'NOT_AN_APPROVAL', message: 'There is no approval with this id.' } };
+      const listed = workItems[index];
+      if (listed.assignee_user !== username) return { status: 403, body: { error: 'NOT_THE_ASSIGNEE', message: 'Only the person this approval is assigned to can answer it.' } };
+      if (found.state !== 'open' && found.state !== 'changed') return { status: 409, body: { error: 'APPROVAL_CLOSED', message: 'This approval is closed. Nothing was changed.' } };
+      if (!sendBack && found.state === 'changed')
+        return {
+          status: 409,
+          body: { error: 'DOCUMENT_CHANGED', message: 'The document has changed since this approval was requested, so it cannot be approved. Send it back, and ask for a new approval.' },
+        };
+      const answeredAt = '2026-12-31T10:00:00Z';
+      approvals[id] = sendBack
+        ? { ...found, state: 'sent-back', mayApprove: false, maySendBack: false, answeredBy: username, answeredAt, sentence: String(body.text) }
+        : { ...found, state: 'approved', mayApprove: false, maySendBack: false, answeredBy: username, answeredAt, sentence: null };
+      workItems[index] = { ...listed, status: sendBack ? 'cancelled' : 'done' };
+      const detail = { ...DETAIL_DEFAULTS, ...options.details?.[id], ...workItems[index], comments: comments[id] ?? [], prdReview: null, approval: approvals[id] } as WorkItemDetail;
+      return { status: 200, body: detail };
+    }
     const one = /^\/api\/work-items\/([^/?]+)(\/comments)?$/.exec(path);
     if (one) {
       const id = decodeURIComponent(one[1]);
@@ -571,7 +619,7 @@ export function mockApi(options: MockOptions = {}) {
       const extra = (comments[id] ??= [...(options.details?.[id]?.comments ?? [])]);
       if (one[2] === undefined) {
         const d = options.details?.[id] ?? {};
-        const detail: WorkItemDetail = { ...DETAIL_DEFAULTS, ...d, ...listed, comments: extra, prdReview: reviews[id] ?? null } as WorkItemDetail;
+        const detail: WorkItemDetail = { ...DETAIL_DEFAULTS, ...d, ...listed, comments: extra, prdReview: reviews[id] ?? null, approval: approvals[id] ?? null } as WorkItemDetail;
         return { status: 200, body: detail };
       }
       if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
@@ -672,6 +720,11 @@ export function mockApi(options: MockOptions = {}) {
     /** Replaces a review task's `prdReview`, as Core's would change behind the page: the next read gives it. */
     setReview(id: string, r: PrdReview) {
       reviews[id] = r;
+    },
+    approvalRequests,
+    /** Replaces an approval's `approval`, as Core's would change behind the page: the next read gives it. */
+    setApproval(id: string, a: Approval) {
+      approvals[id] = a;
     },
     /** Replaces a release, as Core's would change behind the page: the next read gives it. */
     setRelease(id: string, r: Release) {

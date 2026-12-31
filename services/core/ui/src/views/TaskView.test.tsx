@@ -698,3 +698,55 @@ test('each filter list and its label may grow no wider than the view, so a long 
     expect(list.closest('label')).toHaveClass('min-w-0', 'max-w-full');
   }
 });
+
+describe('Decision and Approval Types REQ-13: the task view shows both types', () => {
+  const TYPED: WorkItem[] = [
+    { id: 'd1', project: 'gamma', type: 'decision', display_name: 'Open decision', status: 'ready', assignee_user: 'alice', assignee_agent_id: null, priority: 0 },
+    { id: 'd2', project: 'gamma', type: 'decision', display_name: 'Closed decision', status: 'done', assignee_user: 'alice', assignee_agent_id: null, priority: 0 },
+    { id: 'p1', project: 'gamma', type: 'approval', display_name: 'Open approval', status: 'ready', assignee_user: 'bob', assignee_agent_id: null, priority: 0 },
+    { id: 'p2', project: 'gamma', type: 'approval', display_name: 'Closed approval', status: 'cancelled', assignee_user: 'bob', assignee_agent_id: null, priority: 0 },
+    { id: 's1', project: 'gamma', type: 'story', display_name: 'Gamma story', status: 'ready', assignee_user: null, assignee_agent_id: null, priority: 0 },
+    { id: 't1', project: 'gamma', type: 'task', display_name: 'Gamma task', status: 'done', assignee_user: null, assignee_agent_id: null, priority: 0 },
+  ];
+
+  async function gamma() {
+    const api = mockApi({ username: 'alice', workItems: TYPED });
+    const user = renderApp('#/tasks?project=gamma');
+    await screen.findByRole('link', { name: 'Gamma story' });
+    return { api, user };
+  }
+
+  test('the Type filter offers decision and approval, and a card names its type', async () => {
+    await gamma();
+    expect(within(screen.getByRole('combobox', { name: 'Type' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['All', 'approval', 'decision', 'story', 'task']);
+    expect(screen.getByRole('link', { name: 'Open decision' }).querySelector('[data-field="type"]')).toHaveTextContent('decision');
+    expect(screen.getByRole('link', { name: 'Open approval' }).querySelector('[data-field="type"]')).toHaveTextContent('approval');
+  });
+
+  test.each([
+    ['decision', ['Closed decision', 'Open decision']],
+    ['approval', ['Closed approval', 'Open approval']],
+    ['story', ['Gamma story']],
+    ['task', ['Gamma task']],
+  ])('filtering for %s finds the open and the closed items of that type, and no others', async (type, names) => {
+    const { user } = await gamma();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), type);
+    await screen.findByRole('link', { name: names[0] });
+    expect(window.location.hash).toContain(`type=${type}`);
+    expect(cards().sort()).toEqual(names);
+  });
+
+  test("the New work item form offers neither type when Core's form read leaves them out", async () => {
+    const { api, user } = await gamma();
+    api.on((req) =>
+      req.path === '/api/work-items/new' && req.method === 'GET'
+        ? { status: 200, body: { types: ['story', 'task', 'bug'], projects: [{ project: 'gamma', statuses: ['proposed'], agents: [], people: [], reason: null }] } }
+        : undefined,
+    );
+    await user.click(screen.getByRole('link', { name: 'New work item' }));
+    await screen.findByRole('form', { name: 'New work item' });
+    const options = within(screen.getByLabelText('Type')).getAllByRole('option').map((o) => o.textContent);
+    expect(options).not.toContain('decision');
+    expect(options).not.toContain('approval');
+  });
+});
