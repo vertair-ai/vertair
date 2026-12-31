@@ -1586,3 +1586,79 @@ class AcceptanceEntry(models.Model):
 
     def __str__(self) -> str:
         return f'{self.record_id} #{self.position}: {self.decision}'
+
+
+# Decision and Approval Types REQ-03: the record of an approval, one row per
+# approval. Written only by `workitems/approvals.py`: `create` inserts it, and
+# `answer` sets the four answer columns once. Migration 0028 puts a trigger on
+# the table that refuses every delete, every update of a row that has an
+# outcome, and every update of a column other than the answer's. The card and
+# every check read this row, never the item's description, which an admin can
+# edit.
+
+class WorkItemApproval(models.Model):
+    """REQ-03. The answer columns are all null until the assignee answers.
+    The person whom the approval is assigned to is the item's
+    `assignee_user`; `answered_by` records who pressed."""
+
+    APPROVED = 'approved'
+    SENT_BACK = 'sent-back'
+    OUTCOMES = (APPROVED, SENT_BACK)
+
+    work_item = models.OneToOneField(
+        WorkItem, primary_key=True, on_delete=models.PROTECT, db_column='work_item_id',
+        related_name='approval_record',
+    )
+    artifact = models.ForeignKey(
+        'artifacts.Artifact', on_delete=models.PROTECT, db_column='artifact_id', related_name='+',
+    )
+    # The document's path in the library at the request.
+    document_path = models.TextField()
+    # The last commit on `main` that changed the file, at the request.
+    commit = models.TextField()
+    # The SHA-256 of the file's bytes at that commit, in hexadecimal.
+    sha256 = models.TextField()
+    allows = models.TextField()
+    does_not_allow = models.TextField()
+    # The username, or the actor of the agent's command.
+    requested_by = models.TextField()
+    requested_at = models.DateTimeField(default=timezone.now)
+    outcome = models.TextField(null=True, blank=True)
+    # The username of the person who answered.
+    answered_by = models.TextField(null=True, blank=True)
+    answered_at = models.DateTimeField(null=True, blank=True)
+    # The sentence of a "Send back".
+    sentence = models.TextField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'work_item_approval'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(outcome__isnull=True) | models.Q(outcome__in=['approved', 'sent-back']),
+                name='ck_work_item_approval_outcome',
+            ),
+            # The answer columns are all null, or the three of every answer are set.
+            models.CheckConstraint(
+                condition=(models.Q(outcome__isnull=True, answered_by__isnull=True, answered_at__isnull=True,
+                                    sentence__isnull=True)
+                           | models.Q(outcome__isnull=False, answered_by__isnull=False, answered_at__isnull=False)),
+                name='ck_work_item_approval_answer',
+            ),
+            # `sentence` is set only with `sent-back`, and always with it.
+            # `outcome__isnull=True` is spelled out: a null outcome makes
+            # `outcome = 'sent-back'` null, and a check that is null passes.
+            models.CheckConstraint(
+                condition=(models.Q(outcome='sent-back', sentence__isnull=False)
+                           | ((models.Q(outcome__isnull=True) | models.Q(outcome='approved'))
+                              & models.Q(sentence__isnull=True))),
+                name='ck_work_item_approval_sentence',
+            ),
+            # Not blank (REQ-03). Both columns are NOT NULL, so the pattern
+            # never meets a null.
+            models.CheckConstraint(condition=models.Q(allows__regex=r'\S'), name='ck_work_item_approval_allows'),
+            models.CheckConstraint(condition=models.Q(does_not_allow__regex=r'\S'),
+                                   name='ck_work_item_approval_does_not_allow'),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.work_item_id}: {self.document_path} at {self.commit} ({self.outcome or "unanswered"})'
