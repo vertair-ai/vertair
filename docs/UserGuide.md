@@ -940,7 +940,7 @@ Above the cards are these controls:
 | **PRD** | Shows only the features of one PRD. **All** shows every feature, and **No PRD** the features that no PRD governs. |
 | **Show replaced features** | Also shows the features whose specification another document replaces. They carry the mark **Replaced**. Without it, they stand in no group and in no count. |
 
-No control in the view sets a feature's state. A person who may request can ask for a merge of planned features; see [Merging features](#merging-features).
+No control in the view sets a feature's state. A feature's modal can start a planned feature, and the start sets it In progress; see [Starting a feature](#starting-a-feature). A person who may request can ask for a merge of planned features; see [Merging features](#merging-features).
 
 Two notes can show above the cards:
 
@@ -1005,6 +1005,7 @@ Click a feature's name to open its modal over the view. It shows, from the top:
 - Each cause of **Needs attention**, as "Blocked: `<item>`". Click the item to open it.
 - **Specification** and **PRD**. Each opens its document over the modal. A feature with no specification shows "No specification yet".
 - **Replaces** and **Replaced by**: the features that this one replaces, or that replace it. Click one to open it.
+- The start: **Start this feature** when the feature can start. A Planned feature that cannot start shows the reason instead, and a feature in progress shows the link to its story-writing task, when it has one. See [Starting a feature](#starting-a-feature).
 - **Stories**: each story, cancelled ones included, with its status, its subtasks and their statuses, its open decisions, its pull requests, and the verdict of its last check. Click a story, a subtask, a decision or a verdict to open that item over the modal.
 - The tokens that the feature's stories and their subtasks used: "Tokens: 120,000 input, 8,000 output, 15,000 cache write, 900,000 cache read." A planned row of a capability table shows no tokens.
 
@@ -1037,23 +1038,25 @@ The **Decisions** view, in the header beside **Tasks**, lists the open decisions
 Each decision has a number, shown on its card as **Decision 7**, for example.
 One series of numbers covers every project. A decision keeps its number for good: an answer, a close or a new assignee does not change it.
 
-The card has one text box, and its send button is always right below it.
-When the card opens, the box comes after the last option.
+When the card opens, it shows no text box. The card has one box, and it opens where you ask for it.
 
 To answer with an option and no reason, click the option. One click on an option sends it.
-If the box holds text, that text goes with the option as your reason.
+If an open box holds text, that text goes with the option as your reason.
 
 To answer with an option and a reason:
 
-1. Under the option, click **Add a reason**. The box moves under that option, with any text you typed, and the cursor is in it.
+1. Under the option, click **Add a reason**. The box opens under that option, with any text you typed, and the cursor is in it.
 2. Write your reason in the box **Your reason for option N**.
 3. Click **Send option N with this reason** right below the box. It works with an empty box too.
 
 For **Need more info**, the button under the option is **Say what is unclear**. The box is then **What is unclear**, and its button **Send Need more info with this text**.
 
-When no option fits, write your answer in the box **Or write your own answer** after the last option, and click **Send my own answer** right below it.
-That button stays disabled while the box is empty.
-If the box is under an option, click **Write my own answer instead** first. The box moves back with its text.
+When no option fits, click **Other** after the last option. The box **Your answer** opens below it, with the button **Submit** right below the box.
+Write your answer and click **Submit**. **Submit** stays disabled while the box is empty.
+If the box is under an option, click **Other**. The box moves under **Other** with its text.
+
+**Cancel**, beside the send button, closes an open box and clears its text.
+Text moves with the box from one place to another.
 
 The **Outcome** part of the card then shows what became of your answer, and **Refresh** reads it again.
 
@@ -1085,7 +1088,7 @@ This holds for **Blocks** and for **Relates to**. The answer to a decision that 
 - The decision is open.
 - The decision has an answer, or a record of its answer.
 
-Your own answer, sent with **Send my own answer**, shows **Mark done** too.
+Your own answer, sent with **Submit** under **Other**, shows **Mark done** too.
 An answer that chose **Need more info**, or a comment that is neither an option nor your own answer, gives no **Mark done**. Neither does a decision with no answer yet.
 If Core refuses the close, its reason shows beside the button.
 
@@ -1250,6 +1253,98 @@ An acceptance makes these changes together, and closes the review task:
 - Every story of the old features moves to the new feature.
 
 The acceptance does not approve the new specification. Review and approve it as you would any draft.
+
+---
+
+## Starting a feature
+
+You start a planned feature when its build brief is approved. The start asks the PM Drafting Agent to write the feature's stories. Only a person's start sets a feature In progress.
+
+### What a start does
+
+The start makes two changes together. Core creates one task for the agent that writes the stories, `Write stories: <brief>`, assigned to `pm-drafting-agent`. The task starts the agent at once, and the agent's turn uses tokens.
+
+Core also sets every feature that the build brief covers to In progress: each one's specification gets the status In Progress. A specification that is already In Progress or Delivered keeps its status, and a replaced one is left as it is.
+
+The stories come from the agent. It creates each story `proposed`, linked to the build brief. A `proposed` story starts nothing by itself. A story starts only when a person moves it to `ready`.
+
+The start creates no story itself and moves no story.
+
+### Where the button is
+
+The button **Start this feature** is in the feature's modal, after **Replaces** and **Replaced by** and before **Stories**. See [The feature's modal](#the-features-modal).
+
+The button shows to a person who may add work items. That person need not be in the group `assignable-users`, because the start assigns nothing to them. Every other person sees "Starting a feature needs the permission workitems.add_workitem." in its place.
+
+The project needs `pm-drafting-agent` in its list of agents, and it must record its work items in Core; see [What a project needs first](#what-a-project-needs-first).
+
+### What must be true first
+
+The button shows only when all of these hold:
+
+- The feature is **Planned** and not replaced.
+- The feature has a specification.
+- The feature has no story yet.
+- No start of its brief was made before.
+- Exactly one approved build brief covers the feature.
+
+Core reads the briefs on `main`, in the project's library repository. It reads only documents of the type Build Brief that are not replaced. A document in the working copy that is not merged to `main` does not count.
+
+A brief *covers* a feature when a cell of its column "Specs and REQ ranges" links to the feature's specification. A relative link is read from the brief's folder. A link to a web address, or to a file that is no Feature Specification, covers nothing.
+
+A brief is *approved* when its header says so. The header is the text before the first heading of the second level, `##`. Core reads two rules, in this order:
+
+1. A row **Approved by** with a value. The value must not be empty, must hold no placeholder in angle brackets such as `<name>`, and must not start with a dash, "Not yet" or "Pending".
+2. Else a row or a line **Status** or **Document status** whose value starts with "Approved".
+
+Two briefs can cover one feature. The feature can still start when only one of them is approved.
+
+### The confirmation
+
+Click **Start this feature**. A confirmation opens in its place. It says:
+
+- "Agents will start and use tokens."
+- **Build brief:** the brief's name, as a link that opens it.
+- The approval, quoted from the brief's header: the value that made it approved.
+- **The brief covers:** every feature that starts with this one.
+
+Click **Start** to start, or **Cancel** to close the confirmation. The confirmation keeps what it showed when it opened, and starts that brief.
+
+### After the start
+
+When Core accepts the start, the modal says "The stories are requested." with the link **Open the story-writing task**.
+
+The modal reads the feature again. The feature is now **In progress**, and its modal shows the link to the task. The other features of the brief are In progress too.
+
+A second press on **Start** makes no second start. Each brief has only one start, so a repeat answers with the same task.
+
+When no answer arrives, the confirmation says "No answer arrived, so the start may or may not have been made. Press "Start" again: the same start is sent, and it does not make a second one." Press **Start** again.
+
+### When the start is not offered
+
+A Planned feature without the button shows the first reason that holds. A refused start shows Core's sentence in the confirmation. The reasons, as the modal shows them:
+
+| The modal says | What to do |
+|---|---|
+| This feature was replaced. | Nothing starts here. Open the feature that replaces it. |
+| The stories for this feature are already requested. | Its brief was started already. **Open the story-writing task** opens the task. |
+| Only a planned feature can be started. | Nothing to do. The feature is past Planned. |
+| This feature already has stories. | Move its stories to `ready` when they are complete. A start writes stories only for a feature without them. |
+| This feature has no specification yet. | Write the feature's specification first. |
+| No build brief covers this feature yet. | Write a build brief whose column "Specs and REQ ranges" links to the specification, and merge it to `main`. |
+| The build brief is not approved yet. | Approve the brief in its header, then open the feature again. The modal links each brief that covers the feature. |
+| More than one approved build brief covers this feature. | Replace the briefs, or remove the feature from all but one of them. The modal links each approved brief. |
+| The agent pm-drafting-agent is not enabled in the project `<project>`. You cannot start a feature there. | Add `pm-drafting-agent` to the project's list of agents; see [What a project needs first](#what-a-project-needs-first). |
+| project is in Jira mode — starting a feature from origin "admin-ui" is refused; … | A project with an external tracker cannot start a feature here. |
+| Starting a feature needs the permission workitems.add_workitem. | Ask an administrator for the permission. |
+| The build brief of this feature changed. Open the feature again and check it before you start. | Close the modal, open the feature again, and check the confirmation before you start. |
+| The story-writing task for this brief was deleted, so this brief cannot start a feature again. Remove the feature from this brief and write a new build brief for it. | Do what the sentence says. |
+
+### A build brief changes no status
+
+A build brief that is stored, merged, approved, registered or linked to a work item changes no status. Core has no rule that sets In Progress by itself. Only a person's start sets a feature In progress.
+
+A status that a person, an agent or an audit sets later stays.
 
 ---
 
