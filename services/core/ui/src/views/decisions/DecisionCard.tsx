@@ -31,6 +31,11 @@ const DESCRIPTION = [
 /** An answer control: each option, and the own answer after them. */
 const CONTROL =
   'flex w-full items-baseline gap-2 rounded-control border border-border bg-transparent px-3 py-2 text-left text-[14px] font-semibold text-foreground outline-none hover:border-primary focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
+/** The two buttons below the open box: the one that sends the text, and the one that closes the box. */
+const SEND =
+  'rounded-control border border-primary bg-primary px-3 py-2 text-[14px] font-semibold text-primary-foreground outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
+const CLOSE =
+  'rounded-control border border-border bg-transparent px-3 py-2 text-[14px] font-semibold text-foreground outline-none hover:border-primary focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 /** A small control: the one that moves the box under an option, or back. */
 const SMALL =
   'mt-1 rounded-control border border-transparent bg-transparent px-2 py-1 text-[13px] text-primary outline-none hover:border-border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
@@ -335,10 +340,10 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
                     {box(o.needMoreInfo ? 'What is unclear' : `Your reason for option ${o.number}`)}
                     {/* No data-option: the option rows are counted by that attribute. */}
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" disabled={stopped} onClick={(e) => void answer({ option: o.number, reason }, e.currentTarget)} className={CONTROL}>
+                      <button type="button" disabled={stopped} onClick={(e) => void answer({ option: o.number, reason }, e.currentTarget)} className={SEND}>
                         {o.needMoreInfo ? 'Send Need more info with this text' : `Send option ${o.number} with this reason`}
                       </button>
-                      <button type="button" disabled={stopped} onClick={cancel} className={CONTROL}>
+                      <button type="button" disabled={stopped} onClick={cancel} className={CLOSE}>
                         Cancel
                       </button>
                     </div>
@@ -380,11 +385,11 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
                   disabled={stopped || blank}
                   aria-describedby={blank ? ownHint : undefined}
                   onClick={(e) => void answer({ own: reason }, e.currentTarget)}
-                  className={CONTROL}
+                  className={SEND}
                 >
                   Submit
                 </button>
-                <button type="button" disabled={stopped} onClick={cancel} className={CONTROL}>
+                <button type="button" disabled={stopped} onClick={cancel} className={CLOSE}>
                   Cancel
                 </button>
               </div>
