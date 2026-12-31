@@ -80,6 +80,54 @@ describe('the Chat panel (REQ-01)', () => {
     expect(screen.getByRole('button', { name: 'Interrupt' })).toBeDisabled();
   });
 
+  it('shows a Markdown reply formatted, with HTML in it as characters, and the person\'s prompt as plain text', async () => {
+    const env = await setup();
+    const session = await startAndOpen(env);
+    await env.user.type(message(), 'Plain **prompt**');
+    await env.user.click(screen.getByRole('button', { name: 'Send' }));
+    act(() => env.chat.emit(session.sessionId, { type: 'text', text: '## Summary\n\n- one **bold** point\n- the `code` span\n\nbefore <script>alert(1)</script> after' }));
+    act(() => env.chat.emit(session.sessionId, { type: 'turn_end' }));
+    await screen.findByText('Turn finished.');
+
+    const log = screen.getByRole('log', { name: 'Conversation' });
+    const reply = log.querySelector<HTMLElement>('[data-entry="assistant"]')!;
+    // The live preview styles the text once the view has measured it, a moment after the text itself shows.
+    const shown = await waitFor(() => {
+      const c = reply.querySelector<HTMLElement>('.cm-content')!;
+      expect(c.textContent).toContain('Summary');
+      expect(c.textContent).not.toContain('**');
+      return c;
+    });
+    expect(shown.textContent).not.toContain('##');
+    expect(shown.textContent).not.toContain('**');
+    expect(shown.textContent).not.toContain('`');
+    expect(within(shown).getByText('bold')).toBeInTheDocument();
+    expect(within(shown).getByText('code')).toBeInTheDocument();
+    // The heading, the bold text and the code span are styled, and the list's items are list lines.
+    expect(within(shown).getByText('Summary').closest('.cm-heading-2')).not.toBeNull();
+    expect(shown.querySelectorAll('.cm-bullet')).toHaveLength(2);
+    expect(within(shown).getByText('bold').closest('.cm-strong')).not.toBeNull();
+    expect(within(shown).getByText('code').closest('.cm-code')).not.toBeNull();
+    // HTML appears as characters and creates no element.
+    expect(log.querySelector('script')).toBeNull();
+    expect(shown.textContent).toContain('<script>alert(1)</script>');
+    // The person's own prompt stays plain text.
+    const prompt = log.querySelector<HTMLElement>('[data-entry="user"]')!;
+    expect(prompt.tagName).toBe('P');
+    expect(prompt).toHaveTextContent('Plain **prompt**');
+    expect(prompt.querySelector('.cm-content')).toBeNull();
+  });
+
+  it('a reply streamed in many quick chunks ends on its whole text in one editor view', async () => {
+    const env = await setup();
+    const session = await startAndOpen(env);
+    const words = Array.from({ length: 40 }, (_, i) => `w${i}`);
+    for (const w of words) act(() => env.chat.emit(session.sessionId, { type: 'text', text: `${w} ` }));
+    const reply = screen.getByRole('log', { name: 'Conversation' }).querySelector<HTMLElement>('[data-entry="assistant"]')!;
+    await waitFor(() => expect(reply.querySelector('.cm-content')!.textContent!.trim()).toBe(words.join(' ')));
+    expect(reply.querySelectorAll('.cm-editor')).toHaveLength(1);
+  });
+
   it('ends the current turn on interrupt and the session still takes a prompt', async () => {
     const env = await setup();
     const session = await startAndOpen(env);

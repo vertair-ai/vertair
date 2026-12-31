@@ -4,6 +4,7 @@ import { refusalText } from '../platform/library';
 import { endSession, eventsUrl, interruptSession, listSessions, sendMessage, startSession, type ChatEvent, type ChatSession } from './api';
 import { applyEvent, emptyTranscript, withPrompt, type Entry, type Transcript } from './transcript';
 import { useSendFocus } from '../components/useSendFocus';
+import { MarkdownView } from '../components/MarkdownView';
 
 /**
  * `EventSource.CLOSED`: the browser has given up. It does so for any answer but a stream: a 404 (the session is gone),
@@ -16,12 +17,49 @@ const STREAM_LOST = "The session's events could not be read. Open it again to re
 
 const button = 'score-ui cursor-pointer rounded-control border border-border bg-transparent px-2 py-0.5 text-foreground disabled:cursor-default disabled:opacity-50';
 
+/**
+ * How often, at most, a reply that is still growing is drawn again. MarkdownView builds a new editor view for each new
+ * text, so a stream of small chunks is drawn at this pace rather than once per chunk; the latest text always follows.
+ */
+const REDRAW_MS = 120;
+
+/** `text`, passed on at once when it has not changed for REDRAW_MS, and otherwise at most once per REDRAW_MS, the latest always last. */
+function usePaced(text: string): string {
+  const [shown, setShown] = useState(text);
+  const drawn = useRef(0);
+  useEffect(() => {
+    if (text === shown) return;
+    const show = () => {
+      drawn.current = Date.now();
+      setShown(text);
+    };
+    const wait = drawn.current + REDRAW_MS - Date.now();
+    if (wait <= 0) {
+      show();
+      return;
+    }
+    const timer = setTimeout(show, wait);
+    return () => clearTimeout(timer);
+  }, [text, shown]);
+  return shown;
+}
+
+/** The agent's reply, drawn as Markdown. HTML in it appears as characters. */
+function AssistantReply({ text }: { text: string }) {
+  const shown = usePaced(text);
+  return (
+    <div data-entry="assistant" className="px-2 py-1">
+      <MarkdownView text={shown} />
+    </div>
+  );
+}
+
 function EntryLine({ entry }: { entry: Entry }) {
   switch (entry.kind) {
     case 'user':
       return <p data-entry="user" className="m-0 whitespace-pre-wrap rounded-control bg-surface-sunken px-2 py-1">{entry.text}</p>;
     case 'assistant':
-      return <p data-entry="assistant" className="m-0 whitespace-pre-wrap px-2 py-1">{entry.text}</p>;
+      return <AssistantReply text={entry.text} />;
     case 'tool':
       return <p data-entry="tool" className="m-0 px-2 text-[12px] text-muted-foreground" title={entry.input}>Tool: {entry.name}</p>;
     case 'error':
