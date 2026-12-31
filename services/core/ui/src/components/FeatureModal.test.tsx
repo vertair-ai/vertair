@@ -1,9 +1,10 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { vi } from 'vitest';
-import type { FeatureDetail } from '../platform/features';
+import type { FeatureDetail, FeatureStart } from '../platform/features';
 import { announceWorkItem, type WorkItem } from '../platform/workItems';
 import { featureDetail, mockApi, renderApp, SEEDED_FEATURES, SEEDED_PRD, type MockOptions } from '../testing/mockApi';
 import { NOT_LISTED_TEXT } from './FeatureModal';
+import { REQUESTED_TEXT, START_LABEL, TASK_LINK_TEXT, TOKENS_TEXT } from './StartFeature';
 
 // Features View REQ-12 (the feature modal) and REQ-13 (its tokens), through the whole page against the mocked API.
 
@@ -373,5 +374,136 @@ describe('no split of a feature (Reshape Features REQ-16)', () => {
     await screen.findByRole('link', { name: 'Features View' });
     expect(within(d).queryAllByRole('button', { name: /split/i })).toEqual([]);
     expect(within(d).queryByRole('form')).toBeNull();
+  });
+});
+
+// Reshape Features REQ-16, the start, inside the feature modal.
+describe('the start of a feature (Reshape Features REQ-16)', () => {
+  const BRIEF = { id: '11111111-2222-5333-8444-555555555555', name: 'build-brief-reshape.md' };
+  const OFFERED: FeatureStart = {
+    offered: true,
+    missing: null,
+    links: [],
+    brief: BRIEF,
+    approval: 'Approved by Vertair Manager.',
+    covers: [{ key: 'row-10', name: 'Planned Row' }],
+    task: null,
+  };
+  const TASK = story(`task-${BRIEF.id}`, { type: 'task', display_name: 'Write the stories' });
+
+  /** Opens row 10, a planned feature; `start` is what its reads give now, and a test may change it between reads. */
+  async function openPlanned(first: FeatureStart = OFFERED, options: MockOptions = {}) {
+    const now = { start: first };
+    const got = setup('#/features?open=row-10', {
+      workItems: [...ITEMS, TASK],
+      feature: (key) => (key === 'row-10' ? featureDetail(seeded('row-10'), { start: now.start, replaces: [{ key: 'row-3', name: 'Features View' }] }) : featureDetail(seeded(key))),
+      ...options,
+    });
+    const d = await featureDialog('Planned Row');
+    await within(d).findByRole('button', { name: START_LABEL });
+    return { ...got, d, now };
+  }
+  /** The reads of row 10 alone, without the start's POST. */
+  const reads = (api: ReturnType<typeof mockApi>) => api.requests.filter((r) => r.method === 'GET' && r.path === '/api/features/row-10');
+  const confirmation = (d: HTMLElement) => d.querySelector<HTMLElement>('[data-field="start-confirmation"]');
+
+  it('shows the start after the links to the documents and to other features, and before the stories', async () => {
+    const { d } = await openPlanned();
+    const order = [...d.querySelectorAll('[data-field], section')].map((e) => e.getAttribute('data-field') ?? e.getAttribute('aria-label'));
+    const at = (name: string) => order.indexOf(name);
+    expect(at('documents')).toBeLessThan(at('replaces'));
+    expect(at('replaces')).toBeLessThan(at('start'));
+    expect(at('start')).toBeLessThan(at('Stories'));
+  });
+
+  it('opens the confirmation inside the feature modal, not as another dialog', async () => {
+    const { d, user } = await openPlanned();
+    await user.click(within(d).getByRole('button', { name: START_LABEL }));
+    expect(within(d).getByText(TOKENS_TEXT)).toBeInTheDocument();
+    expect(screen.getAllByRole('dialog')).toEqual([d]);
+  });
+
+  it('after a success the feature modal reads its feature again, and the sentence, its link and the focus stay inside it', async () => {
+    const { d, user, api, now } = await openPlanned();
+    await user.click(within(d).getByRole('button', { name: START_LABEL }));
+    now.start = { ...OFFERED, offered: false, missing: 'The stories are requested.', brief: null, approval: null, covers: [], task: TASK.id };
+    const before = reads(api).length;
+    await user.click(within(confirmation(d)!).getByRole('button', { name: 'Start' }));
+    const done = await within(d).findByRole('status');
+    expect(done).toHaveTextContent(REQUESTED_TEXT);
+    await waitFor(() => expect(reads(api).length).toBeGreaterThan(before));
+    await act(async () => {});
+    expect(within(d).getByRole('status')).toHaveTextContent(REQUESTED_TEXT);
+    expect(within(within(d).getByRole('status')).getByRole('link', { name: TASK_LINK_TEXT })).toHaveAttribute('href', `#/features?open=row-10&item=${TASK.id}`);
+    expect(d.contains(document.activeElement)).toBe(true);
+  });
+
+  it('when the read of the task fails, the feature modal still reads its feature again', async () => {
+    const { d, user, api } = await openPlanned(OFFERED, { workItems: ITEMS });
+    await user.click(within(d).getByRole('button', { name: START_LABEL }));
+    const before = reads(api).length;
+    await user.click(within(confirmation(d)!).getByRole('button', { name: 'Start' }));
+    await within(d).findByText(REQUESTED_TEXT);
+    await waitFor(() => expect(reads(api).length).toBe(before + 1));
+    expect(within(d).getByText(REQUESTED_TEXT)).toBeInTheDocument();
+  });
+
+  it('a read again while the confirmation is open keeps what it showed, and it sends that brief', async () => {
+    const { d, user, api, now } = await openPlanned();
+    await user.click(within(d).getByRole('button', { name: START_LABEL }));
+    now.start = { ...OFFERED, brief: { id: '99999999-2222-5333-8444-555555555555', name: 'newer-brief.md' }, approval: 'Newer words.', covers: [{ key: 'row-5', name: 'Nothing Started' }] };
+    const before = reads(api).length;
+    act(() => announceWorkItem(ITEMS[0]));
+    await waitFor(() => expect(reads(api).length).toBe(before + 1));
+    await act(async () => {});
+    const c = confirmation(d)!;
+    expect(within(c).getByRole('link', { name: BRIEF.name })).toBeInTheDocument();
+    expect(within(c).queryByText('newer-brief.md')).toBeNull();
+    expect(within(c).queryByText('Newer words.')).toBeNull();
+    await user.click(within(c).getByRole('button', { name: 'Start' }));
+    await within(d).findByText(REQUESTED_TEXT);
+    expect(api.startRequests).toEqual([{ key: 'row-10', body: { brief: BRIEF.id } }]);
+  });
+
+  it('a new feature key closes the confirmation, and it never shows in, or starts, the other feature', async () => {
+    const { d, user, api } = await openPlanned(OFFERED, {
+      feature: (key) => featureDetail(seeded(key), { start: key === 'row-10' || key === 'row-5' ? OFFERED : undefined }),
+    });
+    await user.click(within(d).getByRole('button', { name: START_LABEL }));
+    expect(confirmation(d)).not.toBeNull();
+    window.location.hash = '#/features?open=row-5';
+    expect(await featureDialog('Nothing Started')).toBe(d);
+    await within(d).findByRole('button', { name: START_LABEL });
+    expect(confirmation(d)).toBeNull();
+    expect(within(d).queryByText(TOKENS_TEXT)).toBeNull();
+    expect(api.startRequests).toEqual([]);
+  });
+
+  it('the whole start goes with the keyboard alone', async () => {
+    const { d, user, api } = await openPlanned();
+    const open = within(d).getByRole('button', { name: START_LABEL });
+    open.focus();
+    await user.keyboard('{Enter}');
+    const c = confirmation(d)!;
+    expect(c).toHaveFocus();
+    await user.tab();
+    expect(within(c).getByRole('link', { name: BRIEF.name })).toHaveFocus();
+    await user.tab();
+    expect(within(c).getByRole('button', { name: 'Start' })).toHaveFocus();
+    await user.tab();
+    expect(within(c).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(within(d).getByRole('button', { name: START_LABEL })).toHaveFocus();
+    expect(api.startRequests).toEqual([]);
+    await user.keyboard('{Enter}');
+    await user.tab();
+    await user.tab();
+    expect(within(confirmation(d)!).getByRole('button', { name: 'Start' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    const done = await within(d).findByRole('status');
+    await waitFor(() => expect(done).toHaveFocus());
+    await user.tab();
+    expect(within(done).getByRole('link', { name: TASK_LINK_TEXT })).toHaveFocus();
+    expect(api.startRequests).toHaveLength(1);
   });
 });

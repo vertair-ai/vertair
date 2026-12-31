@@ -96,6 +96,32 @@ export interface FeatureDetail extends Feature {
   tokens: TokenTotal | null;
   replaces: FeatureRef[];
   replacedBy: FeatureRef[];
+  /** Whether this reader can start the feature, and what the start would use (Reshape Features REQ-14). */
+  start: FeatureStart;
+}
+
+/** A build brief, as `start` names it. */
+export interface FeatureBrief {
+  id: string;
+  name: string;
+}
+
+/** The part `start` of `GET /api/features/<key>` (Reshape Features REQ-14), as Core's `feature_start.start_of` and `for_reader` give it. */
+export interface FeatureStart {
+  /** True when this reader can start the feature now. */
+  offered: boolean;
+  /** Why the feature cannot be started, or null when it is offered. */
+  missing: string | null;
+  /** The briefs that `missing` is about: the briefs not yet approved, or the approved ones when there is more than one. */
+  links: FeatureBrief[];
+  /** The one approved brief that covers the feature, or null. */
+  brief: FeatureBrief | null;
+  /** The text of the brief's approval, or null. */
+  approval: string | null;
+  /** Each feature that the brief covers and that is not replaced, in the order of the brief. */
+  covers: FeatureRef[];
+  /** The id of the story-writing task of this feature, or null. */
+  task: string | null;
 }
 
 /** One feature by its key; a key that names no feature answers 404. */
@@ -128,4 +154,17 @@ export interface ReshapeAnswer {
 /** Sends a request for a merge. The same id with the same values answers the same items, so a request sent again creates nothing new. */
 export function requestReshape(body: ReshapeRequest): Promise<ReshapeAnswer> {
   return postJson<ReshapeAnswer>('/api/feature-requests', body);
+}
+
+/** What Core answers to a start, new (201) or repeated (200): the story-writing task. */
+export interface FeatureStartAnswer {
+  task: string;
+}
+
+/**
+ * Starts a feature (Reshape Features REQ-15): `POST /api/features/<key>/start` with exactly `{"brief": "<id>"}`. The same
+ * brief answers the same task, so a start sent again creates nothing new; a brief that is no longer the right one is refused.
+ */
+export function startFeature(key: string, brief: string): Promise<FeatureStartAnswer> {
+  return postJson<FeatureStartAnswer>(`/api/features/${encodeURIComponent(key)}/start`, { brief });
 }

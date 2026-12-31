@@ -5,6 +5,7 @@ import { refusalText } from '../platform/library';
 import { onWorkItemChanged } from '../platform/workItems';
 import { formatRoute, type Route } from '../route';
 import { shippedText } from '../views/FeaturesView';
+import { StartFeature } from './StartFeature';
 import { button, FOCUSABLE, tokensText } from './WorkItemModal';
 
 type FeaturesRoute = Extract<Route, { view: 'features' }>;
@@ -114,8 +115,11 @@ function FeatureLinks({ label, field, features, featureLink }: { label: string; 
   );
 }
 
-/** The parts of REQ-12 in their order; a part without content does not show, except the specification and the stories. */
-function Details({ feature, route }: { feature: FeatureDetail; route: FeaturesRoute }) {
+/**
+ * The parts of REQ-12 in their order; a part without content does not show, except the specification and the stories. The
+ * start (Reshape Features REQ-16) comes after the links and before the stories; `onReadAgain` reads the feature again.
+ */
+function Details({ feature, route, onReadAgain }: { feature: FeatureDetail; route: FeaturesRoute; onReadAgain: () => void }) {
   const itemLink = (id: string) => formatRoute({ ...route, item: id });
   const docLink = (id: string) => formatRoute({ ...route, doc: id });
   const featureLink = (key: string) => formatRoute({ ...route, open: key });
@@ -173,6 +177,16 @@ function Details({ feature, route }: { feature: FeatureDetail; route: FeaturesRo
       </p>
       <FeatureLinks label="Replaces" field="replaces" features={feature.replaces} featureLink={featureLink} />
       <FeatureLinks label="Replaced by" field="replaced-by" features={feature.replacedBy} featureLink={featureLink} />
+      {/* Keyed by the feature, so that a confirmation of one feature never shows in, or starts, another one. */}
+      <StartFeature
+        key={feature.key}
+        featureKey={feature.key}
+        state={feature.state}
+        start={feature.start}
+        itemLink={itemLink}
+        docLink={docLink}
+        onReadAgain={onReadAgain}
+      />
       <Part label="Stories">
         {feature.storyList.length === 0 ? (
           <p className="m-0 text-muted-foreground">No stories</p>
@@ -335,7 +349,7 @@ export function FeatureModal({ featureKey, route, covered, onClose }: { featureK
             </button>
           </div>
         )}
-        {feature !== null && <Details feature={feature} route={route} />}
+        {feature !== null && <Details feature={feature} route={route} onReadAgain={() => void load()} />}
       </div>
     </div>
   );

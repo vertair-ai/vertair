@@ -5,7 +5,7 @@ import { vi } from 'vitest';
 import App from '../App';
 import type { Acceptance, AcceptanceRecord, AcceptanceWrite } from '../platform/acceptance';
 import type { Release, ReleaseApprovalWrite } from '../platform/releases';
-import type { Feature, FeatureDetail, Features, ReshapeRequest } from '../platform/features';
+import type { Feature, FeatureDetail, Features, FeatureStart, ReshapeRequest } from '../platform/features';
 import type { PrdRequestProject } from '../platform/prdRequests';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
 import type { SearchAnswer } from '../platform/search';
@@ -72,7 +72,24 @@ export interface MockOptions {
    * other values with 409 `ID_IN_USE`. The drafting task's id is the request's id.
    */
   reshape?: (body: ReshapeRequest) => Answer | undefined;
+  /**
+   * What `POST /api/features/<key>/start` answers (Reshape Features REQ-15), as a function of the key and the body; undefined
+   * passes to the default, which answers 201 with a new task the first time for a brief, and 200 with the same task afterwards.
+   * The task's id is `task-<brief>`.
+   */
+  start?: (key: string, body: { brief: string }) => Answer | undefined;
 }
+
+/** The `start` of a single read whose test gives none: not offered, with a sentence, empty lists and nulls (Reshape Features REQ-14). */
+export const START_NOT_OFFERED: FeatureStart = {
+  offered: false,
+  missing: 'This feature has no approved build brief.',
+  links: [],
+  brief: null,
+  approval: null,
+  covers: [],
+  task: null,
+};
 
 /** The `updated_at` of a single read whose test gives none, in the form Core sends it. */
 export const DEFAULT_UPDATED_AT = '2026-12-24T10:00:00.123456+00:00';
@@ -158,7 +175,7 @@ export function featuresFor(body: Features): (project: string | undefined) => Fe
 
 /** The single read of a listed feature: the feature, and what the single read adds, empty unless `patch` gives it. */
 export function featureDetail(feature: Feature, patch: Partial<FeatureDetail> = {}): FeatureDetail {
-  return { ...feature, stateReason: 'The stories say so.', causes: [], storyList: [], tokens: feature.document === null ? null : { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, unknownSteps: 0 }, replaces: [], replacedBy: [], ...patch };
+  return { ...feature, stateReason: 'The stories say so.', causes: [], storyList: [], tokens: feature.document === null ? null : { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, unknownSteps: 0 }, replaces: [], replacedBy: [], start: START_NOT_OFFERED, ...patch };
 }
 
 /** The default answer of the single read: the seeded list's features by key, or by document id, which is Core's key for a document. */
@@ -246,6 +263,10 @@ export function mockApi(options: MockOptions = {}) {
   const reshapeRequests: ReshapeRequest[] = [];
   /** The requests that the default answer accepted, by id. */
   const reshapes = new Map<string, ReshapeRequest>();
+  /** Every body sent to `POST /api/features/<key>/start`, in order, with its key, whatever the answer. */
+  const startRequests: { key: string; body: { brief: string } }[] = [];
+  /** The tasks that the default answer of a start made, by brief. */
+  const starts = new Map<string, string>();
 
   function tree(repo: string): TreeEntry[] {
     const root: TreeEntry[] = [];
@@ -317,6 +338,19 @@ export function mockApi(options: MockOptions = {}) {
       }
       const same = (r: ReshapeRequest) => JSON.stringify([r.project, r.action, [...r.features].sort(), r.text]);
       return same(before) === same(body) ? { status: 200, body: items } : { status: 409, body: { error: 'ID_IN_USE', message: 'This id belongs to another request.' } };
+    }
+    const started = /^\/api\/features\/([^/?]+)\/start$/.exec(path);
+    if (started && method === 'POST') {
+      const key = decodeURIComponent(started[1]);
+      const body = JSON.parse(req.body as string) as { brief: string };
+      startRequests.push({ key, body });
+      const given = options.start?.(key, body);
+      if (given !== undefined) return given;
+      const before = starts.get(body.brief);
+      if (before !== undefined) return { status: 200, body: { task: before } };
+      const task = `task-${body.brief}`;
+      starts.set(body.brief, task);
+      return { status: 201, body: { task } };
     }
     const single = /^\/api\/features\/([^/?]+)$/.exec(path);
     if (single && method === 'GET') {
@@ -634,6 +668,7 @@ export function mockApi(options: MockOptions = {}) {
     releaseWrites,
     reviewWrites,
     reshapeRequests,
+    startRequests,
     /** Replaces a review task's `prdReview`, as Core's would change behind the page: the next read gives it. */
     setReview(id: string, r: PrdReview) {
       reviews[id] = r;
