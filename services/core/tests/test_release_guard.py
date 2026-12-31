@@ -73,10 +73,10 @@ def test_req08_a_header_or_a_field_that_names_a_person_changes_nothing(clean_db)
                    **{key: value for key, value in forged.items() if key != 'actor'})
 
 
-def test_req08_only_the_acceptance_and_the_approval_give_the_guards_argument():
+def test_req08_only_the_acceptance_and_the_approvals_give_the_guards_argument():
     given = [path.name for path in sorted(Path(store.__file__).parent.rglob('*.py'))
              if 'accepting=True' in path.read_text()]
-    assert given == ['acceptance.py', 'release_approval.py']
+    assert given == ['acceptance.py', 'approvals.py', 'release_approval.py']
 
 
 def test_req08_the_approval_itself_completes_the_release(alice):  # noqa: F811
