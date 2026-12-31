@@ -1181,7 +1181,7 @@ When Core accepts the request, the form says "The agent is drafting. You get a r
 2. The agent writes the new specification in the folder `features` beside the PRD. It may also ask a question, or stop.
 3. When the drafting task stops, you get one review task, `Feature draft: <title>`, assigned to you.
 
-Until you accept the draft, nothing changes: the old specifications, their metadata and the PRD stay as they are. The new documents wait in the library as documents without a type.
+Until you accept the draft, nothing changes: the old specifications, their metadata and the PRD stay as they are. The new document waits in the library as a document without a type.
 
 A refused request keeps your choice and your text, and shows Core's sentence. The common refusals:
 
@@ -1208,10 +1208,10 @@ The panel shows:
 - The features of the request. A feature with a specification links to it, and a planned row with no specification shows "(no document)".
 - Each old specification that has no numbered requirements, with "This specification has no numbered requirements, so Core did not compare it."
 - **Requirements left out**: each old requirement that the draft does not carry over, with its specification, the reason, and the PRD passage that the draft names for it, or "No PRD passage".
-- **New documents**: the new specifications, each a link that opens it in the **Documents** view.
+- **New documents**: the new specification, as a link that opens it in the **Documents** view.
 - The first reason why the draft cannot be accepted, when there is one.
 
-Each new specification has a section "Where the old requirements went". Its table says, for each numbered requirement of the old specifications, which new document takes it, or why it is left out. Core compares this table with the old specifications.
+The new specification has a section "Where the old requirements went". Its table says, for each numbered requirement of the old specifications, which requirement of the new specification takes it, or why it is left out. Core compares this table with the old specifications.
 
 ### The three actions
 
@@ -1232,8 +1232,8 @@ When Core finds a reason not to accept, the panel shows the sentence and does no
 | The drafting task stopped without a finished draft. | Send it back with your answer, or close without accepting. |
 | The draft is not complete: a merge needs exactly one new document, and it must be a Markdown file on `main`, without a type, in the request's folder, with a file name that a link can hold: no space, no round bracket and no other character that a link cannot hold. | Send it back. The box starts with Core's sentence. |
 | An old specification cannot be read from `main`: its file is gone, or it is not text. | Restore it on `main`, then accept. |
-| A requirement of an old specification is missing from the tables "Where the old requirements went", or a row of them is wrong. | Send it back. |
-| The PRD still holds what the draft drops: a goal or an acceptance criterion that no new specification claims, or the passage of a left-out requirement. | Amend the PRD first, then accept. Or send the draft back. |
+| A requirement of an old specification is missing from the table "Where the old requirements went", or a row of the table is wrong. | Send it back. |
+| The PRD still holds what the draft drops: a goal or an acceptance criterion that the new specification does not claim, or the passage of a left-out requirement. | Amend the PRD first, then accept. Or send the draft back. |
 | A feature of the request is no longer Planned, is replaced, or belongs to another PRD now. | Close without accepting. Request again if you still want the change. |
 | The capability table of the PRD cannot be read. | Repair the PRD's capability table, then accept. |
 | The library's working copy holds edits that are not merged. | Merge them or undo them first, then accept. |
@@ -1244,12 +1244,12 @@ When Core finds a reason not to accept, the panel shows the sentence and does no
 
 An acceptance makes these changes together, and closes the review task:
 
-- The new documents become Feature Specifications with the status Draft, governed by the PRD.
-- The old specifications are marked as replaced by the new ones. The **Features** view lists their features only when **Show replaced features** is on, with the mark **Replaced**.
-- The PRD's capability table names the new specifications in place of the old ones. Core commits this change to `main`.
+- The new document becomes a Feature Specification with the status Draft, governed by the PRD.
+- The old specifications are marked as replaced by the new one. The **Features** view lists their features only when **Show replaced features** is on, with the mark **Replaced**.
+- The PRD's capability table names the new specification in place of the old ones. Core commits this change to `main`.
 - Every story of the old features moves to the new feature.
 
-The acceptance does not approve the new specifications. Review and approve them as you would any draft.
+The acceptance does not approve the new specification. Review and approve it as you would any draft.
 
 ---
 
