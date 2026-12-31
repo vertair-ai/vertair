@@ -1274,7 +1274,7 @@ The start creates no story itself and moves no story.
 
 The button **Start this feature** is in the feature's modal, after **Replaces** and **Replaced by** and before **Stories**. See [The feature's modal](#the-features-modal).
 
-The button shows to a person who may add work items. That person need not be in the group `assignable-users`, because the start assigns nothing to them. Every other person sees "Starting a feature needs the permission workitems.add_workitem." in its place.
+The button shows to a person who may add work items. That person need not be in the group `assignable-users`, because the start assigns nothing to them. Another person never sees the button. When only the permission is missing, a Planned feature shows "Starting a feature needs the permission workitems.add_workitem." in its place.
 
 The project needs `pm-drafting-agent` in its list of agents, and it must record its work items in Core; see [What a project needs first](#what-a-project-needs-first).
 
@@ -1284,8 +1284,8 @@ The button shows only when all of these hold:
 
 - The feature is **Planned** and not replaced.
 - The feature has a specification.
-- The feature has no story yet.
-- No start of its brief was made before.
+- The feature has no story. Cancelled stories do not count.
+- No start of its brief was made before. When the task of that start was deleted, the button shows, but the start is refused.
 - Exactly one approved build brief covers the feature.
 
 Core reads the briefs on `main`, in the project's library repository. It reads only documents of the type Build Brief that are not replaced. A document in the working copy that is not merged to `main` does not count.
@@ -1308,7 +1308,7 @@ Click **Start this feature**. A confirmation opens in its place. It says:
 - The approval, quoted from the brief's header: the value that made it approved.
 - **The brief covers:** every feature that starts with this one.
 
-Click **Start** to start, or **Cancel** to close the confirmation. The confirmation keeps what it showed when it opened, and starts that brief.
+Click **Start** to start, or **Cancel** to close the confirmation. The confirmation keeps what it showed when it opened, and starts that brief. Core reads the brief again at the start, so a feature that was added to the brief in the meantime starts too.
 
 ### After the start
 
