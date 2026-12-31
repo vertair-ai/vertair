@@ -310,7 +310,8 @@ def refuse_identity_of_deleted_item(work_item_id, external_key=None, *, what: st
 
 
 @transaction.atomic
-def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = write_gate.Origins.DIRECT) -> WorkItem:
+def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = write_gate.Origins.DIRECT,
+                     approval: bool = False) -> WorkItem:
     """input: { id (REQUIRED), project, type, displayName, description,
     status, priority, parentId, writesFiles, writesServices,
     assigneeAgentId, assigneeUser (a username — human-work-items.md
@@ -319,7 +320,13 @@ def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = 
     'proposed'), specificationLink: {artifactId, requirementId} (optional,
     work-items.md REQ-01 — "a Refinement Agent records them when it
     creates the work item"), artifactLinks: [artifactId, ...] (optional,
-    REQ-02, order preserved) }"""
+    REQ-02, order preserved) }
+
+    `approval` (Decision and Approval Types REQ-01) is the one way to create
+    an item of the type `approval`. Only `workitems/approvals.py` passes it;
+    no route, command or form does. With it the input's type must be
+    `approval`. Without it both `decision` and `approval` are refused: a
+    decision gets its type from its `records` link (`_create_link_core`)."""
     if not input or not input.get('id'):
         raise ValidationError('createWorkItem requires an id (canonical identity)')
     if not input.get('project'):
@@ -328,6 +335,12 @@ def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = 
         raise ValidationError('createWorkItem requires a type')
     if not input.get('displayName'):
         raise ValidationError('createWorkItem requires a displayName')
+
+    # Decision and Approval Types REQ-01: each of the two types has one writer.
+    _refuse_decision_and_approval_types(input, approval=approval)
+    # REQ-10: a decision or an approval takes no agent.
+    if input.get('assigneeAgentId'):
+        _refuse_agent_for_person_types(input['type'])
 
     status = input.get('status') or 'proposed'
 
@@ -425,6 +438,43 @@ def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = 
     return get_work_item(item.id)
 
 
+# Decision and Approval Types REQ-01 and REQ-10: the two types a person's
+# work has, and the texts with which the store refuses their other writers.
+DECISION_TYPE = 'decision'
+APPROVAL_TYPE = 'approval'
+PERSON_WORK_TYPES = (DECISION_TYPE, APPROVAL_TYPE)
+NO_AGENT_TEXT = 'assignWorkItem: a decision or an approval is a person\'s work and takes no agent'
+APPROVAL_NEEDS_PERSON_TEXT = 'assignWorkItem: an approval needs a person'
+APPROVAL_STATUS_TEXT = 'transitionStatus: an approval changes only when its assignee approves it or sends it back'
+APPROVAL_NOT_DELETED_TEXT = 'An approval cannot be deleted. Its assignee can send it back.'
+
+
+def _refuse_decision_and_approval_types(input: dict, *, approval: bool) -> None:
+    """REQ-01's refusals of `create_work_item`, for every origin, before any
+    row is written."""
+    item_type = input.get('type')
+    if approval:
+        if item_type != APPROVAL_TYPE:
+            raise ValidationError('createWorkItem: approval=True creates only an item of the type "approval"')
+    elif item_type == DECISION_TYPE:
+        raise ValidationError('createWorkItem: a decision is made by putting a decision, '
+                              'not by creating an item of the type "decision"')
+    elif item_type == APPROVAL_TYPE:
+        raise ValidationError('createWorkItem: an approval is made by asking for an approval, '
+                              'not by creating an item of the type "approval"')
+    parent_id = input.get('parentId')
+    if parent_id and WorkItem.objects.filter(id=parent_id, type=APPROVAL_TYPE).exists():
+        raise ValidationError('createWorkItem: an approval has no child items')
+
+
+def _refuse_agent_for_person_types(item_type: Optional[str]) -> None:
+    """REQ-10: an Agent Assignee is refused for a decision and an approval.
+    The caller has already let through a write that names the agent already
+    held, or that clears it."""
+    if item_type in PERSON_WORK_TYPES:
+        raise ValidationError(NO_AGENT_TEXT)
+
+
 # ---------------------------------------------------------------------------
 # Canonical assignment authority
 # ---------------------------------------------------------------------------
@@ -495,6 +545,8 @@ def assign_work_item(work_item_id, agent_id: Optional[str] = None, *, user: Any 
             write_gate.refuse(origin, 'clearing a work item\'s Agent Assignee')
         # Every validation local mode runs apart from the gate, with no row
         # locked and nothing written, and then the Jira write.
+        if agent_id is not None and agent_id != item.assignee_agent_id:
+            _refuse_agent_for_person_types(item.type)
         _assert_assignment_valid(item.project, work_item_id, agent_id)
         return jira_writer.push_assignment(item, agent_id, completion_key=completion_key)
 
@@ -507,6 +559,14 @@ def _assign_work_item_core(work_item_id, agent_id: Optional[str] = None, *, user
     item = WorkItem.objects.select_for_update().filter(id=work_item_id).first()
     if not item:
         raise ValidationError(f'assignWorkItem: no work item {work_item_id}')
+
+    # Decision and Approval Types REQ-10: no new agent for a decision or an
+    # approval. Naming the agent already held, or clearing it, is allowed.
+    if agent_id is not None and agent_id != item.assignee_agent_id:
+        _refuse_agent_for_person_types(item.type)
+    # REQ-09, "Reassigning": an approval keeps a User Assignee, who answers it.
+    if item.type == APPROVAL_TYPE and user is not UNCHANGED and not user:
+        raise ValidationError(APPROVAL_NEEDS_PERSON_TEXT)
 
     username = user if user is not UNCHANGED and user else None
     verdict = {}
@@ -805,6 +865,10 @@ def _recompute_parent_rollup(parent_id, actor: Optional[str], *, deploying: bool
     when it is (REQ-02)."""
     parent = WorkItem.objects.filter(id=parent_id).first()
     if not parent:
+        return
+    # Decision and Approval Types REQ-09: only its assignee's answer moves an
+    # approval, so a child never rolls one up.
+    if parent.type == APPROVAL_TYPE:
         return
 
     # REQ-09, "Derived writes go through the router too": this is a write
@@ -1137,15 +1201,24 @@ def _validate_transition(item: WorkItem, new_status: str, *, accepting: bool = F
     writes nothing), so a Jira-mode push is refused by exactly what refuses
     the same write in local mode.
 
-    `accepting` is `acceptance.accept_story`'s and `release_approval.approve`'s
-    own: only those writes complete a delivered story (story-acceptance.md
-    REQ-06) and a release (Release in Vertair REQ-08)."""
+    `accepting` is `acceptance.accept_story`'s, `release_approval.approve`'s
+    and `approvals.answer`'s own: only those writes complete a delivered
+    story (story-acceptance.md REQ-06) and a release (Release in Vertair
+    REQ-08), and only the last moves an approval (Decision and Approval
+    Types REQ-09)."""
     from . import acceptance, release_approval  # they reach this module themselves
 
     custom_statuses = project_config.get_custom_statuses(item.project)
     validity = status_vocabulary.validate_status(new_status, custom_statuses)
     if not validity['ok']:
         raise ValidationError(f'transitionStatus: {validity["reason"]}')
+
+    # Decision and Approval Types REQ-09: an approval moves only by its
+    # assignee's answer, which passes `accepting`. Every other caller is
+    # refused, a closed approval's reopening included. A write of the
+    # present status passes and changes nothing.
+    if item.type == APPROVAL_TYPE and not accepting and new_status != item.status:
+        raise ValidationError(APPROVAL_STATUS_TEXT)
 
     # Cancelling a story that is still `proposed` is abandoning it, not
     # moving it toward delivery, so it needs no contract; every other move
@@ -1977,6 +2050,15 @@ def _number_decision(work_item_id) -> None:
     WorkItem.objects.filter(id=work_item_id, decision_number__isnull=True).update(decision_number=highest + 1)
 
 
+def _type_decision(work_item_id, actor: str) -> None:
+    """Decision and Approval Types REQ-01: the item a `records` link points
+    to becomes a `decision` where it is a `task`, with one history row. Only
+    the column `type` is written, by a queryset update, so `updated_at`
+    stays. An item of another type keeps its type."""
+    if WorkItem.objects.filter(id=work_item_id, type='task').update(type=DECISION_TYPE):
+        _append_history(work_item_id, 'type', 'task', DECISION_TYPE, actor)
+
+
 def _ready_record_tasks_on_answer(item: WorkItem, author: str) -> None:
     """PM Agents REQ-17: when the open decision's User Assignee comments,
     move each `proposed` record task linked to it by `records` (the link runs
@@ -2044,6 +2126,9 @@ def _create_link_core(from_work_item_id, to_work_item_id, link_type: str, *,
     to_item = get_work_item(to_work_item_id)
     if not from_item or not to_item:
         raise ValidationError('createLink: both work items must exist')
+    if link_type == RECORDS_LINK_TYPE and to_item.type == APPROVAL_TYPE:
+        # Decision and Approval Types REQ-01: an approval is not a decision.
+        raise ValidationError('createLink: a records link cannot point to an approval')
 
     if link_type == RECORDS_LINK_TYPE:
         # REQ-13: the lock comes before the lookup and before the insert.
@@ -2065,6 +2150,7 @@ def _create_link_core(from_work_item_id, to_work_item_id, link_type: str, *,
     )
     if link_type == RECORDS_LINK_TYPE:
         _number_decision(to_work_item_id)
+        _type_decision(to_work_item_id, actor or 'system')
     _append_history(to_work_item_id, 'work_item_link', None, f'{link_type}:{from_work_item_id}', actor or 'system')
     _write_outbox_event(
         project=from_item.project, event_type='work_item.link_created', work_item_id=to_work_item_id,
@@ -3322,6 +3408,9 @@ def mark_work_item_deleted(work_item_id, *, actor: str) -> WorkItem:
     deleted blocker no longer blocks. The caller has checked the refusals
     (flights, children), which need the admin's selection."""
     item = _lock_any_work_item(work_item_id)
+    # Decision and Approval Types REQ-09: open or closed, an approval stays.
+    if item.type == APPROVAL_TYPE:
+        raise ValidationError(APPROVAL_NOT_DELETED_TEXT)
     if item.deleted_at is not None:
         raise ValidationError(f'Work item "{item.display_name}" ({item.id}) is already deleted')
     now = timezone.now()

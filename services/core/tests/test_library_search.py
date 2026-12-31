@@ -134,7 +134,7 @@ def test_req05_one_decision_one_story_and_one_document_each_once_with_every_fiel
 
     assert answer(alice, 'marmots') == {
         'decisions': {'total': 1, 'results': [
-            {'id': decision, 'external_key': None, 'display_name': 'Where do marmots go?', 'type': 'task',
+            {'id': decision, 'external_key': None, 'display_name': 'Where do marmots go?', 'type': 'decision',
              'status': 'ready', 'project': PROJECT, 'matched': 'name',
              'decisionNumber': WorkItem.objects.get(pk=decision).decision_number}]},
         'workItems': {'total': 1, 'results': [
