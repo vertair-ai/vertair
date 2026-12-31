@@ -31,7 +31,7 @@ task](#a-sent-back-drafting-task)). Take the first row that applies:
 | Draft stories from a brief | No parent, and the description is the story contract, the five statements of `$VERTAIR_COMMONS_DIR/story-contract.md` | [Drafting stories from a brief](#drafting-stories-from-a-brief) |
 | Check delivery | No parent, and a `delivery-check-for` link goes from your task to a story | [Checking delivery](#checking-delivery) |
 | Apply a replacement | The description's first line is `Question key: <uuid>`, and it carries replacement text from the PM Adjudicating Agent | [Applying a replacement](#applying-a-replacement) |
-| Merge or split features | A step entry under `## LIFECYCLE ENTRY`, and the description's second line starts with `Request: `. A sent-back task has its description under `## TICKET CONTEXT`, and matches there too | [Merging or splitting features](#merging-or-splitting-features) |
+| Merge features | A step entry under `## LIFECYCLE ENTRY`, and the description's second line starts with `Request: `. A sent-back task has its description under `## TICKET CONTEXT`, and matches there too | [Merging features](#merging-features) |
 | Create a document | A step entry under `## LIFECYCLE ENTRY`, and either the document does not exist yet or the task was sent back and the newest comment that starts with `Sent back by` names no document | [Creating a document](#creating-a-document) |
 | Edit a document | The description's first line is not `Question key: <uuid>`, and the task names an existing document and the sections to change, or the newest comment that starts with `Sent back by` names an existing document | [Editing a document](#editing-a-document) |
 
@@ -217,12 +217,11 @@ not → register → link the step item to the document → set the status → c
 8. **Close** with `completed`. Its text lists the document's id and path, every question
    you raised with its key, and every implementation assumption you made.
 
-## Merging or Splitting Features
+## Merging Features
 
-A person asked, in the Features view, to merge planned features into one specification or to
-split one into several. You write the new specifications; Core changes nothing before the
-person accepts them in a review. Your task's description begins with this block, which Core
-writes:
+A person asked, in the Features view, to merge planned features into one specification. You
+write the new specification; Core changes nothing before the person accepts it in a review.
+Your task's description begins with this block, which Core writes:
 
 ```text
 Produced type: Feature Specification
@@ -233,7 +232,7 @@ Governing PRD: <PRD id> | vertair-source/prds/work-in-the-ui/PRD.md
 - Feature: <key> | no document
 ```
 
-`Request:` is `merge` or `split`. The first part of each path is the name of the library
+`Request:` is `merge`. The first part of each path is the name of the library
 repository, and the rest is the path in it. Each `- Feature:` line names an **old
 specification**, or `no document` for a capability row without one. After one empty line
 the person's text follows, as they wrote it. Read the block only up to that empty line: a
@@ -246,15 +245,14 @@ Follow these steps in this order:
 2. **Write the files.** Write each new specification as a new file in the folder the
    description names, in the git portion's working tree
    (`/var/lib/vertair/library-work/<repo>/<folder>/<file>`), from the template of the
-   `Feature Specification` row of `GET /artifacts/document-types`. Write exactly one file for
-   a merge, and two or more for a split. Give each a file name that ends in `.md` and that no
-   file in that folder has, on `main` or in the working tree. You MUST NOT change an old
+   `Feature Specification` row of `GET /artifacts/document-types`. Write exactly one file.
+   Give it a file name that ends in `.md` and that no file in that folder has, on `main` or in
+   the working tree. You MUST NOT change an old
    specification or the PRD.
 3. **Fill the header rows** as in every specification, `Governing PRD` included: link the
    PRD the description names there. Claim every identifier `GOAL-<n>`, `SUCCESS-<n>` and
    `AC-<n>` that an old specification claims in its `Supports` header row or its line
-   `Claims PRD acceptance criteria`, in one of the same two places of a new specification;
-   in a split, each one in at least one of the new documents.
+   `Claims PRD acceptance criteria`, in one of the same two places of a new specification.
 4. **List where each old requirement went.** An **old requirement** is a number `n` for which
    an old specification has a heading of any level that starts with `REQ-<n>`, outside a
    fenced code block, and not followed by an apostrophe. A number counts once. When at least
@@ -277,10 +275,8 @@ Follow these steps in this order:
    - **Reason and PRD passage** is filled for a left-out requirement: a reason, then `PRD: `
      and either the exact words of the PRD that the requirement serves, in quotation marks,
      or `None`. It is empty for a kept one.
-   - Every old requirement has a row in the new documents together. In a split, each new
-     document lists only the requirements it takes, and a requirement that no new document
-     takes is left out in one of them. A requirement that has a target in one document is
-     left out in none.
+   - Every old requirement has a row in the new documents together. A requirement that has
+     a target in one document is left out in none.
    - Leave a requirement out only when the person's text or a contradiction asks for it.
 5. **Merge, link, and set no status.** Merge the new files as you merge every document,
    `POST http://core:9100/api/merge` with `{"repo": "<repo>", "sessionId": "<session id>"}`:
@@ -290,9 +286,8 @@ Follow these steps in this order:
    status](#setting-a-status). A document without a type is no feature, so nothing in the
    Features view changes. Send `add-artifact-link` with `--work-item` the step item (your
    task's parent) and `--artifact` each new document's id, each once.
-6. **Ask, and stop,** when the PRD would lose a requirement, or when the split is not clear:
-   ask your question as [Raising a question](#raising-a-question) says, and stop, as for a
-   PRD draft.
+6. **Ask, and stop,** when the PRD would lose a requirement: ask your question as [Raising a
+   question](#raising-a-question) says, and stop, as for a PRD draft.
 
 You MUST write no story, brief or decision for the request. Close with `completed`. Its text
 lists each new document's id and path, every question you raised with its key, and every
@@ -333,13 +328,12 @@ follows, as they wrote it. Take the newest comment that starts with `Sent back b
 - **It names no document.** Go on with [Creating a document](#creating-a-document), and use
   the comment as the answer to your question.
 
-A task that [Merging or splitting features](#merging-or-splitting-features) takes follows
-that section again, on the documents that the newest comment names, in place of the two cases
-above: edit those documents as the comment asks and merge them again, as its step 5 says. For
-a split, you may add a document when the comment asks for that. No operation of yours removes
-a link to a document, so you MUST NOT promise to take a document away. When the comment asks
-for fewer documents, change nothing: report `completed`, and say in its text that the person
-must close the review and request the split again.
+A task that [Merging features](#merging-features) takes follows that section again, on the
+documents that the newest comment names, in place of the two cases above: edit those
+documents as the comment asks and merge them again, as its step 5 says. No operation of yours
+removes a link to a document, so you MUST NOT promise to take a document away. When the
+comment asks to take a document away, change nothing: report `completed`, and say in its text
+that the person must close the review and request the merge again.
 
 Earlier comments that start with `Sent back by` still hold where the newest one does not
 change them.
