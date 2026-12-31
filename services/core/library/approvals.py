@@ -59,9 +59,14 @@ def sha256_of(content: bytes) -> str:
 def main_bytes(repo: gitrepo.Repo, relative: str) -> bytes | None:
     """The bytes of ``relative`` on ``main``, as git stores them: ``git
     cat-file blob`` applies no change of line ends or encoding. None when the
-    path is no file on ``main``."""
-    result = repo.git('cat-file', 'blob', f'{gitrepo.MAIN_BRANCH}:{relative}', check=False)
-    return result.stdout if result.returncode == 0 else None
+    path is no file on ``main``. The tree is asked first, because ``cat-file``
+    ends with the same code for a missing path and for a damaged repository:
+    a git that fails raises ``GitError``, which is a 500 and no answer about
+    the document."""
+    entry = repo.git('ls-tree', '-z', gitrepo.MAIN_BRANCH, '--', relative).stdout
+    if entry.split(b'\t', 1)[0].split(b' ')[1:2] != [b'blob']:
+        return None
+    return repo.git('cat-file', 'blob', f'{gitrepo.MAIN_BRANCH}:{relative}').stdout
 
 
 def _located(artifact: Artifact | None) -> tuple[documents.Document, gitrepo.Repo, str] | None:
