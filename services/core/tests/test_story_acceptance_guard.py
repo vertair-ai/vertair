@@ -347,14 +347,14 @@ def test_req06_the_admin_form_takes_no_argument(clean_db):
         assert_refused(story, ways=[by_admin], **{name: 'true'})
 
 
-def test_req06_only_the_acceptance_write_can_give_the_argument(clean_db):
+def test_req06_only_the_acceptance_and_approval_writes_can_give_the_argument(clean_db):
     """`transition_status` is what every route, command and form calls."""
     parameters = inspect.signature(store.transition_status).parameters
     assert 'accepting' not in parameters
     assert not [p for p in parameters.values() if p.kind is inspect.Parameter.VAR_KEYWORD]
     given = [path.name for path in sorted(Path(store.__file__).parent.rglob('*.py'))
              if 'accepting=True' in path.read_text()]
-    assert given == ['acceptance.py', 'release_approval.py']
+    assert given == ['acceptance.py', 'approvals.py', 'release_approval.py']
 
 
 # ---------------------------------------------------------------------------
