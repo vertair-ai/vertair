@@ -4,7 +4,8 @@ Features View REQ-08 (the single read) and Core's part of REQ-13:
 the seeded library of ``test_features_list.py``.
 
 The answer is the feature as the list gives it, and ``stateReason``,
-``causes``, ``storyList``, ``tokens``, ``replaces`` and ``replacedBy``. The
+``causes``, ``storyList``, ``tokens``, ``replaces``, ``replacedBy`` and
+``start`` (Reshape Features REQ-14, at the end of this file). The
 set-up is that of ``test_features_list.py`` and ``test_features_marks.py``:
 their ``library`` fixture, their ``story`` and ``subtask`` helpers, which set
 a status directly, and the ``checks`` fixture, which gives the current check
@@ -14,25 +15,34 @@ of each story. The steps of ``tokens`` are written as
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import timedelta
 
 import pytest
+from django.contrib.auth.models import Group
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 
-from artifacts.models import PRD_TYPE, Artifact, ArtifactSupersession
-from library import features
-from tests.test_features_list import _add_features, body, by_key, library, story  # noqa: F401 - library is a fixture
+from artifacts.models import FEATURE_TYPE, PRD_TYPE, Artifact, ArtifactSupersession
+from library import feature_start, features
+from tests.jira_fixture import permissive_jira  # noqa: F401 - a fixture
+from tests.test_features_list import (  # noqa: F401 - library is a fixture
+    FOLDER, _add_features, body, by_key, library, record, story, typed,
+)
 from tests.test_features_marks import NOW, check_with, checks, open_decision_on, park, subtask  # noqa: F401
 from tests.test_library_app_support import csrf, lib, person  # noqa: F401 - lib is a fixture
+from tests.test_library_decision_put import manager, pm_agents  # noqa: F401 - pm_agents is a fixture
+from tests.test_library_prd_projects import import_into
+from tests.test_library_work_item import PROJECT
+from tests.test_v82_audit_story_support import DRAFTING
 from tests.test_token_totals import child_of, counts, step, thread_of, total
-from workitems import store, token_totals
+from workitems import assignment, project_config, registry, store, token_totals
 from workitems.models import WorkItem, WorkItemArtifact
 
 URL = '/api/features'
-EXTRA = {'stateReason', 'causes', 'storyList', 'tokens', 'replaces', 'replacedBy'}
+EXTRA = {'stateReason', 'causes', 'storyList', 'tokens', 'replaces', 'replacedBy', 'start'}
 ZERO = {'input': 0, 'output': 0, 'cacheWrite': 0, 'cacheRead': 0, 'unknownSteps': 0}
 
 
@@ -332,4 +342,298 @@ def test_req08_the_statements_are_the_same_for_3_features_and_for_30(library, ki
     _add_features(library['ui'], 3)
     small = _statements(client, key)
     _add_features(library['ui'], 27)
+    assert _statements(client, key) == small
+
+
+# ------------------------------------------------- start (Reshape Features REQ-14)
+#
+# A library of its own, imported in one run: three planned specifications,
+# a fourth that no brief covers, a list of bug fixes, a PRD with a planned
+# row without a document, and four briefs. ``brief-approved.md`` and
+# ``brief-draft*.md`` are typed Build Brief; ``brief-second.md`` is typed by
+# the tests that need a second approved brief. The person who may start is
+# ``manager()``: one who may also add work items.
+
+START_TABLE = (
+    '| Capability | Classification | Detailed specification |\n'
+    '| --- | --- | --- |\n'
+    '| Later work | Optional | to be drafted |\n'
+)
+
+
+def _brief_text(header: str, *cells: str) -> bytes:
+    rows = ''.join(f'| `feat/s-{n}` | {cell} | backend-agent |\n' for n, cell in enumerate(cells))
+    return (f'# A Build Brief\n\n{header}\n\n## 2. Tracks\n\n'
+            f'| Branch | Specs and REQ ranges | Builder |\n| --- | --- | --- |\n{rows}').encode()
+
+
+APPROVED_BY_ANN = '| Field | Value |\n| --- | --- |\n| Approved by | Ann, December 30 |'
+
+START_FILES = {
+    'prds/sp/PRD.md': ('# Starting\n\n' + START_TABLE).encode(),
+    'prds/sp/features/alpha.md': b'# Feature Specification: Alpha\n',
+    'prds/sp/features/beta.md': b'# Feature Specification: Beta\n',
+    'prds/sp/features/gamma.md': b'# Feature Specification: Gamma\n',
+    'prds/sp/features/delta.md': b'# Feature Specification: Delta\n',
+    'prds/sp/BUG_FIXES.md': b'# Bug fixes\n',
+    'prds/sp/brief-approved.md': _brief_text(
+        APPROVED_BY_ANN, '[alpha.md](features/alpha.md#req-01) REQ-01', '[Bug fixes](BUG_FIXES.md) BF-001',
+        '[beta.md](features/beta.md) REQ-02, [alpha.md](features/alpha.md) REQ-03'),
+    'prds/sp/brief-second.md': _brief_text('**Status:** Approved', '[alpha.md](features/alpha.md)'),
+    'prds/sp/brief-draft.md': _brief_text(
+        '| Field | Value |\n| --- | --- |\n| Approved by | Not yet. Decision 4 first. |',
+        '[gamma.md](features/gamma.md)'),
+    'prds/sp/brief-draft-two.md': _brief_text(
+        '| Field | Value |\n| --- | --- |\n| Approved by | `<human>` |', '[gamma.md](features/gamma.md)'),
+}
+
+
+def _make_start_library(env) -> dict:
+    import_into(env, PROJECT, START_FILES, folder=FOLDER)
+    prd = typed('prds/sp/PRD.md', PRD_TYPE)
+    made = {'prd': prd, 'fixes': record('prds/sp/BUG_FIXES.md'), 'second': record('prds/sp/brief-second.md')}
+    for name in ('alpha', 'beta', 'gamma', 'delta'):
+        made[name] = typed(f'prds/sp/features/{name}.md', FEATURE_TYPE, status='Draft')
+    for name, path in (('approved', 'brief-approved.md'), ('draft', 'brief-draft.md'),
+                       ('draft_two', 'brief-draft-two.md')):
+        made[name] = typed(f'prds/sp/{path}', feature_start.BRIEF_TYPE)
+    return made
+
+
+@pytest.fixture
+def briefed(lib, pm_agents):  # noqa: F811
+    return _make_start_library(lib)
+
+
+@pytest.fixture
+def no_drafting_agent(settings, tmp_path):
+    """The project without the drafting agent."""
+    path = tmp_path / 'projects-no-drafting.json'
+    path.write_text(json.dumps({'projects': [
+        {'name': PROJECT, 'jiraProjectKey': 'TP', 'agents': ['refinement-agent', 'backend-agent']}]}))
+    original = settings.PROJECTS_CONFIG_PATH
+    settings.PROJECTS_CONFIG_PATH = str(path)
+    registry.load(force=True)
+    yield
+    settings.PROJECTS_CONFIG_PATH = original
+    registry.load(force=True)
+
+
+@pytest.fixture
+def briefed_without_agent(lib, no_drafting_agent):  # noqa: F811
+    return _make_start_library(lib)
+
+
+def start(document_or_key, client: Client | None = None) -> dict:
+    key = document_or_key if isinstance(document_or_key, str) else str(document_or_key.id)
+    return one(key, client or manager(f'starter-{uuid.uuid4()}'))['start']
+
+
+def brief_entry(document: Artifact) -> dict:
+    return {'id': str(document.id), 'name': document.path.removeprefix('git/')}
+
+
+def story_task(brief: Artifact) -> str:
+    """The story-writing task of a start for the brief, made as track G makes
+    it: with the id of REQ-15."""
+    item_id = str(feature_start.task_id(brief.id))
+    store.create_work_item({'id': item_id, 'project': PROJECT, 'type': 'task', 'status': 'proposed',
+                            'displayName': 'Write the stories'}, actor='tester')
+    return item_id
+
+
+def refused_with(answer: dict, sentence: str) -> None:
+    assert answer['offered'] is False, answer
+    assert answer['missing'] == sentence, answer
+
+
+def test_req14_start_has_the_seven_keys_and_the_list_has_no_start(briefed):
+    answer = start(briefed['alpha'])
+    assert set(answer) == {'offered', 'missing', 'links', 'brief', 'approval', 'covers', 'task'}
+    assert all('start' not in feature for feature in body(manager('lister'))['features'])
+
+
+def test_req14_a_covered_planned_feature_of_one_approved_brief_is_offered(briefed):
+    assert start(briefed['alpha']) == {
+        'offered': True, 'missing': None, 'links': [], 'brief': brief_entry(briefed['approved']),
+        'approval': 'Ann, December 30',
+        'covers': [{'key': str(briefed['alpha'].id), 'name': 'Alpha'},
+                   {'key': str(briefed['beta'].id), 'name': 'Beta'}],
+        'task': None,
+    }
+
+
+def test_req14_task_ids_are_version_5_from_the_one_namespace(briefed):
+    brief_id = briefed['approved'].id
+    assert feature_start.STORY_TASKS == uuid.uuid5(uuid.NAMESPACE_URL, 'vertair:story-writing-task')
+    assert feature_start.task_id(brief_id) == uuid.uuid5(feature_start.STORY_TASKS, str(brief_id))
+    assert feature_start.task_id(brief_id).version == 5
+    assert feature_start.task_id(brief_id) == feature_start.task_id(str(brief_id))
+
+
+# Row 1
+
+def test_req14_row_1_a_replaced_feature(briefed):
+    ArtifactSupersession.objects.create(superseding=briefed['delta'], superseded=briefed['alpha'], actor='tester')
+    refused_with(start(briefed['alpha']), 'This feature was replaced.')
+
+
+# Row 2
+
+def test_req14_row_2_a_start_already_created_the_task_and_task_names_it(briefed):
+    task = story_task(briefed['approved'])
+    answer = start(briefed['alpha'])
+    refused_with(answer, 'The stories for this feature are already requested.')
+    assert answer['task'] == task and answer['links'] == []
+    # Beta shares the brief, so the task of that brief is its task too.
+    assert start(briefed['beta'])['task'] == task
+
+
+def test_req14_row_2_the_task_of_a_brief_that_is_not_approved_counts(briefed):
+    task = story_task(briefed['draft_two'])
+    answer = start(briefed['gamma'])
+    refused_with(answer, 'The stories for this feature are already requested.')
+    assert answer['task'] == task
+
+
+def test_req14_row_2_a_deleted_task_is_left_aside(briefed):
+    store.mark_work_item_deleted(story_task(briefed['approved']), actor='tester')
+    answer = start(briefed['alpha'])
+    assert answer['offered'] is True and answer['task'] is None
+
+
+def test_req14_row_2_a_task_of_another_id_is_not_searched_for(briefed):
+    store.create_work_item({'id': str(uuid.uuid4()), 'project': PROJECT, 'type': 'task', 'status': 'proposed',
+                            'displayName': 'Write the stories of Alpha'}, actor='tester')
+    assert start(briefed['alpha'])['task'] is None
+
+
+# Row 3
+
+def test_req14_row_3_a_feature_that_is_not_planned(briefed):
+    Artifact.objects.filter(id=briefed['alpha'].id).update(status='In Progress')
+    refused_with(start(briefed['alpha']), 'Only a planned feature can be started.')
+
+
+# Row 4
+
+def test_req14_row_4_a_feature_with_a_story(briefed):
+    story(briefed['alpha'], 'proposed')
+    answer = start(briefed['alpha'])
+    refused_with(answer, 'This feature already has stories.')
+
+
+def test_req14_row_4_a_cancelled_story_is_left_aside(briefed):
+    story(briefed['alpha'], 'cancelled')
+    assert start(briefed['alpha'])['offered'] is True
+
+
+# Row 5
+
+def test_req14_row_5_a_feature_without_a_document(briefed):
+    client = manager('row-five')
+    [later] = [f for f in body(client)['features'] if f['document'] is None and f['name'] == 'Later work']
+    answer = start(later['key'], client)
+    assert answer == {'offered': False, 'missing': 'This feature has no specification yet.', 'links': [],
+                      'brief': None, 'approval': None, 'covers': [], 'task': None}
+
+
+# Row 6
+
+def test_req14_row_6_no_brief_covers_the_feature(briefed):
+    refused_with(start(briefed['delta']), 'No build brief covers this feature yet.')
+
+
+def test_req14_row_6_a_replaced_brief_covers_nothing(briefed):
+    ArtifactSupersession.objects.create(superseding=briefed['draft'], superseded=briefed['approved'],
+                                        actor='tester')
+    refused_with(start(briefed['beta']), 'No build brief covers this feature yet.')
+
+
+def test_req14_row_6_a_document_that_is_no_build_brief_covers_nothing(briefed):
+    # brief-second.md links to Alpha, but its record is not a Build Brief.
+    Artifact.objects.filter(id=briefed['approved'].id).update(document_type_id=None)
+    refused_with(start(briefed['alpha']), 'No build brief covers this feature yet.')
+
+
+# Row 7
+
+def test_req14_row_7_no_covering_brief_is_approved_and_links_names_each(briefed):
+    answer = start(briefed['gamma'])
+    refused_with(answer, 'The build brief is not approved yet.')
+    assert answer['links'] == [brief_entry(briefed['draft_two']), brief_entry(briefed['draft'])]
+    assert answer['brief'] is None and answer['approval'] is None and answer['covers'] == []
+
+
+# Row 8
+
+def test_req14_row_8_two_approved_briefs_and_links_names_each(briefed):
+    typed('prds/sp/brief-second.md', feature_start.BRIEF_TYPE)
+    answer = start(briefed['alpha'])
+    refused_with(answer, 'More than one approved build brief covers this feature.')
+    assert answer['links'] == [brief_entry(briefed['approved']), brief_entry(briefed['second'])]
+    assert answer['brief'] is None and answer['approval'] is None and answer['covers'] == []
+    # Beta is covered by one of them only.
+    assert start(briefed['beta'])['offered'] is True
+
+
+# Row 9
+
+def test_req14_row_9_a_project_without_the_drafting_agent(briefed_without_agent):
+    answer = start(briefed_without_agent['alpha'])
+    assert answer['offered'] is False
+    assert DRAFTING in answer['missing'] and answer['missing'].endswith('You cannot start a feature there.')
+
+
+def test_req14_row_9_a_project_whose_gate_does_not_record(briefed, permissive_jira):
+    project_config.set_mode(PROJECT, 'jira')
+    answer = start(briefed['alpha'])
+    assert answer['offered'] is False and 'starting a feature' in answer['missing']
+    assert permissive_jira.received == []
+
+
+def test_req14_row_9_a_reader_who_may_not_add_work_items(briefed):
+    answer = start(briefed['alpha'], person('may-not-add'))
+    refused_with(answer, 'Starting a feature needs the permission workitems.add_workitem.')
+    assert answer['brief'] == brief_entry(briefed['approved'])
+
+
+def test_req14_row_9_rows_1_to_8_come_before_the_permission(briefed):
+    refused_with(start(briefed['delta'], person('may-not-add')), 'No build brief covers this feature yet.')
+
+
+def test_req14_a_reader_who_may_add_work_items_and_cannot_be_assigned_one_is_offered_the_start(briefed):
+    client = manager('not-assignable')
+    Group.objects.get(name=assignment.ASSIGNABLE_USERS_GROUP).user_set.clear()
+    assert start(briefed['alpha'], client)['offered'] is True
+
+
+def test_req14_start_of_leaves_out_the_readers_permission(briefed):
+    listed = by_key(body(manager('lister')))[str(briefed['alpha'].id)]
+    assert feature_start.start_of(listed)['offered'] is True
+
+
+# The fields
+
+def test_req14_approval_is_the_status_when_no_row_approved_by_approves(briefed):
+    Artifact.objects.filter(id=briefed['approved'].id).update(document_type_id=None)
+    typed('prds/sp/brief-second.md', feature_start.BRIEF_TYPE)
+    answer = start(briefed['alpha'])
+    assert answer['offered'] is True
+    assert answer['brief'] == brief_entry(briefed['second']) and answer['approval'] == 'Approved'
+    assert answer['covers'] == [{'key': str(briefed['alpha'].id), 'name': 'Alpha'}]
+
+
+def test_req14_covers_leaves_out_a_replaced_specification_and_a_document_of_another_type(briefed):
+    ArtifactSupersession.objects.create(superseding=briefed['delta'], superseded=briefed['beta'], actor='tester')
+    assert start(briefed['alpha'])['covers'] == [{'key': str(briefed['alpha'].id), 'name': 'Alpha'}]
+
+
+def test_req14_the_statements_of_the_read_are_the_same_for_3_features_and_for_30(briefed):
+    client = manager('counter')
+    client.get('/api/me')
+    key = str(briefed['alpha'].id)
+    _add_features(briefed['prd'], 3)
+    small = _statements(client, key)
+    _add_features(briefed['prd'], 27)
     assert _statements(client, key) == small
