@@ -136,6 +136,31 @@ describe('the Chat panel (REQ-01)', () => {
     expect(reply.querySelectorAll('.cm-editor')).toHaveLength(1);
   });
 
+  it('scrolls to the end again after a chunk that arrived inside the waiting time is drawn', async () => {
+    const env = await setup();
+    const session = await startAndOpen(env);
+    const log = screen.getByRole('log', { name: 'Conversation' });
+    // jsdom lays nothing out, so each scroll records the reply's drawn text at that moment.
+    const scrolls: string[] = [];
+    const drawn = () => log.querySelector('[data-entry="assistant"] .cm-content')?.textContent ?? '';
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => 1000 });
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => 0, set: () => void scrolls.push(drawn()) });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      act(() => env.chat.emit(session.sessionId, { type: 'text', text: 'first ' }));
+      act(() => env.chat.emit(session.sessionId, { type: 'text', text: 'second ' }));
+      // This chunk arrives inside the waiting time after the drawing of "second", so it is drawn later.
+      act(() => env.chat.emit(session.sessionId, { type: 'text', text: 'third' }));
+      expect(drawn()).not.toContain('third');
+      const before = scrolls.length;
+      act(() => vi.advanceTimersByTime(200));
+      expect(drawn()).toContain('first second third');
+      expect(scrolls.slice(before).some((text) => text.includes('third'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ends the current turn on interrupt and the session still takes a prompt', async () => {
     const env = await setup();
     const session = await startAndOpen(env);

@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { Decision } from '../../platform/decisions';
 import { mockApi, renderApp } from '../../testing/mockApi';
 import { answered, comment, decision, MENU, mockDecisions } from './mockDecisions';
@@ -797,6 +797,36 @@ describe('REQ-06: the box beside its send button', () => {
     expect(line().textContent).toBe(WITH_TEXT);
     await user.clear(box()!);
     expect(line().textContent).toBe(LINE);
+  });
+
+  it('(i) a read without the option that holds the box moves a box with text to Other, with its text and its focus', async () => {
+    const { core, user } = setup(decision('d1'));
+    await card();
+    await user.click(screen.getByRole('button', { name: 'Say what is unclear' }));
+    await user.keyboard('which store?');
+    expect(box()).toHaveFocus();
+    core.change('d1', { description: decision('d1').description!.replace('| 3 | Drop the store | none | rework |\n| 4 |', '| 3 |') });
+    // A click that does not move the focus, so that the box still holds it when the read arrives.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(controls()).toHaveLength(3));
+    expect(box()).toHaveAccessibleName('Your answer');
+    expect(box()).toHaveValue('which store?');
+    expect(box()).toHaveFocus();
+    expect(other()).toHaveAttribute('aria-expanded', 'true');
+    expect(afterBox()!.firstElementChild).toBe(own());
+    expect(core.answers).toEqual([]);
+  });
+
+  it('(j) a read without the option that holds the box closes a box with only spaces', async () => {
+    const { core, user } = setup(decision('d1'));
+    await card();
+    await user.click(screen.getByRole('button', { name: 'Say what is unclear' }));
+    await user.keyboard('   ');
+    core.change('d1', { description: decision('d1').description!.replace('| 3 | Drop the store | none | rework |\n| 4 |', '| 3 |') });
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(controls()).toHaveLength(3));
+    expect(box()).toBeNull();
+    expect(other()).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('disables the new buttons while a request runs, and the box is read-only', async () => {
