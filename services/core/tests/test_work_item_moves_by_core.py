@@ -21,6 +21,7 @@ from tests.test_library_work_item import new_decision, person
 from tests.test_decision_put_again import agent_decision, went_back_by_agent
 from tests.test_send_back_answered_decisions import decision as answered_decision
 from tests.test_send_back_answered_decisions import run as run_send_back
+from tests.test_story_gate import PROJECT as GATE_PROJECT
 from tests.test_story_gate import delivered_story, finish, gate, start_check
 from tests.test_subtask_completion import BETA_URL, PR, STORY_DETAIL
 from tests.work_item_scenarios import assert_moved, new_item, shows
@@ -90,11 +91,12 @@ def test_parts_finished_a_decision_with_a_settling_answer_is_done_when_its_last_
 # --------------------------------------------------------- the story's parts
 
 @shows('story-parts-finished', 'story')
-def test_story_parts_finished_a_story_without_a_check_goes_to_in_review(clean_db):
+def test_story_parts_finished_a_story_without_a_check_goes_to_in_review(gate):
     # Where Core records status, only a story that gets no check of its own
     # is not gated (story_gate.is_gated): the one the Quality Engineer holds.
-    story = new_item('story', 'in-progress', **story_values(assigneeAgentId=QUALITY_ENGINEER))
-    part = new_item('task', 'in-progress', parentId=story)
+    story = new_item('story', 'in-progress', project=GATE_PROJECT,
+                     **story_values(assigneeAgentId=QUALITY_ENGINEER))
+    part = new_item('task', 'in-progress', project=GATE_PROJECT, parentId=story)
 
     person_moves(part, 'done')
 
@@ -187,10 +189,11 @@ def test_work_on_beta_the_merged_task_runs_on_beta_and_waits_for_a_person(clean_
 
 
 @shows('work-on-beta', 'story')
-def test_work_on_beta_the_merged_story_runs_on_beta_and_waits_for_a_person(clean_db):
+def test_work_on_beta_the_merged_story_runs_on_beta_and_waits_for_a_person(gate):
     # A gated story is moved only by its check (story-check-passed); the
     # story that is not gated is the one the Quality Engineer holds.
-    story = new_item('story', 'in-progress', **story_values(assigneeAgentId=QUALITY_ENGINEER))
+    story = new_item('story', 'in-progress', project=GATE_PROJECT,
+                     **story_values(assigneeAgentId=QUALITY_ENGINEER))
 
     deploy(story)
 
