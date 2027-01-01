@@ -145,7 +145,9 @@ def test_req01_the_migration_leaves_every_link_empty_and_changes_no_type_status_
         assert not Artifact.objects.filter(governing_prd__isnull=False).exists()
         assert not ArtifactGoverningPrdChange.objects.exists()
     finally:
-        MigrationExecutor(connection).migrate(after)
+        # Every app, not only artifacts: the way back also took the migrations of other apps that need 0007.
+        last = MigrationExecutor(connection)
+        last.migrate(last.loader.graph.leaf_nodes())
 
 
 # ------------------------------------------------------------------- REQ-02
