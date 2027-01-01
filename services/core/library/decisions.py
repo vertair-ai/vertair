@@ -34,7 +34,6 @@ import re
 import uuid
 
 from django.db import IntegrityError, transaction
-from django.db.models import F, Func, TextField, Value
 from django.http import JsonResponse
 from django.urls.converters import UUIDConverter
 
@@ -47,22 +46,22 @@ from workitems.models import (
 from workitems.serializers import serialize_comment
 
 from . import decision_state, documents, gitrepo
+from .decision_state import OWN_ANSWER_START, RE_PRESENTS_LINE, re_presenters
 from .views import _is_storable, _json_object, library_view
 from .work_items import library_work_items
 
 RECORDED = 'recorded'
 RE_PRESENTED = 're-presented'
+# decision-status.md REQ-07: the decision went back to the asker.
+WITH_THE_ASKER = 'with-the-asker'
 ANSWER_TAKEN = 'answer-taken'
 OPEN = 'open'
 
 LIST_PARAMETERS = ('project', 'assignee', 'state')
 LIST_VALUES = {'assignee': ('me',), 'state': ('open', 'all')}
 ANSWER_KEYS = {'option', 'own', 'reason', 'relay'}
-# REQ-14: the fixed start of an own answer's comment. It keeps an answer such
-# as "2 containers at most" from being read as option 2.
-OWN_ANSWER_START = 'Own answer: '
 PUT_TEXTS = ('project', 'assignee', 'question', 'block')
-PUT_KEYS = {'id', 'rePresents', 'affects', 'documents', *PUT_TEXTS}
+PUT_KEYS = {'id', 'rePresents', 'affects', 'documents', 'settlesNothing', *PUT_TEXTS}
 # Documents by Status REQ-09: the most documents that the key names. Copied
 # links are not counted.
 DOCUMENTS_LIMIT = 20
@@ -72,12 +71,6 @@ RECORD_AGENT = 'pm-adjudicating-agent'
 # affects. The first is the default.
 AFFECTS_LINKS = ('blocks', 'relates-to')
 AFFECTS_KEYS = {'id', 'link'}
-
-# REQ-02: the marker lines that may lead a description. PostgreSQL's `^`
-# matches at the start of the text only, so a later line never counts, and
-# `substring` returns the one capturing group.
-RE_PRESENTS_LINE = rf'Re-presents: ({UUIDConverter.regex})[ \t]*\r?(?:\n|$)'
-RE_PRESENTS_MARKER = rf'(?i)^Question key: {UUIDConverter.regex}[ \t]*\r?\n{RE_PRESENTS_LINE}'
 
 
 class Refused(Exception):
@@ -159,15 +152,6 @@ def _first_moves(history) -> dict:
     return moves
 
 
-def _re_presenters(ids) -> dict:
-    """The latest created decision that re-presents each of ``ids``."""
-    named = Func(F('description'), Value(RE_PRESENTS_MARKER), function='substring', output_field=TextField())
-    rows = (decision_state.decisions().annotate(re_presents=Func(named, function='lower'))
-            .filter(re_presents__in=[str(one) for one in ids])
-            .order_by('created_at', 'id').values_list('re_presents', 'id'))
-    return {uuid.UUID(earlier): later for earlier, later in rows if earlier != str(later)}
-
-
 def _records(ids) -> dict:
     """The first decision record that links each of ``ids``, in the order of
     the decision-record read, as REQ-01 returns it."""
@@ -218,13 +202,15 @@ def _decision_bodies(items: list[WorkItem]) -> list[dict]:
     """Each decision as REQ-01 returns it. The number of queries is the same
     for any number of decisions."""
     ids = [item.id for item in items]
-    # The first created record task, then the lower id.
-    task_of = {}
+    # Every record task of each decision, the first created first, then the
+    # lower id. The first is the one the body reports; "went back" asks all.
+    tasks_of = {}
     for link in (WorkItemLink.objects
                  .filter(to_work_item_id__in=ids, link_type=store.RECORDS_LINK_TYPE,
                          from_work_item__deleted_at__isnull=True)  # BF-042: no link from a deleted item
                  .select_related('from_work_item').order_by('from_work_item__created_at', 'from_work_item_id')):
-        task_of.setdefault(link.to_work_item_id, link.from_work_item)
+        tasks_of.setdefault(link.to_work_item_id, []).append(link.from_work_item)
+    task_of = {item_id: tasks[0] for item_id, tasks in tasks_of.items()}
     # The tasks are read before their history and the comments, so an answer
     # that commits in between is never reported as taken and missing.
     history = list(WorkItemHistory.objects.filter(
@@ -234,12 +220,14 @@ def _decision_bodies(items: list[WorkItem]) -> list[dict]:
     comments = {}
     for comment in WorkItemComment.objects.filter(work_item_id__in=ids).order_by('created_at', 'id'):
         comments.setdefault(comment.work_item_id, []).append(comment)
-    re_presenters = _re_presenters(ids)
+    re_presenter_of = re_presenters(ids)
     records = _records(ids)
     affects = _affects(ids)
     linked_documents = _documents(ids)
+    # The projects of the tasks and of the decisions, in the one query.
     custom_statuses = {}
-    for row in ProjectStatusConfig.objects.filter(project__in={task.project for task in task_of.values()}):
+    projects = {task.project for task in task_of.values()} | {item.project for item in items}
+    for row in ProjectStatusConfig.objects.filter(project__in=projects):
         custom_statuses.setdefault(row.project, []).append(row)
 
     bodies = []
@@ -251,17 +239,20 @@ def _decision_bodies(items: list[WorkItem]) -> list[dict]:
         answers = [] if moved is None else [
             comment for comment in comments.get(item.id, [])
             if comment.author == item.assignee_user.get_username() and comment.created_at <= moved]
-        record, re_presenter = records.get(item.id), re_presenters.get(item.id)
+        record, re_presenter = records.get(item.id), re_presenter_of.get(item.id)
         if record is not None:
             outcome = RECORDED
         elif re_presenter is not None:
             outcome = RE_PRESENTED
+        elif decision_state.went_back(item, tasks_of[item.id], custom_statuses.get(item.project, [])):
+            outcome = WITH_THE_ASKER
         else:
             outcome = OPEN if task.status == 'proposed' else ANSWER_TAKEN
         since = status_since.get(task.id)
         bodies.append({
             **shared,
             'decisionNumber': item.decision_number,
+            'settlesNothing': item.settles_nothing,
             'comments': [serialize_comment(comment) for comment in comments.get(item.id, [])],
             'outcome': outcome,
             'answer': None if not answers else {
@@ -497,11 +488,21 @@ def _documents_body(value) -> list[str]:
     return ids
 
 
+def _settles_nothing_body(value) -> list[int]:
+    """decision-status.md REQ-01: the options that settle nothing, by the
+    store's one rule."""
+    try:
+        return store.check_settles_nothing(value)
+    except store.ValidationError as err:
+        raise _malformed(f'The key settlesNothing is refused: {err}.') from err
+
+
 def _put_body(request, caller) -> dict:
     body = _body(request, PUT_KEYS)
     put = {'id': _uuid(body, 'id'), 'rePresents': _uuid(body, 'rePresents') if 'rePresents' in body else None,
            'affects': _affects_body(body['affects']) if 'affects' in body else None,
-           'documents': _documents_body(body['documents']) if 'documents' in body else None}
+           'documents': _documents_body(body['documents']) if 'documents' in body else None,
+           'settlesNothing': _settles_nothing_body(body['settlesNothing']) if 'settlesNothing' in body else None}
     for key in PUT_TEXTS:
         value = body.get(key)
         if not isinstance(value, str) or not value.strip() or not _is_storable(value):
@@ -539,7 +540,7 @@ def _repeated(put: dict, caller) -> JsonResponse | None:
                       .order_by('occurred_at').values_list('new_value', flat=True).first())
     same = ((_put_by(item.id), item.project, first_assignee, item.display_name, item.description)
             == (caller.username, put['project'], put['assignee'], put['question'], _description(put))
-            and _same_affects(put, item.id) and _same_documents(put, item.id))
+            and _same_affects(put, item.id) and _same_documents(put, item.id) and _same_marks(put, item))
     body = _decision_body(item.id) if same else None
     if body is None:
         raise Refused(409, 'DECISION_EXISTS', 'This id already belongs to a different decision or work item.')
@@ -568,6 +569,15 @@ def _same_documents(put: dict, decision_id) -> bool:
     if put['rePresents'] is not None:
         return True  # The earlier decision chose the documents.
     return not stored.exists()
+
+
+def _same_marks(put: dict, item: WorkItem) -> bool:
+    """decision-status.md REQ-01: whether the stored marks agree with a
+    repeated put, compared as sets. A put without the key agrees only with
+    an empty column."""
+    if put['settlesNothing'] is None:
+        return item.settles_nothing is None
+    return item.settles_nothing is not None and set(item.settles_nothing) == set(put['settlesNothing'])
 
 
 def _documents_to_link(put: dict) -> list[str]:
@@ -647,6 +657,10 @@ def _create(put: dict, caller, links: list[tuple[str, str]], document_ids: list[
     }
     if document_ids:
         decision['artifactLinks'] = document_ids
+    if put['settlesNothing'] is not None:
+        # The marks are the decision's own, never the record task's, and a
+        # put again does not copy them.
+        decision['settlesNothing'] = put['settlesNothing']
     try:
         store.create_work_item(decision, **write)
     except store.UnresolvedArtifactError as err:

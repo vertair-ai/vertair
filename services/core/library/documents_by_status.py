@@ -58,7 +58,7 @@ from workitems.status_vocabulary import TERMINAL_STATUSES, baseline_of
 
 from . import documents as library_documents
 from . import features, gitrepo
-from .decision_state import open_decisions
+from .decision_state import open_decisions, went_back_decisions
 from .views import library_view
 from .work_items import _document
 
@@ -358,8 +358,11 @@ def _review_items(username: str) -> list[tuple]:
 
 def _decision_items(username: str) -> list[tuple]:
     """Each document linked to an open decision of the person
-    (``open_decisions``): the decision's artifact links, whoever made them."""
+    (``open_decisions``): the decision's artifact links, whoever made them.
+    A decision that went back to the asker (decision-status.md REQ-07) waits
+    for no answer from the person, so it is left out."""
     known = {row[0]: row for row in open_decisions().filter(assignee_user__username=username)
+             .exclude(id__in=went_back_decisions().values('id'))
              .values_list('id', 'created_at', 'display_name')}
     if not known:
         return []

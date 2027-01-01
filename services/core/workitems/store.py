@@ -320,7 +320,10 @@ def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = 
     'proposed'), specificationLink: {artifactId, requirementId} (optional,
     work-items.md REQ-01 — "a Refinement Agent records them when it
     creates the work item"), artifactLinks: [artifactId, ...] (optional,
-    REQ-02, order preserved) }
+    REQ-02, order preserved), settlesNothing: [optionNumber, ...]
+    (optional, decision-status.md REQ-01: the options of a decision that
+    settle nothing, checked by `check_settles_nothing` before any row is
+    written; a missing key leaves the column empty) }
 
     `approval` (Decision and Approval Types REQ-01) is the one way to create
     an item of the type `approval`. Only `workitems/approvals.py` passes it;
@@ -380,6 +383,8 @@ def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = 
         verdict = _assert_assignment_valid(input['project'], input['id'], agent_id, username=username)
         assignee_user = verdict.get('user')
 
+    settles_nothing = check_settles_nothing(input['settlesNothing']) if 'settlesNothing' in input else None
+
     refuse_identity_of_deleted_item(input['id'], input.get('externalKey'), what='createWorkItem')
 
     item = WorkItem.objects.create(
@@ -396,6 +401,7 @@ def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = 
         writes_services=input.get('writesServices'),
         parent_id=input.get('parentId'),
         project=input['project'],
+        settles_nothing=settles_nothing,
         created_at=timezone.now(),
         updated_at=timezone.now(),
     )
@@ -3471,6 +3477,25 @@ def _nonblank(value: Any) -> bool:
 
 def _positive_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+# decision-status.md REQ-01: the most options that the marks name.
+SETTLES_NOTHING_LIMIT = 20
+
+
+def check_settles_nothing(value: Any) -> list[int]:
+    """decision-status.md REQ-01: the marks of a decision, the numbers of
+    its options that settle nothing. Returns ``value`` when it is a list of 1
+    to 20 different whole numbers above zero; raises ``ValidationError``
+    otherwise. ``true`` is not a number here, and an empty list is not the
+    same as no marks, so it is refused."""
+    if not isinstance(value, list) or not 1 <= len(value) <= SETTLES_NOTHING_LIMIT:
+        raise ValidationError(f'settlesNothing must be a list of 1 to {SETTLES_NOTHING_LIMIT} option numbers')
+    if not all(_positive_int(entry) for entry in value):
+        raise ValidationError('Each entry of settlesNothing must be a whole number above zero')
+    if len(set(value)) != len(value):
+        raise ValidationError('settlesNothing names an option twice')
+    return list(value)
 
 
 def _parse_uuid(value: Any) -> Optional[uuid.UUID]:

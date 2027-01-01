@@ -21,6 +21,17 @@ own status. A free comment would then count as an answer, so
 still has a ``proposed`` record task. That test reads the task's stored
 status, as the code it guards against does.
 
+A decision **went back** (decision-status.md REQ-07) when its baseline
+status is ``needs-clarification`` and none of its record tasks is
+``proposed``: the answer settled nothing, so the decision is with the asker.
+A person who sets an unanswered decision to ``needs-clarification`` by hand
+has not sent it back, because its record task is still ``proposed``.
+``went_back`` asks this of one decision and ``went_back_decisions`` gives
+every such decision as a query.
+
+The marker lines of a description and the start of an own answer are here
+too, so every module that reads a decision's text reads the same lines.
+
 **Lock order.** A write that depends on these facts takes its locks with
 ``lock_with_record_tasks``: the work item's row, then each record task's row
 in order of id.
@@ -28,16 +39,30 @@ in order of id.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, F, Func, OuterRef, Q, TextField, Value
+from django.urls.converters import UUIDConverter
 
-from workitems import store
+from workitems import status_vocabulary, store
 from workitems.models import ProjectStatusConfig, WorkItem, WorkItemLink
 from workitems.status_vocabulary import MINIMUM_STATUSES, TERMINAL_STATUSES
 
 OPEN = 'open'
 CLOSED = 'closed'
+# decision-status.md REQ-07: the baseline of a decision that went back.
+SENT_BACK_STATUS = 'needs-clarification'
+
+# Decision Card REQ-14: the fixed start of an own answer's comment. It keeps
+# an answer such as "2 containers at most" from being read as option 2.
+OWN_ANSWER_START = 'Own answer: '
+
+# Decision Card REQ-02: the marker lines that may lead a description.
+# PostgreSQL's `^` matches at the start of the text only, so a later line
+# never counts, and `substring` returns the one capturing group.
+RE_PRESENTS_LINE = rf'Re-presents: ({UUIDConverter.regex})[ \t]*\r?(?:\n|$)'
+RE_PRESENTS_MARKER = rf'(?i)^Question key: {UUIDConverter.regex}[ \t]*\r?\n{RE_PRESENTS_LINE}'
 
 
 @dataclass(frozen=True)
@@ -118,3 +143,39 @@ def comment_refusal(item: WorkItem, tasks: list[WorkItem]) -> CommentRefusal | N
     if state == CLOSED and any(task.status == 'proposed' for task in tasks):
         return RECORD_TASK_PROPOSED
     return None
+
+
+def re_presenters(ids) -> dict:
+    """The latest created decision that re-presents each of ``ids``."""
+    named = Func(F('description'), Value(RE_PRESENTS_MARKER), function='substring', output_field=TextField())
+    rows = (decisions().annotate(re_presents=Func(named, function='lower'))
+            .filter(re_presents__in=[str(one) for one in ids])
+            .order_by('created_at', 'id').values_list('re_presents', 'id'))
+    return {uuid.UUID(earlier): later for earlier, later in rows if earlier != str(later)}
+
+
+def went_back(item: WorkItem, tasks: list[WorkItem], custom_statuses=None) -> bool:
+    """decision-status.md REQ-07: whether the decision went back to the
+    asker. ``tasks`` are all of its record tasks. ``custom_statuses`` are the
+    rows of ``ProjectStatusConfig`` of the item's project, for a caller that
+    has read them already; without them the project's statuses are read."""
+    if not tasks or item.assignee_user_id is None:
+        return False
+    if custom_statuses is None:
+        baseline = store.work_item_baseline(item)
+    else:
+        baseline = status_vocabulary.baseline_of(item.status, custom_statuses)
+    return baseline == SENT_BACK_STATUS and not any(task.status == 'proposed' for task in tasks)
+
+
+def went_back_decisions():
+    """The decisions ``went_back`` is true for, as a query. A project's own
+    status counts as the baseline it declares, as in ``open_decisions``."""
+    declared_sent_back = ProjectStatusConfig.objects.filter(
+        project=OuterRef('project'), status=OuterRef('status'), baseline_status=SENT_BACK_STATUS)
+    proposed_task = WorkItemLink.objects.filter(
+        to_work_item_id=OuterRef('id'), link_type=store.RECORDS_LINK_TYPE,
+        from_work_item__deleted_at__isnull=True, from_work_item__status='proposed')
+    return decisions().filter(
+        Q(status=SENT_BACK_STATUS) | (~Q(status__in=MINIMUM_STATUSES) & Exists(declared_sent_back)),
+    ).exclude(Exists(proposed_task))
