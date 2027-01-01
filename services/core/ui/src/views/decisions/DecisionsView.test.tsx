@@ -322,3 +322,79 @@ describe('affects brief REQ-06: "Mark done" in a row', () => {
     await rows(['d1']);
   });
 });
+
+describe('Decision Status REQ-09: the part "With the asker"', () => {
+  const back = (id: string, at: string, patch: Partial<Decision> = {}) =>
+    answered(id, '3. not yet', 'ready', {
+      status: 'needs-clarification',
+      outcome: 'with-the-asker',
+      settlesNothing: [3, 4],
+      answer: { body: '3. not yet', author: 'alice', createdAt: at, relayedBy: null },
+      ...patch,
+    });
+  const part = () => screen.queryByRole('list', { name: 'With the asker' });
+  const first = () => screen.queryByRole('list', { name: 'Decisions' });
+  const ids = (list: HTMLElement | null) => [...(list?.querySelectorAll('[data-decision]') ?? [])].map((r) => r.getAttribute('data-decision'));
+
+  it('takes such decisions out of the first list and shows them below it, newest answer first, with question, answer and time', async () => {
+    setup('#/decisions', [
+      decision('a1'),
+      back('w1', '2026-12-21T09:00:00Z', { created_at: '2026-12-19T00:00:00Z' }),
+      back('w2', '2026-12-23T09:00:00Z', { created_at: '2026-12-18T00:00:00Z', answer: { body: 'Own answer: ask finance', author: 'alice', createdAt: '2026-12-23T09:00:00Z', relayedBy: null } }),
+    ]);
+    await waitFor(() => expect(ids(part())).toEqual(['w2', 'w1']));
+    expect(ids(first())).toEqual(['a1']);
+    expect(screen.getByRole('heading', { name: 'With the asker' })).toBeInTheDocument();
+    expect(first()!.compareDocumentPosition(part()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row('w1').querySelector('[data-field="question"]')).toHaveTextContent('Question w1');
+    expect(row('w1').querySelector('[data-field="answer"]')).toHaveTextContent('Option 3: Drop the store. Reason: not yet');
+    expect(row('w1').querySelector('time')).toHaveAttribute('datetime', '2026-12-21T09:00:00Z');
+    expect(row('w2').querySelector('[data-field="answer"]')).toHaveTextContent('ask finance');
+    expect(row('w1').querySelector('[data-slot="mark-done"]')).toBeNull();
+  });
+
+  it('opens the card from a row', async () => {
+    const { user } = setup('#/decisions', [decision('a1'), back('w1', '2026-12-21T09:00:00Z')]);
+    await waitFor(() => expect(ids(part())).toEqual(['w1']));
+    await user.click(within(row('w1')).getByRole('link'));
+    expect(window.location.hash).toBe('#/decisions?item=w1');
+    const card = await screen.findByRole('region', { name: 'Outcome' });
+    await waitFor(() => expect(card.querySelector('[data-field="outcome"]')).toHaveTextContent('With the asker'));
+  });
+
+  it('applies both filters to the part', async () => {
+    const { user } = setup('#/decisions', [decision('a1'), back('w1', '2026-12-21T09:00:00Z', { project: 'beta' }), back('wb', '2026-12-22T09:00:00Z', { assignee_user: 'bob' })]);
+    await waitFor(() => expect(ids(part())).toEqual(['w1']));
+    await user.click(screen.getByRole('checkbox', { name: 'Assigned to me' }));
+    await waitFor(() => expect(ids(part())).toEqual(['wb', 'w1']));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'alpha');
+    await waitFor(() => expect(ids(part())).toEqual(['wb']));
+    expect(ids(first())).toEqual(['a1']);
+  });
+
+  it('is absent when it has no row, and the first list is absent when only it has rows', async () => {
+    setup('#/decisions', [decision('a1')]);
+    await rows(['a1']);
+    expect(part()).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'With the asker' })).toBeNull();
+    cleanup();
+    setup('#/decisions', [back('w1', '2026-12-21T09:00:00Z')]);
+    await waitFor(() => expect(ids(part())).toEqual(['w1']));
+    expect(first()).toBeNull();
+    expect(screen.queryByText('No decisions.')).toBeNull();
+  });
+
+  it('moves a decision to the part once a marked option is sent, and reads the outcome it gets', async () => {
+    const { core, user } = setup('#/decisions', [decision('a1', { settlesNothing: [3, 4] }), decision('a3')]);
+    await rows(['a1', 'a3']);
+    await waitFor(() => expect(waitingCount()).toBe('2'));
+    await user.click(within(row('a1')).getByRole('link'));
+    await waitFor(() => expect(document.querySelector('[data-option="3"]')).not.toBeNull());
+    await user.click(document.querySelector<HTMLButtonElement>('[data-option="3"]')!);
+    await waitFor(() => expect(ids(part())).toEqual(['a1']));
+    expect(ids(first())).toEqual(['a3']);
+    expect(core.answers).toEqual([{ id: 'a1', body: { option: 3 } }]);
+    // The shell counts the outcome open, and the decision's outcome is now with-the-asker.
+    await waitFor(() => expect(waitingCount()).toBe('1'));
+  });
+});
