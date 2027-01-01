@@ -255,24 +255,45 @@ def _tree(directory_fd: int, relative: str, repo: gitrepo.Repo, records: dict[st
     return entries
 
 
-def _unmerged_count(repo: gitrepo.Repo) -> int:
-    """How many paths differ between the working tree and ``main``: added,
-    changed and removed, registered or not (REQ-05). It is what Merge to main
-    would commit, found the way the merge finds it, ``git add --all``'s view
-    of the working tree (untracked files, ``.gitignore`` honoured), but
-    read-only: ``--no-optional-locks`` keeps the diff from refreshing the
-    index, and nothing is staged. ``--no-renames`` counts a rename as the
-    removal and the addition it is."""
-    tracked = repo.git('--no-optional-locks', 'diff', '--name-only', '--no-renames', '-z', gitrepo.MAIN_BRANCH, '--',
-                       work_tree=True).stdout
+def _unmerged_documents(repo: gitrepo.Repo, name: str) -> list[dict]:
+    """The paths that differ between the working tree and ``main``, each as
+    ``{'path': 'git/<repo>/<path>', 'change': 'added' | 'changed' |
+    'removed'}``, sorted by path: added, changed and removed, registered or
+    not (REQ-05). It is what Merge to main would commit, found the way the
+    merge finds it, ``git add --all``'s view of the working tree (untracked
+    files, ``.gitignore`` honoured), but read-only: ``--no-optional-locks``
+    keeps the diff from refreshing the index, and nothing is staged.
+    ``--no-renames`` counts a rename as the removal and the addition it is.
+
+    ``added`` is a path ``main`` does not have, ``removed`` one the working
+    tree does not have, every other difference ``changed``. A path removed
+    from the index but still on disk shows as removed in the diff and as
+    untracked too: it is ``changed``. A path is decoded as the tree walk's
+    names are, with ``os.fsdecode``, so one that is not valid in the file
+    system's encoding keeps its bytes as escapes and never breaks the list."""
+    tracked = repo.git('--no-optional-locks', 'diff', '--name-status', '--no-renames', '-z', gitrepo.MAIN_BRANCH,
+                       '--', work_tree=True).stdout
     untracked = repo.git('--no-optional-locks', 'ls-files', '--others', '--exclude-standard', '-z',
                          work_tree=True).stdout
-    return len({path for path in (tracked + untracked).split(b'\0') if path})
+    changes: dict[bytes, str] = {}
+    fields = tracked.split(b'\0')
+    for status, path in zip(fields[0::2], fields[1::2]):
+        if not path:
+            continue
+        letter = status[:1]
+        changes[path] = 'added' if letter == b'A' else 'removed' if letter == b'D' else 'changed'
+    for path in untracked.split(b'\0'):
+        if not path:
+            continue
+        changes[path] = 'changed' if changes.get(path) == 'removed' else changes.get(path, 'added')
+    return [{'path': f'{storage.GIT_DIR}/{name}/{os.fsdecode(path)}', 'change': change}
+            for path, change in sorted(changes.items(), key=lambda item: os.fsdecode(item[0]))]
 
 
 def listing() -> dict:
     """The git portion as a tree per repository, read from the working
-    tree, with each repository's ``unmerged`` count (REQ-05), and the other
+    tree, with each repository's ``unmergedDocuments`` and their number,
+    ``unmerged``, both from one reading (REQ-05), and the other
     artifacts by original filename."""
     records = {a.path: a for a in Artifact.objects.filter(source=SOURCE_GIT).only(
         'id', 'file', 'document_type', 'status', 'governing_prd')}
@@ -288,8 +309,9 @@ def listing() -> dict:
                 continue
             raise
         try:
+            unmerged = _unmerged_documents(repo, name)
             repos.append({'repo': name, 'tree': _tree(work_fd, '', repo, records),
-                          'unmerged': _unmerged_count(repo)})
+                          'unmerged': len(unmerged), 'unmergedDocuments': unmerged})
         finally:
             os.close(work_fd)
     others = [{'id': str(a.id), 'originalFilename': a.original_filename, 'source': a.source, **_governing_prd(a)}
