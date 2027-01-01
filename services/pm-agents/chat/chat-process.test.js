@@ -32,7 +32,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { createClient } = require('redis');
 
 const { turnText, VERTAIR_LINE } = require('./chat-process');
@@ -296,6 +296,77 @@ offline('without its instructions the chat process does not start', async (t) =>
   assert.doesNotMatch(output, /redis|ready/);
 });
 
+// ------------------------------------- the folder of a chat, in the launcher
+
+// A chat root with a folder for each of `ids`, as the launcher leaves them:
+// a home and a temporary directory, each holding a file.
+function chatRootWith(t, ids) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-folders-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const chatRoot = path.join(root, 'chat-sessions');
+  for (const id of ids) {
+    for (const dir of ['home', 'tmp']) {
+      fs.mkdirSync(path.join(chatRoot, id, dir), { recursive: true });
+      fs.writeFileSync(path.join(chatRoot, id, dir, 'kept.txt'), 'an earlier turn');
+    }
+  }
+  fs.mkdirSync(chatRoot, { recursive: true });
+  // Beside the chat root, where `..` would reach.
+  fs.writeFileSync(path.join(root, 'beside.txt'), 'not a session');
+  return { root, chatRoot };
+}
+
+// Runs the real launcher in one of its forms that run no tool.
+function launch(args, chatRoot) {
+  return spawnSync(LAUNCH, args, {
+    env: { PATH: process.env.PATH, PM_AGENTS_CHAT_ROOT: chatRoot }, encoding: 'utf8', timeout: 30000,
+  });
+}
+
+const entries = (dir) => fs.readdirSync(dir).sort();
+
+offline('launch --forget deletes the folder of that session and leaves the folder of another', (t) => {
+  const [one, two] = [randomUUID(), randomUUID()];
+  const { chatRoot } = chatRootWith(t, [one, two]);
+  const result = launch(['--forget', one], chatRoot);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(entries(chatRoot), [two]);
+  assert.equal(fs.readFileSync(path.join(chatRoot, two, 'home', 'kept.txt'), 'utf8'), 'an earlier turn');
+  // A folder that is not there is no error.
+  const again = launch(['--forget', one], chatRoot);
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(entries(chatRoot), [two]);
+});
+
+offline('launch --forget refuses an empty id, `..` and an id with a slash, and deletes nothing', (t) => {
+  const id = randomUUID();
+  const { root, chatRoot } = chatRootWith(t, [id]);
+  const before = { root: entries(root), chatRoot: entries(chatRoot), home: entries(path.join(chatRoot, id, 'home')) };
+  for (const bad of ['', '..', `${id}/home`, '../chat-sessions', '/', `a/${id}`]) {
+    const result = launch(['--forget', bad], chatRoot);
+    assert.equal(result.status, 64, `${JSON.stringify(bad)}: ${result.stderr}`);
+    assert.match(result.stderr, /not a session id/);
+  }
+  // Without an id, or with two, it is a usage error.
+  for (const args of [['--forget'], ['--forget', id, id]]) {
+    const result = launch(args, chatRoot);
+    assert.equal(result.status, 64, `${args.join(' ')}: ${result.stderr}`);
+  }
+  assert.deepEqual({ root: entries(root), chatRoot: entries(chatRoot), home: entries(path.join(chatRoot, id, 'home')) }, before);
+});
+
+offline('launch --end-all deletes the folders of all sessions and leaves the chat root', (t) => {
+  const ids = [randomUUID(), randomUUID(), randomUUID()];
+  const { root, chatRoot } = chatRootWith(t, ids);
+  const result = launch(['--end-all'], chatRoot);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(fs.statSync(chatRoot).isDirectory());
+  assert.deepEqual(entries(chatRoot), []);
+  assert.deepEqual(entries(root), ['beside.txt', 'chat-sessions']);
+  // An empty chat root is no error either.
+  assert.equal(launch(['--end-all'], chatRoot).status, 0);
+});
+
 // ------------------------------------------------------------ the purge
 
 test('on start it deletes every live key, ignores a start older than 30 s, and acts on a fresh one', async (t) => {
@@ -337,6 +408,37 @@ fi
 exec "${LAUNCH}" "$@"
 `, { mode: 0o755 });
   return { file, calls: () => fs.readFileSync(calls, 'utf8').trim().split('\n') };
+}
+
+// A launcher stand-in that records each `--forget`: the id, and whether the
+// tool of the session's last turn (its probe's `pid`) was still running at
+// that moment, a zombie counting as ended. It keeps a copy of that probe,
+// since the forget deletes the folder that holds it. With `failForget`, a
+// forget fails and deletes nothing; every other call runs the real launcher.
+function forgetLauncher(ws, { failForget = false } = {}) {
+  const calls = path.join(ws.root, 'forget.log');
+  const file = path.join(ws.bin, 'forget-launch');
+  fs.writeFileSync(file, `#!/bin/sh
+if [ "\$1" = --forget ]; then
+  probe="${ws.chatRoot}/\$2/tmp/stub-tool.json"
+  tool=none
+  if [ -f "\$probe" ]; then
+    cp "\$probe" "${ws.root}/forgotten-\$2.json"
+    pid="\$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).pid))' "\$probe")"
+    state="\$(sed 's/.*) //' "/proc/\$pid/stat" 2>/dev/null | cut -c1)"
+    case "\$state" in '' | Z) tool=ended ;; *) tool=running ;; esac
+  fi
+  printf '%s %s %s\\n' "\$1" "\$2" "\$tool" >> "${calls}"
+  ${failForget ? 'echo "launch: the session\'s folder could not be deleted" >&2; exit 1' : ':'}
+fi
+exec "${LAUNCH}" "\$@"
+`, { mode: 0o755 });
+  return {
+    file,
+    calls: () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean) : []),
+    // The probe of the session's last turn, as the forget found it.
+    probe: (id) => JSON.parse(fs.readFileSync(path.join(ws.root, `forgotten-${id}.json`), 'utf8')),
+  };
 }
 
 test('a restart sweep that keeps failing stops the chat process before it purges a live key or reads a command', async (t) => {
@@ -478,6 +580,7 @@ test('the stub adapter, selected by configuration, runs the whole flow: start, s
   await command({ type: 'stop', sessionId: session.id });
   await until(async () => (await redisClient.exists(liveKey(session.id))) === 0, 5000, 'the live key to go');
   await until(() => allGone(third), 10000, 'the stopped turn to end');
+  await until(() => !fs.existsSync(path.join(ws.chatRoot, session.id)), 10000, 'the folder of the stopped chat to go');
   await sleep(2000);
   assert.equal(await redisClient.exists(eventsKey(session.id)), 0, 'an event recreated the deleted stream');
 
@@ -521,8 +624,10 @@ test('a session whose attached key expires ends, and its live key is deleted', a
   await until(async () => (await redisClient.exists(liveKey(session.id))) === 0, 6000, 'the idle end');
   assert.ok(Date.now() - begun <= 4000 + 500, `ended after ${Date.now() - begun} ms`);
   assert.match(proc.output, new RegExp(`session ${session.id} ends: no browser is attached`));
-  // Its turn's processes end, in the tool's group or out of it.
+  // Its turn's processes end, in the tool's group or out of it, and its
+  // folder is deleted.
   await until(() => allGone(turn), 10000, 'the turn to end');
+  await until(() => !fs.existsSync(path.join(ws.chatRoot, session.id)), 10000, 'the folder to go');
 });
 
 test('a session whose attached key Core refreshes lives past the idle bound, and its live key is refreshed', async (t) => {
@@ -550,6 +655,7 @@ test('a session whose live key is gone ends mid-turn, and the key is not written
   await redisClient.del(liveKey(session.id));
   await until(() => allGone(turn), 5000, 'the turn to end');
   assert.match(proc.output, new RegExp(`session ${session.id} ends: its live key is gone`));
+  await until(() => !fs.existsSync(path.join(ws.chatRoot, session.id)), 10000, 'the folder to go');
   await sleep(1500);
   assert.equal(await redisClient.exists(liveKey(session.id)), 0);
 });
@@ -557,7 +663,8 @@ test('a session whose live key is gone ends mid-turn, and the key is not written
 test('a tool that crashes mid-turn: the error event, then the session ends as if stopped', async (t) => {
   const redisClient = await client();
   const ws = workspace(t);
-  await chatProcess(t, ws);
+  const launcher = forgetLauncher(ws);
+  await chatProcess(t, ws, { VERTAIR_CHAT_LAUNCHER: launcher.file });
   const session = await startSession();
   t.after(() => cleanup([session.id]));
   await until(async () => (await redisClient.exists(liveKey(session.id))) === 1, 5000, 'the live key');
@@ -567,8 +674,12 @@ test('a tool that crashes mid-turn: the error event, then the session ends as if
   assert.match(error.message, /exited unexpectedly \(status 70\)/);
   assert.equal(error.fatal, undefined);
   await until(async () => (await redisClient.exists(liveKey(session.id))) === 0, 5000, 'the live key to go');
-  // The crashed tool's children end, in its group or out of it.
-  const turn = await probe(ws, session.id);
+  // The crash is an end of the chat: its folder is deleted. The crashed
+  // tool's children end, in its group or out of it.
+  await until(() => launcher.calls().length === 1, 10000, 'the forget');
+  assert.deepEqual(launcher.calls(), [`--forget ${session.id} ended`]);
+  await until(() => !fs.existsSync(path.join(ws.chatRoot, session.id)), 10000, 'the folder to go');
+  const turn = launcher.probe(session.id);
   await until(() => allGone(turn), 5000, 'the crashed turn\'s children to end');
   // The ended session takes no further message.
   await message(ws, session.id, 'hello');
@@ -589,6 +700,9 @@ test('the chat process stopping ends every session and deletes their live keys',
   assert.deepEqual(await proc.stop(), { code: 0, signal: null });
   assert.equal(await redisClient.exists([liveKey(one.id), liveKey(two.id)]), 0);
   await until(() => allGone(turn), 5000, 'the turn to end');
+  // It forgot both before it exited.
+  assert.ok(!fs.existsSync(path.join(ws.chatRoot, one.id)));
+  assert.ok(!fs.existsSync(path.join(ws.chatRoot, two.id)));
 });
 
 test('a chat process killed mid-session leaves its turn running, and the next start ends it before it is ready', async (t) => {
@@ -614,6 +728,90 @@ test('a chat process killed mid-session leaves its turn running, and the next st
   // A process it killed may wait a moment to be reaped.
   await until(() => allGone(turn), 1000, 'the earlier start\'s processes to be reaped');
   assert.equal(await redisClient.exists(liveKey(session.id)), 0);
+  // No session survives a restart, and neither does its folder.
+  assert.ok(!fs.existsSync(path.join(ws.chatRoot, session.id)));
+  assert.ok(fs.statSync(ws.chatRoot).isDirectory());
+});
+
+test('the end of a chat forgets it once, after its turn has ended; the interrupt of a turn forgets nothing', async (t) => {
+  const redisClient = await client();
+  const ws = workspace(t);
+  const launcher = forgetLauncher(ws);
+  const proc = await chatProcess(t, ws, { VERTAIR_CHAT_LAUNCHER: launcher.file });
+  const session = await startSession();
+  t.after(() => cleanup([session.id]));
+  await until(async () => (await redisClient.exists(liveKey(session.id))) === 1, 5000, 'the live key');
+  const folder = path.join(ws.chatRoot, session.id);
+
+  // The interrupt of a turn is not the end of the chat: the folder stays.
+  await message(ws, session.id, '/hold');
+  const held = await probe(ws, session.id);
+  await command({ type: 'interrupt', sessionId: session.id });
+  await until(async () => (await events(session.id)).some((entry) => entry.message.reason === 'interrupted'),
+    10000, 'the interrupted turn_end');
+  await until(() => allGone(held), 10000, 'the interrupted turn to end');
+  await sleep(500);
+  assert.deepEqual(launcher.calls(), []);
+  assert.ok(fs.existsSync(path.join(folder, 'home')));
+
+  // The chat goes on, and a turn that ends by itself leaves the folder too.
+  await message(ws, session.id, 'hello');
+  await until(async () => (await eventTypes(session.id)).filter((type) => type === 'turn_end').length === 2,
+    10000, 'the second turn to end');
+  assert.deepEqual(launcher.calls(), []);
+  assert.ok(fs.existsSync(folder));
+
+  // A stop mid-turn ends the chat: one forget, with its id, once its turn
+  // has ended.
+  await message(ws, session.id, '/hold');
+  const last = await probe(ws, session.id);
+  assert.ok(started(last).every(alive));
+  await command({ type: 'stop', sessionId: session.id });
+  await until(() => launcher.calls().length > 0, 10000, 'the forget');
+  assert.deepEqual(launcher.calls(), [`--forget ${session.id} ended`]);
+  assert.equal(launcher.probe(session.id).pid, last.pid);
+  await until(() => !fs.existsSync(folder), 10000, 'the folder to go');
+  assert.ok(fs.statSync(ws.chatRoot).isDirectory());
+  // A second stop, and any later end, forgets nothing more.
+  await command({ type: 'stop', sessionId: session.id });
+  await sleep(1000);
+  assert.deepEqual(launcher.calls(), [`--forget ${session.id} ended`]);
+  assert.doesNotMatch(proc.output, /was not deleted/);
+});
+
+test('a failed forget leaves the chat ended, writes one line with the session id, and the next chat works', async (t) => {
+  const redisClient = await client();
+  const ws = workspace(t);
+  const launcher = forgetLauncher(ws, { failForget: true });
+  const proc = await chatProcess(t, ws, { VERTAIR_CHAT_LAUNCHER: launcher.file });
+  const first = await startSession();
+  t.after(() => cleanup([first.id]));
+  await until(async () => (await redisClient.exists(liveKey(first.id))) === 1, 5000, 'the live key');
+  const words = `private words ${randomUUID()}`;
+  await message(ws, first.id, words);
+  await until(async () => (await eventTypes(first.id)).includes('turn_end'), 10000, 'the end of the turn');
+
+  await command({ type: 'stop', sessionId: first.id });
+  await until(() => proc.output.includes('was not deleted'), 10000, 'the failed forget\'s line');
+  assert.deepEqual(launcher.calls(), [`--forget ${first.id} ended`]);
+  // The chat ended all the same, and the chat process goes on.
+  assert.equal(await redisClient.exists(liveKey(first.id)), 0);
+  assert.equal(proc.exited, null);
+  const lines = proc.output.split('\n').filter((line) => line.includes('was not deleted'));
+  assert.deepEqual(lines, [`[chat] session ${first.id}: its folder was not deleted (status 1)`]);
+  assert.ok(!proc.output.includes(words), 'the log holds the text of the chat');
+  // A message for the ended chat starts nothing.
+  await message(ws, first.id, 'after the stop');
+  await sleep(500);
+  assert.ok(!fs.existsSync(probePath(ws, first.id)));
+
+  // The next chat works.
+  const next = await startSession();
+  t.after(() => cleanup([next.id]));
+  await message(ws, next.id, 'hello');
+  await until(async () => (await eventTypes(next.id)).includes('turn_end'), 10000, 'the next chat\'s turn');
+  assert.equal((await events(next.id))[0].message.text, 'You wrote: hello. ');
+  assert.equal(proc.exited, null);
 });
 
 test('a start it cannot act on writes no live key', async (t) => {
