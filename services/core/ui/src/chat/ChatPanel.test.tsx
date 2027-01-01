@@ -1,5 +1,6 @@
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { mockApi, renderApp } from '../testing/mockApi';
+import type { WorkItem } from '../platform/workItems';
 
 /** The page at `hash`, with the chat panel opened by its button (Chat on every page, REQ-02). */
 async function renderOpen(hash: string) {
@@ -646,5 +647,99 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
     await within(env.panel).findByRole('alert');
     await waitFor(() => expect(sendButton()).toBeEnabled());
     expect(screen.getByRole('button', { name: 'End chat' })).toHaveFocus();
+  });
+});
+
+describe('the page reference above the box and in the conversation (Chat on every page, REQ-07)', () => {
+  const TASK: WorkItem = {
+    id: 'a2',
+    project: 'alpha',
+    type: 'task',
+    display_name: 'Repair the search',
+    status: 'ready',
+    assignee_user: null,
+    assignee_agent_id: null,
+    priority: 0,
+  } as WorkItem;
+
+  /** The page at `hash` with one task, and the chat panel open. */
+  async function setupAt(hash: string) {
+    const api = mockApi({ workItems: [TASK], details: { a2: { description: 'Short.' } } });
+    const chat = mockChat(api, {});
+    const user = await renderOpen(hash);
+    const panel = await screen.findByRole('region', { name: 'Chat' });
+    return { api, chat, user, panel };
+  }
+
+  const line = (panel: HTMLElement) => panel.querySelector<HTMLElement>('[data-chat-reference]');
+  const bodies = (api: ReturnType<typeof mockApi>) =>
+    api.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/messages')).map((r) => JSON.parse(String(r.body)) as Record<string, unknown>);
+
+  it('the line follows a move from the Tasks view to an open task, and back', async () => {
+    const { panel } = await setupAt('#/tasks?project=alpha');
+    expect(line(panel)).toHaveTextContent('About: Tasks');
+    act(() => {
+      window.location.hash = '#/tasks?project=alpha&item=a2';
+    });
+    await screen.findByRole('dialog', { name: 'Repair the search' });
+    await waitFor(() => expect(line(panel)).toHaveTextContent('About: task · Repair the search'));
+    act(() => {
+      window.location.hash = '#/tasks?project=alpha';
+    });
+    await waitFor(() => expect(line(panel)).toHaveTextContent('About: Tasks'));
+  });
+
+  it('a message after "Remove" has no key `reference` in its request, the line is back once Core accepted it, and the next one has it', async () => {
+    const env = await setupAt('#/tasks?project=alpha');
+    await env.user.click(within(env.panel).getByRole('button', { name: 'Remove' }));
+    expect(line(env.panel)).toBeNull();
+    expect(message()).toHaveFocus();
+    const session = await startAndOpen(env, 'without');
+    expect(line(env.panel)).toHaveTextContent('About: Tasks');
+    env.chat.emit(session.sessionId, { type: 'turn_end' });
+    await env.user.type(message(), 'with');
+    await env.user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(env.chat.messages).toEqual(['without', 'with']));
+    const [without, withRef] = bodies(env.api);
+    expect('reference' in without).toBe(false);
+    expect(withRef.reference).toEqual({ page: 'Tasks', address: '#/tasks?project=alpha' });
+  });
+
+  it('a refused message after "Remove" leaves the line away', async () => {
+    const env = await setupAt('#/tasks');
+    await startAndOpen(env, 'first');
+    await env.user.click(within(env.panel).getByRole('button', { name: 'Remove' }));
+    env.chat.refuseNext('message', 503, { error: 'The chat service did not answer in time.' });
+    await env.user.type(message(), 'second');
+    await env.user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await within(env.panel).findByRole('alert')).toHaveTextContent('The chat service did not answer in time.');
+    expect(line(env.panel)).toBeNull();
+  });
+
+  it('after a reload each message still shows its own reference, as a link to its address, in plain words', async () => {
+    const env = await setupAt('#/tasks?project=alpha&item=a2');
+    await screen.findByRole('dialog', { name: 'Repair the search' });
+    await waitFor(() => expect(line(env.panel)).toHaveTextContent('About: task · Repair the search'));
+    const session = await startAndOpen(env, 'About this task');
+    env.chat.emit(session.sessionId, { type: 'turn_end' });
+    // A later message, from another page, with a title that holds markup.
+    env.chat.emit(session.sessionId, { type: 'user', id: '00000000-0000-4000-8000-000000000099', text: 'And this one', reference: JSON.stringify({ page: 'Features', address: '#/features?open=row-3', open: { kind: 'feature', id: 'row-3', title: '<b>Bold</b> feature' } }) });
+
+    // The page reloads: the panel is new, and the chat is still live in Core.
+    cleanup();
+    FakeEventSource.instances.length = 0;
+    await renderOpen('#/overview');
+    const listed = within(await screen.findByRole('list', { name: 'Live chats' })).getByRole('listitem');
+    await env.user.click(within(listed).getByRole('button', { name: /^Open chat/ }));
+    const log = await screen.findByRole('log', { name: 'Conversation' });
+    await waitFor(() => expect(within(log).getAllByRole('link')).toHaveLength(2));
+    const [first, second] = within(log).getAllByRole('link');
+    expect(first).toHaveTextContent('About: task · Repair the search');
+    expect(first).toHaveAttribute('href', '#/tasks?project=alpha&item=a2');
+    expect(second).toHaveTextContent('About: feature · <b>Bold</b> feature');
+    expect(second).toHaveAttribute('href', '#/features?open=row-3');
+    expect(log.querySelector('b')).toBeNull();
+    // The line above the box names the page now shown, not the messages' pages.
+    expect(screen.getByRole('region', { name: 'Chat' }).querySelector('[data-chat-reference]')).toHaveTextContent('About: Overview');
   });
 });

@@ -5,6 +5,8 @@ import type { Chat } from './useChat';
 import { ChatList } from './ChatList';
 import { useSendFocus } from '../components/useSendFocus';
 import { MarkdownView } from '../components/MarkdownView';
+import { ReferenceLine } from './ReferenceLine';
+import { referenceWords, type Reference } from './reference';
 
 const button = 'score-ui cursor-pointer rounded-control border border-border bg-transparent px-2 py-0.5 text-foreground disabled:cursor-default disabled:opacity-50';
 
@@ -49,10 +51,26 @@ function AssistantReply({ text, onDrawn }: { text: string; onDrawn: () => void }
   );
 }
 
+/** The page that a message of the person named, as a link to its address inside Vertair. The words are text. */
+function MessageReference({ reference }: { reference: Reference }) {
+  return (
+    <a data-entry-reference href={reference.address} className="block truncate text-[12px] text-muted-foreground underline">
+      About: {referenceWords(reference)}
+    </a>
+  );
+}
+
 function EntryLine({ entry, onDrawn }: { entry: Entry; onDrawn: () => void }) {
   switch (entry.kind) {
     case 'user':
-      return <p data-entry="user" className="m-0 whitespace-pre-wrap rounded-control bg-surface-sunken px-2 py-1">{entry.text}</p>;
+      return (
+        <div className="rounded-control bg-surface-sunken px-2 py-1">
+          <p data-entry="user" className="m-0 whitespace-pre-wrap">
+            {entry.text}
+          </p>
+          {entry.reference !== undefined && <MessageReference reference={entry.reference} />}
+        </div>
+      );
     case 'assistant':
       return <AssistantReply text={entry.text} onDrawn={onDrawn} />;
     case 'tool':
@@ -71,6 +89,8 @@ function EntryLine({ entry, onDrawn }: { entry: Entry; onDrawn: () => void }) {
  * An open chat shows its conversation as its stream gives it, "All chats" back to the list (which ends nothing), "End
  * chat", and "Stop" while a turn runs. A chat that ended keeps its messages on the screen, with "This chat has ended.",
  * and the box is then for a new chat. A message Core did not accept stays in the box, with Core's reason beside it.
+ * Above the box the line "About: …" names the page that the next message carries (REQ-07), with "Remove"; each message of
+ * the person shows the page it carried, as a link to its address.
  *
  * The message box carries `data-chat-focus`, or the list's first control when the list shows before it.
  *
@@ -128,6 +148,12 @@ export function ChatPanel({ chat, onLink }: { chat: Chat; onLink?: () => void })
   function send(e: FormEvent) {
     e.preventDefault();
     void chat.send();
+  }
+
+  // "Remove" leaves with its line, so the focus goes to the message box.
+  function removeReference() {
+    chat.removeReference();
+    field.current?.focus();
   }
 
   async function stop() {
@@ -210,6 +236,7 @@ export function ChatPanel({ chat, onLink }: { chat: Chat; onLink?: () => void })
         </p>
       )}
       <form onSubmit={send} className="flex flex-col gap-1">
+        {!chat.referenceRemoved && <ReferenceLine onRemove={removeReference} />}
         <label className="flex flex-col gap-1">
           <span className="sr-only">Message</span>
           <textarea

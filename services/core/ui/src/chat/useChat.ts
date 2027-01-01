@@ -3,6 +3,9 @@ import { ApiError, GateError } from '../platform/api';
 import { newRequestId } from '../platform/prdRequests';
 import { endSession, eventsUrl, interruptSession, listSessions, sendMessage, startSession, type ChatEvent, type ChatSession, type OutgoingMessage } from './api';
 import { applyEvent, emptyTranscript, type Transcript } from './transcript';
+import { parseHash } from '../route';
+import { useOpenThing } from './openThing';
+import { makeReference } from './reference';
 
 /**
  * `EventSource.CLOSED`: the browser has given up. It does so for any answer but a stream: a 404 (the session is gone),
@@ -44,6 +47,10 @@ export interface Chat {
   setText: (text: string) => void;
   /** Core's reason for the last refusal, or null. */
   refusal: string | null;
+  /** True after "Remove": the next message carries no reference, and the line above the box is away until Core accepts one. */
+  referenceRemoved: boolean;
+  /** Takes the page reference out of the next message. */
+  removeReference: () => void;
   /** True while a send (and the start before it) runs. */
   sending: boolean;
   /** How the last send ended, null while one runs or before the first. */
@@ -65,7 +72,9 @@ export interface Chat {
  * reconnect, the transcript folded from that stream, the text in the box and the last refusal.
  *
  * Each message gets an id, made at the first press and kept until Core answers 202 or the person changes the text, so a
- * repeat after a lost answer sends the same id and Core starts no second turn. The person's message shows when its `user`
+ * repeat after a lost answer sends the same id and Core starts no second turn. The page reference (Chat on every page,
+ * REQ-07) is made at that same press, from the address and the open thing as they are then, and a repeat sends it
+ * unchanged. After "Remove" the message goes without one, and the reference is back once Core has accepted that message. The person's message shows when its `user`
  * event arrives in the stream, so every panel on the same chat shows the same order.
  *
  * The repositories come from the list's answer. A new chat starts in the one the person chose, else in `project` when the
@@ -87,6 +96,12 @@ export function useChat(project?: string | null): Chat {
   const [refusal, setRefusal] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sendOutcome, setSendOutcome] = useState<'sent' | 'refused' | null>(null);
+  const [referenceRemoved, setReferenceRemoved] = useState(false);
+  const removedRef = useRef(false);
+  // The open thing of the latest drawing, read at the press of "Send".
+  const openThing = useOpenThing();
+  const openThingRef = useRef(openThing);
+  openThingRef.current = openThing;
   const openRef = useRef(open);
   const sendingRef = useRef(false);
   // The message that waits for Core's 202, with its id.
@@ -101,6 +116,13 @@ export function useChat(project?: string | null): Chat {
     // A changed text is a new message, with a new id.
     if (pending.current !== null && value.trim() !== pending.current.text) pending.current = null;
     setTextState(value);
+  }, []);
+
+  const removeReference = useCallback(() => {
+    removedRef.current = true;
+    setReferenceRemoved(true);
+    // A message that waits for a repeat goes without its reference too, with the same id.
+    if (pending.current?.reference !== undefined) pending.current = { id: pending.current.id, text: pending.current.text };
   }, []);
 
   const fail = useCallback((e: unknown, set: (text: string | null) => void, lost: string) => {
@@ -220,7 +242,11 @@ export function useChat(project?: string | null): Chat {
     setSending(true);
     setSendOutcome(null);
     setRefusal(null);
-    if (pending.current?.text !== message) pending.current = { id: newRequestId(), text: message };
+    if (pending.current?.text !== message) {
+      // The reference is made now, from the page as it is at the press.
+      const id = newRequestId();
+      pending.current = removedRef.current ? { id, text: message } : { id, text: message, reference: makeReference(parseHash(window.location.hash), openThingRef.current) };
+    }
     const outgoing = pending.current;
     // The open chat the message went to, when there was one: a refusal can show that it ended.
     let sentTo: string | null = null;
@@ -246,7 +272,13 @@ export function useChat(project?: string | null): Chat {
       }
       await sendMessage(target.sessionId, outgoing);
       // Core holds the message: the box empties, unless the person has already written something else.
-      if (pending.current === outgoing) pending.current = null;
+      // The id decides, because "Remove" during the send makes a new object for the same message.
+      if (pending.current?.id === outgoing.id) pending.current = null;
+      // A message without its reference was accepted: the next one carries the page again.
+      if (outgoing.reference === undefined) {
+        removedRef.current = false;
+        setReferenceRemoved(false);
+      }
       setTextState((t) => (t.trim() === message ? '' : t));
       setSendOutcome('sent');
     } catch (err) {
@@ -304,6 +336,8 @@ export function useChat(project?: string | null): Chat {
     text,
     setText,
     refusal,
+    referenceRemoved,
+    removeReference,
     sending,
     sendOutcome,
     openChat,

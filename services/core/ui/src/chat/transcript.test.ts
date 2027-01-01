@@ -38,3 +38,28 @@ describe('the conversation', () => {
     expect(applyEvent(running, { type: 'proposal', text: 'later kinds' })).toBe(running);
   });
 });
+
+describe('the reference of the person\'s message (Chat on every page, REQ-07)', () => {
+  const REFERENCE = { page: 'Tasks', address: '#/tasks?item=a2', open: { kind: 'work-item' as const, id: 'a2', title: 'Repair the search', type: 'task' } };
+
+  it('keeps the reference of its user event, from the event\'s JSON text', () => {
+    const t = applyEvent(emptyTranscript, { type: 'user', id: ID, text: 'hi', reference: JSON.stringify(REFERENCE) });
+    expect(t.entries).toEqual([{ kind: 'user', id: ID, text: 'hi', reference: REFERENCE }]);
+  });
+
+  it('keeps a document\'s unsaved state, and no field beyond the reference\'s', () => {
+    const doc = { page: 'Documents', address: '#/documents?ref=a', open: { kind: 'document', id: 'a', title: 'a.md', extra: 1 }, unsaved: true, html: '<b>' };
+    const t = applyEvent(emptyTranscript, { type: 'user', id: ID, text: 'hi', reference: JSON.stringify(doc) });
+    expect(t.entries[0]).toEqual({ kind: 'user', id: ID, text: 'hi', reference: { page: 'Documents', address: '#/documents?ref=a', open: { kind: 'document', id: 'a', title: 'a.md' }, unsaved: true } });
+  });
+
+  it.each([
+    ['no reference', undefined],
+    ['text that is not JSON', '{"page"'],
+    ['an address outside Vertair', JSON.stringify({ page: 'Tasks', address: 'javascript:alert(1)' })],
+    ['a reference without its page', JSON.stringify({ address: '#/tasks' })],
+  ])('shows the message without a reference for %s', (_name, reference) => {
+    const t = applyEvent(emptyTranscript, { type: 'user', id: ID, text: 'hi', reference });
+    expect(t.entries).toEqual([{ kind: 'user', id: ID, text: 'hi' }]);
+  });
+});

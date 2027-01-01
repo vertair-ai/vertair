@@ -5,8 +5,13 @@ import { mockApi } from '../testing/mockApi';
 import { ChatPanel } from './ChatPanel';
 import { mockChat } from './mockChat';
 import { CHAT_ENDED, MESSAGE_LOST, START_LOST, useChat } from './useChat';
+import { useReportOpen, type OpenThing } from './openThing';
+import type { Reference } from './reference';
 
 const UUID_FORM = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The reference of the page that jsdom shows when no test sets the address (Chat on every page, REQ-07). */
+const OVERVIEW = { page: 'Overview', address: '#/overview' };
 
 /** The hook against a mock of Core's chat routes, with the CSRF token that the page's start would have set. */
 function setup(options: { repos?: string[]; limit?: number } = {}) {
@@ -18,7 +23,7 @@ function setup(options: { repos?: string[]; limit?: number } = {}) {
 
 /** The bodies of the message posts, in order. */
 const messageBodies = (api: ReturnType<typeof mockApi>) =>
-  api.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/messages')).map((r) => JSON.parse(String(r.body)) as { id: string; text: string });
+  api.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/messages')).map((r) => JSON.parse(String(r.body)) as { id: string; text: string; reference?: Reference });
 
 /** The panel as a view holds it: the view calls the hook and passes its value. */
 function Panel() {
@@ -48,7 +53,7 @@ describe('the first "Send" starts the chat (REQ-05)', () => {
     await send(hook);
     const id = [...chat.sessions.keys()][0];
     expect(chat.calls).toEqual(['GET /api/chat/sessions', 'POST /api/chat/sessions', `POST /api/chat/sessions/${id}/messages`]);
-    expect(messageBodies(api)).toEqual([{ id: expect.stringMatching(UUID_FORM), text: 'Summarise the doc' }]);
+    expect(messageBodies(api)).toEqual([{ id: expect.stringMatching(UUID_FORM), text: 'Summarise the doc', reference: OVERVIEW }]);
     expect(hook.result.current.open?.sessionId).toBe(id);
     expect(hook.result.current.text).toBe('');
     expect(hook.result.current.refusal).toBeNull();
@@ -61,7 +66,7 @@ describe('the first "Send" starts the chat (REQ-05)', () => {
     const hook = await mounted();
     await type(hook, 'Hello');
     await send(hook);
-    expect(messageBodies(api)).toEqual([{ id: expect.stringMatching(UUID_FORM), text: 'Hello' }]);
+    expect(messageBodies(api)).toEqual([{ id: expect.stringMatching(UUID_FORM), text: 'Hello', reference: OVERVIEW }]);
     expect(hook.result.current.sending).toBe(false);
     vi.unstubAllGlobals();
   });
@@ -149,11 +154,11 @@ describe('what the panel shows (REQ-05)', () => {
     await type(hook, 'Hello');
     await send(hook);
     const [{ id }] = messageBodies(api);
-    await waitFor(() => expect(hook.result.current.transcript.entries).toEqual([{ kind: 'user', id, text: 'Hello' }]));
+    await waitFor(() => expect(hook.result.current.transcript.entries).toEqual([{ kind: 'user', id, text: 'Hello', reference: OVERVIEW }]));
     expect(hook.result.current.transcript.running).toBe(true);
     // The stream holds it, so a reopened chat shows it too.
     const session = [...chat.sessions.values()][0];
-    expect(session.events.map((e) => e.fields)).toEqual([{ type: 'user', id, text: 'Hello' }]);
+    expect(session.events.map((e) => e.fields)).toEqual([{ type: 'user', id, text: 'Hello', reference: JSON.stringify(OVERVIEW) }]);
   });
 
   it.each([
@@ -212,7 +217,7 @@ describe('what the panel shows (REQ-05)', () => {
     session.events.push({ id: String(session.events.length + 1), fields: { type: 'text', text: 'two' } });
     chat.reconnect();
     await waitFor(() => expect(hook.result.current.transcript.entries).toEqual([
-      { kind: 'user', id: expect.stringMatching(UUID_FORM), text: 'Hello' },
+      { kind: 'user', id: expect.stringMatching(UUID_FORM), text: 'Hello', reference: OVERVIEW },
       { kind: 'assistant', text: 'one two' },
     ]));
     expect(stream.connections).toEqual([null, '2']);
@@ -320,7 +325,7 @@ describe('the end of a chat (REQ-06)', () => {
     expect(next.sessionId).not.toBe(session.sessionId);
     expect(hook.result.current.open?.sessionId).toBe(next.sessionId);
     expect(hook.result.current.endedNote).toBeNull();
-    await waitFor(() => expect(hook.result.current.transcript.entries).toEqual([{ kind: 'user', id: expect.stringMatching(UUID_FORM), text: 'unsent' }]));
+    await waitFor(() => expect(hook.result.current.transcript.entries).toEqual([{ kind: 'user', id: expect.stringMatching(UUID_FORM), text: 'unsent', reference: OVERVIEW }]));
   });
 
   it('says the chat ended when a send answers 404 and the list no longer holds it', async () => {
@@ -380,5 +385,120 @@ describe('the end of a chat (REQ-06)', () => {
     expect(hook.result.current.open).toBeNull();
     expect(chat.sessions.size).toBe(2);
     expect(hook.result.current.sessions).toHaveLength(2);
+  });
+});
+
+describe('the page reference of each message (Chat on every page, REQ-07)', () => {
+  const TASK: OpenThing = { kind: 'work-item', id: 'a2', title: 'Repair the search', type: 'task' };
+
+  /** The hook beside a layer that reports `open`, as the page's modal would. */
+  async function mountedWith(open: OpenThing | null) {
+    const hook = renderHook(() => {
+      useReportOpen('work-item', open);
+      return useChat();
+    });
+    await waitFor(() => expect(hook.result.current.sessions).not.toBeNull());
+    return hook;
+  }
+
+  it('makes the reference at the press, from the address and the open thing as they are then', async () => {
+    const { api } = setup();
+    window.location.hash = '#/tasks?project=shop&status=ready';
+    const hook = await mountedWith(TASK);
+    // A move after the drawing and before the press: the press reads the page as it is.
+    window.location.hash = '#/tasks?project=shop&item=a2';
+    await type(hook, 'Why is it stuck?');
+    await send(hook);
+    expect(messageBodies(api)).toEqual([
+      { id: expect.stringMatching(UUID_FORM), text: 'Why is it stuck?', reference: { page: 'Tasks', address: '#/tasks?project=shop&item=a2', open: TASK } },
+    ]);
+  });
+
+  it('sends the same reference with the same id when it repeats a send after a lost answer', async () => {
+    const { api, chat } = setup();
+    window.location.hash = '#/tasks';
+    const hook = await mounted();
+    chat.loseNext('message');
+    await type(hook, 'Hello');
+    await send(hook);
+    expect(hook.result.current.refusal).toBe(MESSAGE_LOST);
+    window.location.hash = '#/decisions';
+    await send(hook);
+    const [lost, repeat] = messageBodies(api);
+    expect(lost.reference).toEqual({ page: 'Tasks', address: '#/tasks' });
+    expect(repeat).toEqual(lost);
+    expect(chat.messages).toEqual(['Hello']);
+  });
+
+  it('after "Remove" sends the next message with no key `reference`, and the one after it with the key', async () => {
+    const { api } = setup();
+    const hook = await mounted();
+    expect(hook.result.current.referenceRemoved).toBe(false);
+    act(() => hook.result.current.removeReference());
+    expect(hook.result.current.referenceRemoved).toBe(true);
+    await type(hook, 'without');
+    await send(hook);
+    // Core accepted the message, so the line is back.
+    expect(hook.result.current.referenceRemoved).toBe(false);
+    await type(hook, 'with');
+    await send(hook);
+    const [without, withRef] = messageBodies(api);
+    expect(Object.keys(without)).toEqual(['id', 'text']);
+    expect(withRef.reference).toEqual(OVERVIEW);
+    await waitFor(() => expect(hook.result.current.transcript.entries.filter((e) => e.kind === 'user')).toHaveLength(2));
+    const [first, second] = hook.result.current.transcript.entries;
+    expect(first).toEqual({ kind: 'user', id: without.id, text: 'without' });
+    expect(second).toEqual({ kind: 'user', id: withRef.id, text: 'with', reference: OVERVIEW });
+  });
+
+  it('keeps the line away after a failed message, and the repeat also goes without the reference', async () => {
+    const { api, chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'first');
+    await send(hook);
+    act(() => hook.result.current.removeReference());
+    chat.refuseNext('message', 503, { error: 'The chat service did not answer in time.' });
+    await type(hook, 'Hello');
+    await send(hook);
+    expect(hook.result.current.refusal).toBe('The chat service did not answer in time.');
+    expect(hook.result.current.referenceRemoved).toBe(true);
+    await send(hook);
+    expect(hook.result.current.referenceRemoved).toBe(false);
+    const [, refused, repeat] = messageBodies(api);
+    expect('reference' in refused).toBe(false);
+    expect(repeat).toEqual(refused);
+  });
+
+  it('gives the same words a new id after "Remove" was pressed while the first message was on its way', async () => {
+    const { api, chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'Go on');
+    await act(async () => {
+      const sent = hook.result.current.send();
+      hook.result.current.removeReference();
+      await sent;
+    });
+    await type(hook, 'Go on');
+    await send(hook);
+    const [first, second] = messageBodies(api);
+    expect(first.reference).toEqual(OVERVIEW);
+    expect(second.id).not.toBe(first.id);
+    expect('reference' in second).toBe(false);
+    expect(chat.messages).toEqual(['Go on', 'Go on']);
+  });
+
+  it('takes the reference out of a message that waits for its repeat, with the same id', async () => {
+    const { api, chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'first');
+    await send(hook);
+    chat.loseNext('message');
+    await type(hook, 'Hello');
+    await send(hook);
+    act(() => hook.result.current.removeReference());
+    await send(hook);
+    const [, lost, repeat] = messageBodies(api);
+    expect(lost.reference).toEqual(OVERVIEW);
+    expect(repeat).toEqual({ id: lost.id, text: 'Hello' });
   });
 });
