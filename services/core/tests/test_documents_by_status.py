@@ -441,6 +441,116 @@ def test_req14_one_of_two_projects_fails(library, lib, monkeypatch):
     assert groups_of(answer)['Draft'] == [str(library['draft'].id)]
 
 
+OUTSIDE_FAILURE = {'part': 'specifications', 'project': None, 'reason': documents_by_status.OUTSIDE_REASON}
+ONE_ROW = (
+    '| Capability | Classification | Detailed specification |\n'
+    '| --- | --- | --- |\n'
+    '| Story gate | Required | [gate.md](features/gate.md) |\n'
+)
+
+
+@pytest.fixture
+def delivered(lib):
+    """Two PRDs whose one planned row is a Delivered feature in the project:
+    "mixed" has an unfinished feature outside the projects' repositories
+    too, "plain" has none."""
+    import_into(lib, PROJECT, {
+        'mixed/PRD.md': ('# Mixed\n\n' + ONE_ROW).encode(),
+        'mixed/features/gate.md': b'# Feature Specification: Mixed gate\n',
+        'mixed/features/away.md': b'# Feature Specification: Away\n',
+        'mixed/features/new.md': b'# Feature Specification: New\n',
+        'plain/PRD.md': ('# Plain\n\n' + ONE_ROW).encode(),
+        'plain/features/gate.md': b'# Feature Specification: Plain gate\n',
+    }, folder=FOLDER)
+    docs = {}
+    for key in ('mixed', 'plain'):
+        docs[key] = typed(f'{key}/PRD.md', PRD_TYPE, status='Audited')
+        docs[f'{key}-gate'] = typed(f'{key}/features/gate.md', FEATURE_TYPE, prd=docs[key])
+        story(docs[f'{key}-gate'], 'done')
+    away = typed('mixed/features/away.md', FEATURE_TYPE, prd=docs['mixed'], status='Draft')  # Planned
+    Artifact.objects.filter(id=away.id).update(file='git/elsewhere/away.md')
+    docs['away'] = Artifact.objects.get(id=away.id)
+    docs['new'] = typed('mixed/features/new.md', FEATURE_TYPE)
+    return docs
+
+
+def _outside_fails(monkeypatch):
+    def broken(prefixes):
+        raise documents_by_status._GitFailed(['elsewhere'])
+    monkeypatch.setattr(documents_by_status, '_outside', broken)
+
+
+def _counted_unknown(monkeypatch) -> list:
+    """The number of statements of each call of ``_unknown_features``."""
+    counts = []
+    real = documents_by_status._unknown_features
+
+    def counted(*args, **kwargs):
+        with CaptureQueriesContext(connection) as queries:
+            found = real(*args, **kwargs)
+        counts.append(len(queries))
+        return found
+
+    monkeypatch.setattr(documents_by_status, '_unknown_features', counted)
+    return counts
+
+
+def test_req14_a_prd_with_a_feature_outside_keeps_its_status_when_the_outside_fails(delivered, monkeypatch):
+    _outside_fails(monkeypatch)
+    counts = _counted_unknown(monkeypatch)
+    answer = body()
+    assert answer['failures'] == [OUTSIDE_FAILURE]
+    # Its feature outside has no state, so rows 2 and 3 do not apply.
+    assert group_of(answer, delivered['mixed']) == 'Audited'
+    assert group_of(answer, delivered['mixed-gate']) == 'Delivered'
+    assert counts == [1]
+
+
+def test_req14_a_prd_without_a_feature_outside_keeps_its_group_when_the_outside_fails(delivered, monkeypatch):
+    _outside_fails(monkeypatch)
+    answer = body()
+    assert answer['failures'] == [OUTSIDE_FAILURE]
+    assert group_of(answer, delivered['plain']) == 'Delivered'
+
+
+def test_req14_a_replaced_specification_outside_does_not_count_when_the_outside_fails(delivered, monkeypatch):
+    ArtifactSupersession.objects.create(superseding=delivered['new'], superseded=delivered['away'], actor='tester')
+    _outside_fails(monkeypatch)
+    answer = body()
+    assert answer['failures'] == [OUTSIDE_FAILURE]
+    assert group_of(answer, delivered['mixed']) == 'Delivered'
+
+
+def test_req14_the_answer_comes_when_the_features_of_the_failed_part_cannot_be_read(delivered, monkeypatch):
+    _outside_fails(monkeypatch)
+    _fails(monkeypatch, documents_by_status, '_unknown_features')
+    answer = body()
+    assert answer['failures'] == [OUTSIDE_FAILURE]
+    # No PRD can be known to have all its features.
+    assert group_of(answer, delivered['mixed']) == 'Audited'
+    assert group_of(answer, delivered['plain']) == 'Audited'
+    assert group_of(answer, delivered['plain-gate']) == 'Delivered'
+
+
+def test_req14_without_a_failure_the_statements_stay_as_they_were(delivered, monkeypatch):
+    client = person('counter')
+    assert client.get(URL).status_code == 200  # the session's first read
+
+    def statements() -> int:
+        with CaptureQueriesContext(connection) as queries:
+            answer = client.get(URL)
+        assert answer.status_code == 200 and answer.json()['failures'] == []
+        return len(queries)
+
+    counts = _counted_unknown(monkeypatch)
+    now = statements()
+    assert counts == [0]
+    # As before the outside part could fail: no read of unknown features.
+    monkeypatch.setattr(documents_by_status, '_unknown_features', lambda *args, **kwargs: set())
+    assert statements() == now
+    assert group_of(body(), delivered['plain']) == 'Delivered'
+
+
 def test_req14_a_failed_run_of_git_is_a_failure_of_the_project(library, monkeypatch):
     real = gitrepo.Repo.git
 
