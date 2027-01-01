@@ -33,7 +33,7 @@ import posixpath
 import re
 import uuid
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.http import JsonResponse
 from django.urls.converters import UUIDConverter
 
@@ -618,17 +618,15 @@ def _check_affects(put: dict) -> None:
 def _links_to_copy(put: dict) -> list[tuple[str, str]]:
     """Decision Affects REQ-02: the affected items of the earlier decision
     that are not deleted, oldest link first, for a put with ``rePresents``
-    and no ``affects``."""
+    and no ``affects``. They are read before the create: decision-status.md
+    REQ-06 then moves the ``blocks`` links, so their copy finds the moved
+    link and adds nothing. ``_check_re_presents`` has refused an earlier
+    decision of another project."""
     if put['affects'] is not None or put['rePresents'] is None:
         return []
-    links = [(str(to_id), link_type) for to_id, link_type in WorkItemLink.objects.filter(
+    return [(str(to_id), link_type) for to_id, link_type in WorkItemLink.objects.filter(
         from_work_item_id=put['rePresents'], link_type__in=AFFECTS_LINKS, to_work_item__deleted_at__isnull=True,
     ).order_by('created_at', 'id').values_list('to_work_item_id', 'link_type')]
-    if links and WorkItem.objects.get(id=put['rePresents']).project != put['project']:
-        raise Refused(400, 'AFFECTED_ITEMS_IN_ANOTHER_PROJECT',
-                      'The decision to re-present affects items of another project, so its links cannot be '
-                      'copied. Name an item of this project in affects.')
-    return links
 
 
 def _link_affected(decision_id: str, item_id: str, link_type: str, write: dict) -> None:
@@ -642,12 +640,35 @@ def _link_affected(decision_id: str, item_id: str, link_type: str, write: dict) 
                       ) from err
 
 
-def _check_re_presents(earlier_id: str, caller) -> None:
-    earlier = _decision_body(earlier_id)
+ANSWER_SETTLED_TEXT = 'This answer settled the decision. Put a new decision without rePresents.'
+
+
+def _check_re_presents(put: dict, caller) -> None:
+    """The refusals of a put with ``rePresents``, in the order of
+    decision-status.md REQ-06. The earlier decision and its record tasks are
+    locked first (``decision_state.lock_with_record_tasks``); the caller
+    holds ``store.DECISION_NUMBER_LOCK_KEY`` already, so every fact is read
+    under the locks."""
+    earlier_id = put['rePresents']
+    item, tasks = decision_state.lock_with_record_tasks(earlier_id)
+    earlier = None if item is None else _decision_body(earlier_id)
     if earlier is None or _put_by(earlier_id) != caller.username:
         raise Refused(403, 'NOT_YOUR_DECISION', 'You can re-present only a decision that you put.')
+    if item.project != put['project']:
+        # REQ-06: the earlier decision would never be cancelled, and nobody
+        # could close it.
+        raise Refused(400, 'AFFECTED_ITEMS_IN_ANOTHER_PROJECT',
+                      f'The decision to re-present belongs to the project {item.project}, not to '
+                      f'{put["project"]}, so it cannot be put again here.')
     if earlier['answer'] is None:
         raise Refused(409, 'NOT_ANSWERED_YET', 'The decision to re-present has had no answer yet.')
+    if decision_state.decision_state(item, tasks) == decision_state.OPEN and not decision_state.went_back(item, tasks):
+        text = earlier['answer']['body']
+        own = text.startswith(OWN_ANSWER_START)
+        option = decision_state.named_option(text)
+        unmarked = item.settles_nothing is not None and option is not None and option not in item.settles_nothing
+        if own or unmarked:
+            raise Refused(409, 'ANSWER_SETTLED', ANSWER_SETTLED_TEXT)
 
 
 def _create(put: dict, caller, links: list[tuple[str, str]], document_ids: list[str]) -> None:
@@ -691,8 +712,16 @@ def _put(request, caller) -> JsonResponse:
         return repeated
     try:
         with transaction.atomic():
+            # decision-status.md REQ-06: the lock of the decision numbers
+            # comes first, as the ``records`` link takes it, then the earlier
+            # decision's row. A put that committed meanwhile is read again.
+            with connection.cursor() as cursor:
+                cursor.execute('SELECT pg_advisory_xact_lock(%s)', [store.DECISION_NUMBER_LOCK_KEY])
+            repeated = _repeated(put, caller)
+            if repeated is not None:
+                return repeated
             if put['rePresents'] is not None:
-                _check_re_presents(put['rePresents'], caller)
+                _check_re_presents(put, caller)
             if put['affects'] is not None:
                 _check_affects(put)
                 links = [(put['affects']['id'], put['affects']['link'])]

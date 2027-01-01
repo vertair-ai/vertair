@@ -604,7 +604,9 @@ def test_affects_req01_a_failure_at_the_second_link_leaves_no_work_item(lib, pm_
 
 # ------------------------------------------------- Decision Affects REQ-02
 
-def test_affects_req02_a_decision_put_again_keeps_blocking_the_item(lib, pm_agents):
+def test_affects_req02_a_decision_put_again_hands_the_blocking_of_the_item_to_the_new_one(lib, pm_agents):
+    """decision-status.md REQ-06: the earlier decision is cancelled and its
+    ``blocks`` link moves to the new one, whose close frees the item."""
     person()
     session = manager()
     target = new_item(status='waiting-on-dependency')
@@ -616,14 +618,17 @@ def test_affects_req02_a_decision_put_again_keeps_blocking_the_item(lib, pm_agen
 
     assert first.status_code == 201, first.content
     assert affects_links(body['id']) == [(target, 'blocks')]
-    assert affects_links(earlier) == [(target, 'blocks')]
+    assert affects_links(earlier) == []
+    assert status_of(earlier) == 'cancelled'
     assert [entry['id'] for entry in first.json()['affects']] == [target]
     before = counts()
     again = put(session, body)
     assert again.status_code == 200, again.content
     assert counts() == before
 
-    set_status(earlier, 'done')
+    with pytest.raises(store.ValidationError):
+        set_status(earlier, 'done')
+    assert status_of(earlier) == 'cancelled'
     assert status_of(target) == 'waiting-on-dependency'
     store.transition_status(body['id'], 'done', actor='tester', origin=write_gate.Origins.ADMIN_UI)
     assert status_of(target) == 'ready'
@@ -657,7 +662,7 @@ def open_blockers(item_id: str) -> list[str]:
     return [blocker for blocker in ids if full_read(blocker)['status'] != 'done']
 
 
-def test_affects_req02_closing_both_decisions_through_the_route_frees_the_item_only_after_the_second(
+def test_affects_req02_the_close_of_the_earlier_decision_is_refused_and_the_new_ones_frees_the_item(
         lib, pm_agents):
     alice, session = person(), manager()
     target = new_item(status='ready')
@@ -671,18 +676,25 @@ def test_affects_req02_closing_both_decisions_through_the_route_frees_the_item_o
 
     later = put_decision(session, block=MORE_INFO_BLOCK, rePresents=earlier)
     assert affects_links(later) == [(target, 'blocks')]
-    assert open_blockers(target) == sorted([earlier, later])
+    assert affects_links(earlier) == []
+    assert status_of(earlier) == 'cancelled'
+    assert open_blockers(target) == [later]
 
     second_answer = route(alice, later, 'answer', {'option': 1})
     assert second_answer.status_code == 200, second_answer.content
     assert second_answer.json()['answer']['body'] == '1'
 
+    # decision-status.md REQ-06: the earlier decision is closed, so its close
+    # writes nothing and it stays cancelled.
     first_close = route(alice, earlier, 'done', {})
     assert first_close.status_code == 200, first_close.content
     assert first_close.json()['id'] == earlier
-    assert first_close.json()['status'] == 'done'
+    assert first_close.json()['status'] == 'cancelled'
     assert first_close.json()['answer']['body'] == '2. Need more info'
     assert first_close.json() == read_decision(alice, earlier)
+    with pytest.raises(store.ValidationError):
+        set_status(earlier, 'done')
+    assert status_of(earlier) == 'cancelled'
     assert open_blockers(target) == [later]
     assert status_of(target) == 'ready'
 
@@ -711,17 +723,19 @@ def test_affects_req02_every_live_link_is_copied_with_its_type_and_a_deleted_one
     assert affects_links(later) == [(blocked, 'blocks'), (related, 'relates-to')]
 
 
-def test_affects_req02_a_put_that_names_affects_creates_only_that_link(lib, pm_agents):
+def test_affects_req02_a_put_that_names_affects_creates_that_link_and_takes_over_the_blocks_link(lib, pm_agents):
+    """decision-status.md REQ-06: the earlier decision's ``blocks`` link
+    moves also beside ``affects``."""
     person()
     session = manager()
-    old, new = new_item(), new_item()
+    old, new, neither = new_item(), new_item(), new_item()
     earlier = put_decision(session, affects={'id': old})
     store.append_comment(earlier, 'alice', '1')
     body = put_body(rePresents=earlier, affects={'id': new, 'link': 'relates-to'})
     assert put(session, body).status_code == 201
-    assert affects_links(body['id']) == [(new, 'relates-to')]
-    assert affects_links(earlier) == [(old, 'blocks')]
-    refused(put(session, {**body, 'affects': {'id': old}}), 409, 'DECISION_EXISTS')
+    assert sorted(affects_links(body['id'])) == sorted([(old, 'blocks'), (new, 'relates-to')])
+    assert affects_links(earlier) == []
+    refused(put(session, {**body, 'affects': {'id': neither}}), 409, 'DECISION_EXISTS')
 
 
 def test_affects_req02_a_repeat_with_re_presents_and_no_affects_answers_200_whatever_the_links(lib, pm_agents):
@@ -735,7 +749,10 @@ def test_affects_req02_a_repeat_with_re_presents_and_no_affects_answers_200_what
     assert put(session, body).status_code == 200
 
 
-def test_affects_req02_a_put_again_for_another_project_answers_400_unless_it_names_its_own_item(lib, two_projects):
+def test_affects_req02_a_put_again_for_another_project_answers_400_also_when_it_names_its_own_item(
+        lib, two_projects):
+    """decision-status.md REQ-06: the earlier decision would never be
+    cancelled, and nobody could close it."""
     person()
     session = manager()
     earlier = put_decision(session, affects={'id': new_item()})
@@ -747,17 +764,25 @@ def test_affects_req02_a_put_again_for_another_project_answers_400_unless_it_nam
     assert counts() == before
 
     own = item_in(SECOND_PROJECT)
-    later = put_decision(session, rePresents=earlier, project=SECOND_PROJECT, affects={'id': own})
-    assert affects_links(later) == [(own, 'blocks')]
+    before = counts()
+    body = put_body(rePresents=earlier, project=SECOND_PROJECT, affects={'id': own})
+    message = refused(put(session, body), 400, 'AFFECTED_ITEMS_IN_ANOTHER_PROJECT')
+    assert 'another project' in message or PROJECT in message
+    assert counts() == before
+    assert not WorkItem.all_objects.filter(id=body['id']).exists()
 
 
-def test_affects_req02_a_put_again_for_another_project_of_a_decision_with_no_links_is_created(lib, two_projects):
+def test_affects_req02_a_put_again_for_another_project_of_a_decision_with_no_links_answers_400(lib, two_projects):
     person()
     session = manager()
     earlier = put_decision(session)
     store.append_comment(earlier, 'alice', '1')
-    later = put_decision(session, rePresents=earlier, project=SECOND_PROJECT)
-    assert affects_links(later) == []
+    before = counts()
+    body = put_body(rePresents=earlier, project=SECOND_PROJECT)
+    refused(put(session, body), 400, 'AFFECTED_ITEMS_IN_ANOTHER_PROJECT')
+    assert counts() == before
+    assert not WorkItem.all_objects.filter(id=body['id']).exists()
+    assert status_of(earlier) == 'ready'
 
 
 # ------------------------------------------------- Documents by Status REQ-09
@@ -1100,7 +1125,9 @@ def test_status_req01_a_repeat_without_marks_of_a_put_without_marks_answers_200(
 def test_status_req01_a_put_again_has_only_its_own_marks(lib, pm_agents, later_marks):
     alice, session = person(), manager()
     earlier = put_decision(session, settlesNothing=[3, 4])
-    store.append_comment(earlier, 'alice', '2')
+    # decision-status.md REQ-06: '2' would settle it, and a put again of a
+    # settled decision is refused, so the answer names a marked option.
+    store.append_comment(earlier, 'alice', '3')
 
     later = put_decision(session, rePresents=earlier, settlesNothing=later_marks)
 
@@ -1108,3 +1135,124 @@ def test_status_req01_a_put_again_has_only_its_own_marks(lib, pm_agents, later_m
     assert WorkItem.objects.get(pk=later).settles_nothing == expected
     assert read_decision(alice, later)['settlesNothing'] == expected
     assert WorkItem.objects.get(pk=earlier).settles_nothing == [3, 4]
+
+
+# --------------------------------------------- decision-status.md REQ-06
+
+ANSWER_SETTLED_TEXT = 'This answer settled the decision. Put a new decision without rePresents.'
+
+
+@pytest.mark.parametrize('marks, answer', [
+    pytest.param([2], '1', id='an option without a mark'),
+    pytest.param([2], 'Own answer: keep both', id='an own answer with marks'),
+    pytest.param(..., 'Own answer: 2 stores at most', id='an own answer without marks'),
+])
+def test_status_req06_a_put_again_of_a_settled_decision_answers_409_and_creates_nothing(
+        lib, pm_agents, marks, answer):
+    person()
+    session = manager()
+    target = new_item(status='ready')
+    earlier = put_decision(session, block=MORE_INFO_BLOCK, settlesNothing=marks, affects={'id': target})
+    store.append_comment(earlier, 'alice', answer)
+    before = counts()
+
+    message = refused(put(session, put_body(block=MORE_INFO_BLOCK, rePresents=earlier)), 409, 'ANSWER_SETTLED')
+
+    assert message == ANSWER_SETTLED_TEXT
+    assert counts() == before
+    assert status_of(earlier) == 'ready'
+    assert affects_links(earlier) == [(target, 'blocks')]
+
+
+@pytest.mark.parametrize('marks, answer', [
+    pytest.param([2], '2. Need more info', id='a marked option, which sends it back'),
+    pytest.param(..., '2. Need more info', id='an option without marks, the older form'),
+    pytest.param([2], 'Which one is cheaper?', id='a text that names no option'),
+])
+def test_status_req06_a_put_again_of_a_decision_that_is_not_settled_is_created(lib, pm_agents, marks, answer):
+    person()
+    session = manager()
+    earlier = put_decision(session, block=MORE_INFO_BLOCK, settlesNothing=marks)
+    store.append_comment(earlier, 'alice', answer)
+    response = put(session, put_body(block=MORE_INFO_BLOCK, rePresents=earlier))
+    assert response.status_code == 201, response.content
+
+
+def test_status_req06_a_put_again_of_a_closed_settled_decision_is_created_and_moves_nothing(lib, pm_agents):
+    alice = person()
+    session = manager()
+    target = new_item(status='ready')
+    earlier = put_decision(session, block=MORE_INFO_BLOCK, affects={'id': target})
+    store.append_comment(earlier, 'alice', 'Own answer: keep both')
+    assert route(alice, earlier, 'done', {}).status_code == 200
+
+    later = put_decision(session, block=MORE_INFO_BLOCK, rePresents=earlier)
+
+    assert status_of(earlier) == 'done'
+    assert affects_links(earlier) == [(target, 'blocks')]
+    assert affects_links(later) == [(target, 'blocks')]
+
+
+def test_status_req06_the_refusals_come_in_their_order(lib, two_projects):
+    """Someone else's decision is 403 before the project; another project is
+    400 before the missing answer."""
+    person()
+    session, second = manager(), manager('second')
+    others = put_decision(second)
+    refused(put(session, put_body(rePresents=others, project=SECOND_PROJECT)), 403, 'NOT_YOUR_DECISION')
+    unanswered = put_decision(session)
+    before = counts()
+    message = refused(put(session, put_body(rePresents=unanswered, project=SECOND_PROJECT)), 400,
+                      'AFFECTED_ITEMS_IN_ANOTHER_PROJECT')
+    assert PROJECT in message and SECOND_PROJECT in message
+    refused(put(session, put_body(rePresents=unanswered)), 409, 'NOT_ANSWERED_YET')
+    assert counts() == before
+
+
+def test_status_req06_a_deleted_earlier_decision_answers_403(lib, pm_agents):
+    person()
+    session = manager()
+    earlier = put_decision(session)
+    store.append_comment(earlier, 'alice', '1')
+    store.mark_work_item_deleted(earlier, actor='tester')
+    before = counts()
+    refused(put(session, put_body(rePresents=earlier)), 403, 'NOT_YOUR_DECISION')
+    assert counts() == before
+
+
+def test_status_req06_the_same_put_again_sent_twice_at_once_gives_one_decision_and_two_successes(
+        committed_lib, pm_agents, monkeypatch):
+    """Two real connections. The first put holds the lock of the decision
+    numbers until PostgreSQL reports the second waiting on it; the second
+    then finds the first's decision and answers it as a repeat."""
+    person()
+    session = manager()
+    token = csrf(session)
+    target = new_item(status='ready')
+    earlier = put_decision(session, block=MORE_INFO_BLOCK, settlesNothing=[2], affects={'id': target})
+    store.append_comment(earlier, 'alice', '2. Need more info')
+    body = put_body(block=MORE_INFO_BLOCK, rePresents=earlier)
+    held, release = threading.Event(), threading.Event()
+    real = store.create_link
+
+    def held_link(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if not held.is_set():
+            held.set()
+            assert release.wait(15)
+        return result
+
+    monkeypatch.setattr(store, 'create_link', held_link)
+    first = in_thread(lambda: put(session, body, token=token))
+    assert held.wait(15)
+    second = in_thread(lambda: put(session, body, token=token))
+    wait_for_a_blocked_backend()
+    assert second[1] == {}
+    release.set()
+
+    one, two = finish(*first), finish(*second)
+    assert (one.status_code, two.status_code) == (201, 200)
+    assert one.json() == two.json()
+    assert WorkItem.objects.filter(description__contains=f'Re-presents: {earlier}').count() == 1
+    assert status_of(earlier) == 'cancelled'
+    assert affects_links(body['id']) == [(target, 'blocks')]
