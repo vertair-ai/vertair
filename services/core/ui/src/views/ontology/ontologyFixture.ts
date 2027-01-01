@@ -56,7 +56,7 @@ export function statements(extraItems = 0): MockStatement[] {
     { subject: WORK_ITEM, property: TYPE, object: iri(`${AIG}WorkItem`), sources: record('id') },
     { subject: WORK_ITEM, property: `${AIG}identity`, object: literal('w-7'), sources: record('id') },
     { subject: WORK_ITEM, property: `${AIG}implements`, object: iri(REQ04), sources: record('specification_links[3]') },
-    // A diagnostic states the local identifier it is about; the search leaves it out.
+    // A diagnostic states the local identifier it is about; it is no neighbour of the item.
     { subject: 'urn:vertair:semantics:diagnostic:d1', property: TYPE, object: iri(`${AIG}Diagnostic`) },
     { subject: 'urn:vertair:semantics:diagnostic:d1', property: `${AIG}localIdentifier`, object: literal('REQ-04') },
   ];
