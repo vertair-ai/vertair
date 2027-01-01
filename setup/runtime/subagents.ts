@@ -38,11 +38,12 @@ import { takeThreadLease } from './lease.ts';
 import type { LeaseTimings } from './lease.ts';
 import { runTurn } from './turn.ts';
 import type { TurnResult } from './turn.ts';
+import type { TokenCounts } from './output.ts';
 import { copyAttachment, threadDir } from './thread-dir.ts';
 import { threadValues } from './values.ts';
 import { decider } from './decide.ts';
-import { promptSide } from './prompt-side.ts';
-import type { TurnEnv } from './prompt-side.ts';
+import { limitDetail, promptSide, stepTokens, zeroTokens } from './prompt-side.ts';
+import type { SideResult, TurnEnv } from './prompt-side.ts';
 import { catalog as loadCatalog, handlerOf, promptOf, workingSide } from './tools.ts';
 import type { AgentRecord, Catalog, ToolEntry } from './tools.ts';
 
@@ -62,7 +63,7 @@ export interface SideInput {
 export interface Side {
   kind: string;
   name: string;
-  run(input: SideInput, step: any, onStart: (turn: { cancel(reason: string): void }) => void): Promise<TurnResult>;
+  run(input: SideInput, step: any, onStart: (turn: { cancel(reason: string): void }) => void): Promise<SideResult>;
 }
 
 export interface SideSpec {
@@ -95,11 +96,16 @@ const deliver = (env: RuntimeEnv, threadId: string, message: any): boolean => {
 
 interface Execution {
   stepId: string;
+  // Told of a decision turn of this step that stopped at a usage limit.
+  noteLimit(result: TurnResult): void;
   runHarnessTurn(): Promise<TurnResult>;
   respond(answer: { text?: string; attachments?: string[] }): void;
 }
 
-function threadState(env: RuntimeEnv, ids: { threadId: string; contextId: string; agentId: string; model: string }, relationships: any[], execution: Execution | null) {
+// `session` gives the session the side runs in at the moment it is asked, or
+// undefined outside one: a decision's step carries it (Build Cost Telemetry
+// REQ-02).
+function threadState(env: RuntimeEnv, ids: { threadId: string; contextId: string; agentId: string; model: string }, relationships: any[], execution: Execution | null, session: () => string | undefined) {
   const values = threadValues(env.core, ids.threadId);
   const read = () => env.core.readChild(ids.threadId);
   const state: any = {
@@ -107,7 +113,11 @@ function threadState(env: RuntimeEnv, ids: { threadId: string; contextId: string
     execution,
     getValue: values.getValue,
     setValue: values.setValue,
-    decide: decider({ env, threadId: ids.threadId, contextId: ids.contextId, agentId: ids.agentId, model: ids.model }),
+    decide: decider({
+      env, threadId: ids.threadId, contextId: ids.contextId, agentId: ids.agentId, model: ids.model,
+      onLimited: result => state.execution?.noteLimit(result),
+      session,
+    }),
     // CP-17: the parent, and the children, as Core records them.
     async parent() {
       const thread = await read();
@@ -181,20 +191,20 @@ async function messageChild(env: RuntimeEnv, parent: any, childId: string, text:
   // A child with no running session keeps the message on its thread, for
   // its next assembly.
   const step = await env.core.startStep(childId, { messages: [message], detail: { kind: 'queued' } });
-  await env.core.endStep(childId, step.id, { outcome: 'completed' });
+  await env.core.endStep(childId, step.id, { outcome: 'completed', tokens: zeroTokens() });
   return { status: 'success', result: { id: childId, queued: true, persisted: true } };
 }
 
 // The child's launch: its prompt's model, through the binding's model table,
 // and its prompt's tools and skills, as a dispatch block carries them.
-function childLaunch(agent: AgentRecord, body: string): Launch {
+function childLaunch(env: RuntimeEnv, agent: AgentRecord, body: string): Launch {
   const prompt = promptOf(agent);
   const models = JSON.parse(fs.readFileSync(BINDING_TABLES, 'utf8')).models || {};
   const model = prompt ? (models[prompt.model] ?? prompt.model) : agent.entry.model;
   const tools = prompt ? prompt.tools || [] : agent.entry.tools || [];
   const skills = prompt ? prompt.skills || [] : agent.entry.skills || [];
   const block = ['## DISPATCH', `Agent id: ${agent.id}`, `Model: ${model}`, `Tools: ${tools.join(', ')}`, `Skills: ${skills.join(', ')}`, '', body];
-  return sessionLaunch(block.join('\n'), readToolTable());
+  return sessionLaunch(block.join('\n'), readToolTable(), env.output);
 }
 
 async function runChild(env: RuntimeEnv, run: { child: any; rel: any; parentId: string; contextId: string; initial: any }) {
@@ -204,25 +214,32 @@ async function runChild(env: RuntimeEnv, run: { child: any; rel: any; parentId: 
   const lease = await takeThreadLease(env.core, child.id, env.holder, env.timings);
   const inbox: any[] = [];
   childInboxes.set(child.id, inbox);
-  let result: TurnResult;
+  let result: SideResult;
   let answer: { text?: string; attachments?: string[] } = {};
+  // A limited child's reset time (Quota-Aware Dispatch REQ-02, REQ-03).
+  let limit: { resetAt: string; resetAtDefaulted?: true } | null = null;
   try {
     const session = `${child.id}:start`;
     const first = await env.core.startStep(child.id, { messageId: session, session, messages: [initial], detail: { turn: 1 } });
     if (!agent) {
-      result = { outcome: 'failed', reason: 'unknown_agent', diagnostic: `no installed module offers the agent "${rel.agent}"`, output: '' };
+      result = { outcome: 'failed', reason: 'unknown_agent', diagnostic: `no installed module offers the agent "${rel.agent}"`, output: '', tokens: zeroTokens() };
     } else {
       const body = [initial.parts[0].text, ...(initial.attachments.length ? ['', 'Attachments:', ...initial.attachments] : [])].join('\n');
       const side = sideFor(env, cat, agent, {
-        launch: childLaunch(agent, body), threadId: child.id, contextId: run.contextId, session,
+        launch: childLaunch(env, agent, body), threadId: child.id, contextId: run.contextId, session,
         drain: () => inbox.splice(0),
       }, a => { answer = a; });
       result = await side.run({ prompt: body, lastMessageId: initial.messageId }, first, t => lease.watch(t));
       lease.watch(null);
     }
+    if (result.outcome === 'limited') limit = limitDetail(result, Date.now(), env.timings.limitWaitMs);
     await env.core.endStep(child.id, first.id, {
       outcome: result.outcome, messages: [{ role: 'agent', text: answer.text ?? result.output }],
-      detail: { turn: 1, ...(result.reason ? { reason: result.reason } : {}), ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}) },
+      detail: {
+        turn: 1, ...(result.reason ? { reason: result.reason } : {}), ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
+        ...(limit ?? {}),
+      },
+      tokens: result.tokens,
     });
   } finally {
     // A message queued to the child that its turn did not take is kept on
@@ -232,7 +249,7 @@ async function runChild(env: RuntimeEnv, run: { child: any; rel: any; parentId: 
     for (const message of inbox.splice(0)) {
       try {
         const step = await env.core.startStep(child.id, { messages: [message], detail: { kind: 'queued' } });
-        await env.core.endStep(child.id, step.id, { outcome: 'completed' });
+        await env.core.endStep(child.id, step.id, { outcome: 'completed', tokens: zeroTokens() });
       } catch (err: any) {
         console.error(`[runtime] A message queued to child thread ${child.id} could not be kept: ${err.message}`);
       }
@@ -243,18 +260,23 @@ async function runChild(env: RuntimeEnv, run: { child: any; rel: any; parentId: 
   // CP-22: the child's completion or failure, as a message queued to its
   // parent, with the attachments its answer names copied to the parent.
   const copied = (answer.attachments || []).map(relative => copyAttachment(child.id, parentId, relative));
-  const outcome = result.outcome === 'completed' ? 'completed' : 'failed';
+  // A child has no work item, so a limited child makes no report: its
+  // parent's message says it stopped at the usage limit, and when it resets.
+  const outcome = result.outcome === 'completed' ? 'completed' : limit ? 'limited' : 'failed';
+  const ended = limit
+    ? `stopped at the usage limit, which resets at ${limit.resetAt}`
+    : `${outcome}${result.reason ? ` (${result.reason})` : ''}`;
   const message = {
     kind: 'message', messageId: crypto.randomUUID(), taskId: parentId, role: 'user',
-    parts: [{ kind: 'text', text: `The subagent "${child.as}" (${child.id}) ${outcome}${result.reason ? ` (${result.reason})` : ''}: ${answer.text ?? result.output}` }],
+    parts: [{ kind: 'text', text: `The subagent "${child.as}" (${child.id}) ${ended}: ${answer.text ?? result.output}` }],
     attachments: copied,
-    metadata: { subagent: { id: child.id, as: child.as, outcome } },
+    metadata: { subagent: { id: child.id, as: child.as, outcome, ...(limit ? { resetAt: limit.resetAt } : {}) } },
   };
   if (!deliver(env, parentId, message)) {
     // The parent has no running session: the message is kept on its thread,
     // for the parent's next assembly.
     const step = await env.core.startStep(parentId, { messages: [message], detail: { kind: 'queued', subagent: child.id } });
-    await env.core.endStep(parentId, step.id, { outcome: 'completed' });
+    await env.core.endStep(parentId, step.id, { outcome: 'completed', tokens: zeroTokens() });
   }
 }
 
@@ -305,20 +327,40 @@ export function sideFor(env: RuntimeEnv, cat: Catalog, agent: AgentRecord, spec:
 
   if (!agent.definition) {
     // A non-standard agent: one harness turn, as v10.0 ran it.
-    return { kind: 'harness', name: 'harness', run: harnessTurn };
+    return {
+      kind: 'harness', name: 'harness',
+      async run(input, step, onStart) {
+        const r = await harnessTurn(input, step, onStart);
+        return { ...r, tokens: stepTokens([r.tokens ?? null]) };
+      },
+    };
   }
   if (!working) {
-    return { kind: 'none', name: 'none', run: async () => ({ outcome: 'failed', reason: 'no_working_side', diagnostic: `${agent.id} has no working side`, output: '' }) };
+    return { kind: 'none', name: 'none', run: async () => ({ outcome: 'failed', reason: 'no_working_side', diagnostic: `${agent.id} has no working side`, output: '', tokens: zeroTokens() }) };
   }
   const relationships = Array.isArray(working.side.subagents) ? working.side.subagents : [];
 
   if (working.kind === 'prompt') {
-    return promptSide({
+    // A tool of a prompt-backed side can decide, and there `state.execution`
+    // is always null: the side's session holds for as long as its run lasts.
+    let running = 0;
+    const side = promptSide({
       env, catalog: cat, agent, side: working.side, launch: spec.launch, threadId: spec.threadId, contextId: spec.contextId,
       session: spec.session, drain: spec.drain,
-      state: threadState(env, ids, relationships, null),
+      state: threadState(env, ids, relationships, null, () => (running > 0 ? spec.session : undefined)),
       lifecycleTools: lifecycleTools(relationships),
     });
+    return {
+      ...side,
+      async run(input, step, onStart) {
+        running += 1;
+        try {
+          return await side.run(input, step, onStart);
+        } finally {
+          running -= 1;
+        }
+      },
+    };
   }
 
   const handler = handlerOf(agent, working.side);
@@ -327,30 +369,52 @@ export function sideFor(env: RuntimeEnv, cat: Catalog, agent: AgentRecord, spec:
     name: working.side.handler,
     async run(input, step, onStart) {
       if (!handler) {
-        return { outcome: 'failed', reason: 'unknown_handler', diagnostic: `${agent.id}'s handler "${working.side.handler}" is not in its module's handlers record`, output: '' };
+        return { outcome: 'failed', reason: 'unknown_handler', diagnostic: `${agent.id}'s handler "${working.side.handler}" is not in its module's handlers record`, output: '', tokens: zeroTokens() };
       }
       let turnResult: TurnResult | null = null;
       let answer: { text?: string; attachments?: string[] } | null = null;
+      // The first harness turn or decision of this step that stopped at a
+      // usage limit (Quota-Aware Dispatch REQ-02).
+      let limited: TurnResult | null = null;
+      // The counts of every harness turn this step started, noted at its
+      // start: a turn that has not ended when the handler returns is unknown.
+      // A decision is not among them; it counts on its own step.
+      const turns: Array<TokenCounts | null> = [];
       const execution: Execution = {
         stepId: step.id,
+        noteLimit(result) { limited ||= result; },
         async runHarnessTurn() {
-          turnResult = await harnessTurn(input, step, onStart);
+          const at = turns.push(null) - 1;
+          const ran = await harnessTurn(input, step, onStart);
+          turns[at] = ran.tokens ?? null;
+          turnResult = ran;
+          if (turnResult.outcome === 'limited') limited ||= turnResult;
           return turnResult;
         },
         respond(a) { answer = a; answered(a); },
       };
-      const state = threadState(env, ids, relationships, execution);
+      // The side's session holds from the start of `execute` until it returns
+      // or throws; a decision the handler makes later carries none.
+      let inSession = true;
+      const state = threadState(env, ids, relationships, execution, () => (inSession ? spec.session : undefined));
       const message = { role: 'user', messageId: input.lastMessageId, text: input.prompt };
       try {
         await handler.execute(state, message);
       } catch (err: any) {
-        // A handler that throws fails this turn only.
-        return { outcome: 'failed', reason: 'handler_error', diagnostic: err.message, output: (turnResult as TurnResult | null)?.output ?? '' };
+        // A handler that throws after a turn of its step stopped at a usage
+        // limit ends the step `limited`: the limit is the step's.
+        if (limited) {
+          const { resetAt } = limited as TurnResult;
+          return { outcome: 'limited', output: (turnResult as TurnResult | null)?.output ?? '', ...(resetAt ? { resetAt } : {}), tokens: stepTokens(turns) };
+        }
+        // Any other throw fails this turn only.
+        return { outcome: 'failed', reason: 'handler_error', diagnostic: err.message, output: (turnResult as TurnResult | null)?.output ?? '', tokens: stepTokens(turns) };
       } finally {
         state.execution = null;
+        inSession = false;
       }
-      if (turnResult) return turnResult;
-      return { outcome: 'completed', output: (answer as any)?.text ?? '' };
+      if (turnResult) return { ...(turnResult as TurnResult), tokens: stepTokens(turns) };
+      return { outcome: 'completed', output: (answer as any)?.text ?? '', tokens: stepTokens(turns) };
     },
   };
 }
@@ -363,7 +427,7 @@ export async function dispatchSide(env: RuntimeEnv, spec: SideSpec): Promise<Sid
   if (!agent) {
     return {
       kind: 'none', name: 'none',
-      run: async () => ({ outcome: 'failed', reason: 'unknown_agent', diagnostic: `no installed module offers the agent "${spec.launch.agentId}"`, output: '' }),
+      run: async () => ({ outcome: 'failed', reason: 'unknown_agent', diagnostic: `no installed module offers the agent "${spec.launch.agentId}"`, output: '', tokens: zeroTokens() }),
     };
   }
   return sideFor(env, cat, agent, spec);

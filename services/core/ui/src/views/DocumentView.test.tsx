@@ -536,3 +536,78 @@ describe('the search panel over the document view (Universal Search REQ-02, REQ-
     expect(docText()).toBe('Mine!\n');
   });
 });
+
+describe('an address by the id of a library document', () => {
+  const ID = '5b1d0000-0000-4000-8000-0000000000aa';
+  const PATH = 'git/library/strategy/v11.0/prd.md';
+  const files = {
+    [PATH]: { bytes: enc('The PRD\n'), id: ID, status: status({ id: ID, status: 'Draft' }) },
+    'git/library/strategy/other.md': 'Other\n',
+  };
+  const reads = (api: ReturnType<typeof mockApi>) => api.requests.filter((r) => r.method === 'GET' && r.path.startsWith('/api/documents/') && !r.path.endsWith('/status'));
+
+  test('opens the file, with its path as the opened ref, its tree entry selected, and one read of its content', async () => {
+    const api = mockApi({ files });
+    renderApp(`#/documents?ref=${ID}`);
+    await screen.findByTestId('editor');
+    expect(docText()).toBe('The PRD\n');
+    const tree = screen.getByRole('navigation', { name: 'Documents' });
+    expect(within(tree).getByRole('button', { name: /prd\.md/ })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveAttribute('title', PATH);
+    expect(within(tree).getByRole('button', { name: 'v11.0/' })).toHaveAttribute('aria-expanded', 'true');
+    // Let any loop show itself: the document is read once.
+    await new Promise((r) => setTimeout(r, 200));
+    expect(reads(api).map((r) => decodeURIComponent(r.path))).toEqual([`/api/documents/${PATH}`]);
+  });
+
+  test('saves under the path, and opening the same file from the tree afterwards reads nothing again', async () => {
+    const api = mockApi({ files });
+    const user = renderApp(`#/documents?ref=${ID}`);
+    await screen.findByTestId('editor');
+    const tree = screen.getByRole('navigation', { name: 'Documents' });
+    await user.click(within(tree).getByRole('button', { name: /prd\.md/ }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(reads(api)).toHaveLength(1);
+    expect(docText()).toBe('The PRD\n');
+    caretAt('The PRD');
+    typeText('!');
+    await user.click(screen.getByRole('button', { name: 'Save document' }));
+    await vi.waitFor(() => expect(api.lastSave(PATH)).toBe('The PRD!\n'));
+  });
+
+  test('the id address of the open document reads nothing again, and another document chosen afterwards replaces it', async () => {
+    const api = mockApi({ files });
+    const user = renderApp(`#/documents?ref=${ID}`);
+    await screen.findByTestId('editor');
+    window.location.hash = `#/documents?ref=${ID}`;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(reads(api)).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: /other\.md/ }));
+    await vi.waitFor(() => expect(docText()).toBe('Other\n'));
+    expect(screen.getByRole('button', { name: /other\.md/ })).toHaveAttribute('aria-current', 'page');
+  });
+
+  test('an unknown value keeps the message that the document is not in the library', async () => {
+    mockApi({ files });
+    renderApp('#/documents?ref=no-such-id');
+    expect(await screen.findByRole('alert')).toHaveTextContent('no-such-id is not in the library.');
+    expect(screen.queryByTestId('editor')).toBeNull();
+  });
+
+  test('an id equal to a path does not take the id of another file: the path wins', async () => {
+    mockApi({ files: { ...files, 'git/library/docs/x.md': { bytes: enc('By path\n'), id: 'x-id' }, 'git/library/docs/y.md': { bytes: enc('By id\n'), id: 'git/library/docs/x.md' } } });
+    renderApp(`#/documents?ref=${encodeURIComponent('git/library/docs/x.md')}`);
+    await screen.findByTestId('editor');
+    expect(docText()).toBe('By path\n');
+  });
+
+  test('follows the address that the PRD review panel and the document modal make to the document', async () => {
+    const { formatRoute } = await import('../route');
+    const hash = formatRoute({ view: 'documents', ref: ID });
+    mockApi({ files });
+    renderApp(hash.startsWith('#') ? hash : `#${hash}`);
+    await screen.findByTestId('editor');
+    expect(docText()).toBe('The PRD\n');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});

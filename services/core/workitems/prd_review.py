@@ -33,6 +33,18 @@ Nothing is created:
 - when the requester can no longer be assigned; one comment on the drafting
   task then says so;
 - in a project where Core does not record writes.
+
+**A reshape drafting task** (Reshape Features REQ-07). When
+``library.feature_requests.reshape_request`` recognizes the drafting task, a
+request to merge planned features, the review task is made by the
+same rule, with other texts: it is named ``Feature draft: <title>``, where
+the title is the step item's name without ``FEATURE_STEP_NAME_PREFIX``, its
+description is ``FEATURE_DESCRIPTION``, and the comment for a requester who
+can no longer be assigned names a "feature review task". Who gets the task,
+the link, one open review task at a time and what follows a sent-back draft
+are the same for both kinds. ``library.feature_requests`` imports
+``STOPPED_BASELINES`` and ``_open_review_exists`` from here, so that module
+is imported where it is used: an import at the top could fail at the start.
 """
 
 from __future__ import annotations
@@ -56,6 +68,13 @@ REVIEWED_BASELINES = ('done', 'needs-clarification', 'failed')
 
 DESCRIPTION = ('Review the PRD draft of the linked drafting task: read where it stands, then accept it, '
                'answer its question, or send it back.')
+
+# Reshape Features REQ-07: the texts of the review task of a feature draft.
+FEATURE_NAME_PREFIX = 'Feature draft: '
+FEATURE_DESCRIPTION = ('Review the feature draft of the linked drafting task: read where it stands, then '
+                       'accept it, answer its question, send it back, or close it without accepting.')
+PRD_REVIEW_WORDS = 'PRD review task'
+FEATURE_REVIEW_WORDS = 'feature review task'
 
 
 def _title(step: WorkItem) -> str:
@@ -88,10 +107,23 @@ def _open_review_exists(item: WorkItem, custom_statuses) -> bool:
                for status in linked)
 
 
-def _unassignable_comment(requester: Optional[str], code: str) -> str:
+def _unassignable_comment(requester: Optional[str], code: str, task_words: str = PRD_REVIEW_WORDS) -> str:
     who = f'"{requester}"' if requester else 'who asked for it'
-    return (f'No PRD review task was created for this draft, because the requester {who} can no longer be '
+    return (f'No {task_words} was created for this draft, because the requester {who} can no longer be '
             f'assigned ({code}).')
+
+
+def _texts(item: WorkItem, step: WorkItem) -> tuple[str, str, str]:
+    """The name, the description and the words of the comment for the review
+    task of ``item``: a feature draft's when ``item`` is a reshape drafting
+    task (Reshape Features REQ-07), else a PRD draft's."""
+    # Imported here: ``library.feature_requests`` imports this module.
+    from library.feature_requests import reshape_request
+
+    request = reshape_request(item, step)
+    if request is not None:
+        return f'{FEATURE_NAME_PREFIX}{request.title}', FEATURE_DESCRIPTION, FEATURE_REVIEW_WORDS
+    return f'{NAME_PREFIX}{_title(step)}', DESCRIPTION, PRD_REVIEW_WORDS
 
 
 def after_status_change(item: WorkItem, old_status: Optional[str], new_status: str) -> None:
@@ -112,17 +144,18 @@ def after_status_change(item: WorkItem, old_status: Optional[str], new_status: s
 
     from .store import _append_comment_core, _create_link_core, create_work_item
 
+    name, description, task_words = _texts(item, step)
     requester = _requester(step)
     verdict = (assignment.validate_assignment(item.project, None, username=requester) if requester
                else {'ok': False, 'code': assignment.UNKNOWN_USER})
     if not verdict['ok']:
-        _append_comment_core(item.id, ACTOR, _unassignable_comment(requester, verdict['code']))
+        _append_comment_core(item.id, ACTOR, _unassignable_comment(requester, verdict['code'], task_words))
         return
 
     task_id = uuid.uuid4()
     create_work_item({
         'id': task_id, 'project': item.project, 'type': TASK_TYPE, 'parentId': step.id,
-        'displayName': f'{NAME_PREFIX}{_title(step)}', 'description': DESCRIPTION,
+        'displayName': name, 'description': description,
         'status': 'ready', 'assigneeUser': requester,
     }, actor=ACTOR)
     _create_link_core(task_id, item.id, REVIEWS_LINK_TYPE, actor=ACTOR)

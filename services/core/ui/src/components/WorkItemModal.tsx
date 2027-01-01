@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type FormEvent, type KeyboardEvent } from 'react';
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
-import { announceWorkItem, parkedOf, postComment, readWorkItem, type WorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
+import { announceWorkItem, parkedOf, postComment, readWorkItem, type TokenTotal, type WorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
 import { AcceptancePanel } from './AcceptancePanel';
-import { ItemChange } from './ItemChange';
+import { ApprovalPanel } from './ApprovalPanel';
+import { ItemChange, ItemFeature } from './ItemChange';
 import { ItemRecord } from './ItemRecord';
 import { ParkedPanel } from './ParkedPanel';
 import { PrdReviewPanel } from './PrdReviewPanel';
 import { ReleasePanel } from './ReleasePanel';
 import { MarkdownView } from './MarkdownView';
 import { sidewaysScroll } from './ui/sidewaysScroll';
+import { useSendFocus } from './useSendFocus';
 
 /** Everything the modal can focus, for the Tab trap. */
 export const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -24,7 +26,8 @@ export const when = (iso: string) => {
 /**
  * What the modal gives the decision card (Work Item Modal REQ-04, Decision Card REQ-04), which it renders for every item whose
  * `decision` is `open` or `closed`, above the comment form. The card reads `GET /api/decisions/<id>` itself; `onRefresh` makes
- * the modal read the item again, so that `commentable` is current, and `version` counts the comments added through the
+ * the modal read the item again, so that `commentable` is current, and announce it, so that a view or a feature modal behind reads
+ * again (Features View REQ-12); `version` counts the comments added through the
  * modal's form, after each of which the card reads the decision again. `onAnswered` tells the shell that the decision has an answer.
  */
 export interface DecisionCardProps {
@@ -44,8 +47,31 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
+const count = (n: number) => n.toLocaleString('en-US');
+
+/**
+ * The text of the token line (Build Cost Telemetry REQ-04): the four totals, and how many steps did not report their counts.
+ * The feature modal shows a feature's total with it too (Features View REQ-13).
+ */
+export function tokensText(total: TokenTotal, story: boolean): string {
+  const { input, output, cacheWrite, cacheRead, unknownSteps } = total;
+  if (input === 0 && output === 0 && cacheWrite === 0 && cacheRead === 0 && unknownSteps === 0) return 'No tokens are recorded.';
+  const counts = `${count(input)} input, ${count(output)} output, ${count(cacheWrite)} cache write, ${count(cacheRead)} cache read.`;
+  const text = `${story ? 'Tokens, with the subtasks' : 'Tokens'}: ${counts}`;
+  if (unknownSteps === 0) return text;
+  return unknownSteps === 1 ? `${text} 1 step did not report its counts.` : `${text} ${count(unknownSteps)} steps did not report their counts.`;
+}
+
+/** The token line's text, or null when it shows none: for a decision, and for an item whose answer has no `tokens`. */
+function tokenLine(item: WorkItemDetail): string | null {
+  if (item.decision !== null || item.tokens == null) return null;
+  if (item.type === 'story' && item.tokens.story != null) return tokensText(item.tokens.story, true);
+  return tokensText(item.tokens.item, false);
+}
+
 function Details({ item }: { item: WorkItemDetail }) {
   const description = item.description ?? '';
+  const tokens = tokenLine(item);
   return (
     <>
       <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
@@ -70,9 +96,15 @@ function Details({ item }: { item: WorkItemDetail }) {
           <span data-field="priority">{item.priority === 0 ? 'none' : item.priority}</span>
         </Field>
       </p>
-      {item.decision === null && (
+      {tokens !== null && (
+        <p data-field="tokens" className="m-0 text-[13px] text-muted-foreground">
+          {tokens}
+        </p>
+      )}
+      {/* An approval's card shows what it allows in the description's place (Decision and Approval Types REQ-12). */}
+      {item.decision === null && item.approval == null && (
         <section aria-label="Description" className={`flex shrink-0 flex-col ${sidewaysScroll} [&_.cm-content]:!px-0 [&_.cm-content]:!pb-2 [&_.cm-content]:!pt-0`}>
-          {description.trim() === '' ? <p className="m-0 text-muted-foreground">No description.</p> : <MarkdownView text={description} />}
+          {description.trim() === '' ? <p className="m-0 text-muted-foreground">No description.</p> : <MarkdownView text={description} links />}
         </section>
       )}
     </>
@@ -104,7 +136,10 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const live = useRef(true);
+  const textField = useRef<HTMLTextAreaElement>(null);
+  const sendButton = useRef<HTMLButtonElement>(null);
   useEffect(() => () => void (live.current = false), []);
+  useSendFocus(notice, sending, sendButton);
 
   const send = async (e: FormEvent) => {
     e.preventDefault();
@@ -116,6 +151,9 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
       if (!live.current) return;
       setText('');
       onAdded(comment);
+      // The field is empty now, so the button stays disabled: the keyboard goes on in the field, unless the person has moved
+      // the focus meanwhile.
+      if (document.activeElement === document.body) textField.current?.focus();
     } catch (err) {
       if (!live.current || err instanceof GateError) return;
       if (err instanceof ApiError) {
@@ -134,10 +172,10 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
     <form aria-label="Add a comment" onSubmit={send} className="flex flex-col gap-2">
       <label className="flex flex-col gap-1 text-[13px]">
         Comment
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} className="rounded-control border border-border bg-surface-sunken p-2 text-[14px]" />
+        <textarea ref={textField} value={text} onChange={(e) => setText(e.target.value)} rows={3} className="rounded-control border border-border bg-surface-sunken p-2 text-[14px]" />
       </label>
       <div className="flex items-center gap-3">
-        <button type="submit" disabled={sending || text.trim() === ''} className={button}>
+        <button ref={sendButton} type="submit" disabled={sending || text.trim() === ''} className={button}>
           Send comment
         </button>
         {notice !== null && (
@@ -152,14 +190,17 @@ function CommentForm({ itemId, onAdded, onUnsure }: { itemId: string; onAdded: (
 
 /** The item as `GET /api/work-items` gives it, for the view behind: the single read's own fields are left out (Act REQ-08, point 12). */
 export function listedOf(item: WorkItemDetail): WorkItem {
-  const { description, comments, decision, commentable, prdReview, updated_at, storyDetail, links, history, choices, ...listed } = item;
+  const { description, comments, decision, commentable, prdReview, approval, tokens, updated_at, storyDetail, links, history, choices, ...listed } = item;
   return listed;
 }
 
 /** `stale` is why a later read of a shown item failed; the item stays, so that text typed over it is not lost. */
 type Read = { state: 'loading' } | { state: 'ok'; item: WorkItemDetail; stale?: string } | { state: 'missing' } | { state: 'failed'; message: string };
 
-/** The link that opened the modal. The shell shows one modal at a time, and a link inside it opens the next one. */
+/**
+ * The link that opened the modal. The work item modal shows one item at a time, and a link inside it opens the next one.
+ * This opener is the work item modal's own: every other modal keeps its own (Features View REQ-12).
+ */
 let opener: HTMLElement | null = null;
 
 /**
@@ -252,6 +293,21 @@ export function WorkItemModal({
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  // The trap above is the dialog's own, so it does not run while the focus is on the page's body: after a control left the page,
+  // or was disabled while its request ran. Tab then goes to the dialog's first control, and Shift+Tab to its last one, never to
+  // the page behind.
+  useEffect(() => {
+    const onTab = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Tab' || dialog.current === null || document.activeElement !== document.body) return;
+      const items = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      e.preventDefault();
+      const target = items.length === 0 ? dialog.current : e.shiftKey ? items[items.length - 1] : items[0];
+      target.focus();
+    };
+    document.addEventListener('keydown', onTab);
+    return () => document.removeEventListener('keydown', onTab);
+  }, []);
+
   // Tab stays inside the dialog, as the view behind is inert while it is open.
   const trap = (e: KeyboardEvent) => {
     if (e.key !== 'Tab' || dialog.current === null) return;
@@ -304,7 +360,7 @@ export function WorkItemModal({
         className={`flex max-h-full w-full ${item !== null && item.decision !== null ? 'max-w-[960px]' : 'max-w-[760px]'} flex-col gap-4 overflow-y-auto rounded-container border border-border bg-surface p-4 outline-none [box-shadow:var(--shadow-dialog)] sm:p-5`}
       >
         <div className="flex items-start justify-between gap-4">
-          <h2 id="work-item-title" className="score-title m-0 break-words">
+          <h2 id="work-item-title" className="score-title m-0 min-w-0 break-words">
             {title}
           </h2>
           <button type="button" onClick={onClose} className={`${button} shrink-0`}>
@@ -325,6 +381,7 @@ export function WorkItemModal({
         {item !== null && (
           <>
             <Details item={item} />
+            <ItemFeature item={item} onChanged={changed} onReread={() => load(true)} />
             {parkedOf(item) !== null && (
               <ParkedPanel
                 key={parkedOf(item)!.parkedAt}
@@ -371,7 +428,22 @@ export function WorkItemModal({
                 onRefused={() => void load(true)}
               />
             )}
-            {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={async () => void (await load())} onAnswered={onAnswered} />}
+            {item.approval != null && (
+              <ApprovalPanel
+                key={item.id}
+                itemId={item.id}
+                approval={item.approval}
+                assignee={item.assignee_user}
+                onDone={(next) => {
+                  // The answer is the item as the single read gives it; the view behind is told, so that its card moves.
+                  ++latest.current;
+                  setRead({ state: 'ok', item: next });
+                  announceWorkItem(listedOf(next));
+                }}
+                onReread={() => void load(true)}
+              />
+            )}
+            {item.decision !== null && <Card item={item} username={username} version={version} onRefresh={async () => void (await load(true))} onAnswered={onAnswered} />}
             {item.decision === null && <Comments comments={item.comments} />}
             {item.commentable && (
               <CommentForm

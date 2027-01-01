@@ -569,7 +569,13 @@ function buildWorkItemReferences(issue) {
   // issueLikeFromCanonical, so every dispatch carries both. Every value here
   // is a Vertair canonical id — never a delivered path, which the building
   // agent obtains by asking the librarian itself.
-  lines.push(`Specification link: ${issue.specificationLink ? `${issue.specificationLink.artifactId} (${issue.specificationLink.requirementId})` : 'none'}`);
+  // Features View REQ-02: an empty requirement is read as the whole
+  // specification, so the line names the specification alone, with no empty
+  // bracket. A link with a requirement prints as before, byte for byte.
+  const spec = issue.specificationLink;
+  const specText = !spec ? 'none'
+    : spec.requirementId ? `${spec.artifactId} (${spec.requirementId})` : spec.artifactId;
+  lines.push(`Specification link: ${specText}`);
   lines.push(`Artifact links: ${(issue.artifactLinks && issue.artifactLinks.length > 0) ? issue.artifactLinks.join(', ') : 'none'}`);
 
   return lines;

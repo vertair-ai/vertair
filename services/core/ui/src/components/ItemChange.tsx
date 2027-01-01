@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, GateError } from '../platform/api';
-import { changeWorkItem, type WorkItemChange, type WorkItemDetail } from '../platform/workItems';
+import { readFeatures, type Features } from '../platform/features';
+import { changeWorkItem, type GoverningDocument, type WorkItemChange, type WorkItemDetail } from '../platform/workItems';
+import { formatRoute } from '../route';
+import { useSendFocus } from './useSendFocus';
+import { useSwapFocus } from './useSwapFocus';
 
 /**
  * The control for a work item's status and its two assignees (Act on a Work Item REQ-08, with REQ-04, REQ-09 and REQ-10 for
  * them). Each value is a choice from the item's own `choices`, with one "Save" that sends only what the person changed.
  */
 
-const field = 'h-8 rounded-control border border-border bg-surface-sunken px-2 text-[13px]';
+const field = 'h-8 max-w-full rounded-control border border-border bg-surface-sunken px-2 text-[13px]';
 const saveButton = 'h-8 rounded-control border border-border bg-transparent px-3 text-[13px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
 /** The values that decide whether a save starts or keeps back an agent. A new item's present values are both null. */
@@ -55,7 +59,7 @@ const valueOf = (v: string) => (v === '' ? null : v);
 
 function Select({ label, value, options, nobody = false, onChange }: { label: string; value: string | null; options: string[]; nobody?: boolean; onChange: (v: string | null) => void }) {
   return (
-    <label className="flex flex-col gap-1 text-[13px]">
+    <label className="flex min-w-0 max-w-full flex-col gap-1 text-[13px]">
       {label}
       <select value={optionOf(value)} onChange={(e) => onChange(valueOf(e.target.value))} className={field}>
         {nobody && <option value="">Nobody</option>}
@@ -110,6 +114,8 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
   }, []);
   // A new `item` is a newer read, or Core's answer to a write: either way the item was read. Every other notice, and the choices, stay.
   useEffect(() => setNotice((n) => (n !== null && n.unread ? null : n)), [item]);
+  const saveRef = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, saveRef);
 
   const choices = item.choices;
   if (choices === null) return null;
@@ -164,7 +170,7 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
 
   return (
     <form aria-label="Change the status and assignees" onSubmit={save} className="flex flex-col gap-2">
-      <fieldset disabled={sending} className="m-0 flex flex-wrap gap-3 border-0 p-0">
+      <fieldset disabled={sending} className="m-0 flex min-w-0 flex-wrap gap-3 border-0 p-0">
         {statusShown && (
           <Select label="Status" value={chosen.status} options={optionsFor(choices.statuses, item.status, chosen.status)} onChange={(v) => choose('status', v ?? item.status, item.status)} />
         )}
@@ -177,7 +183,7 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
         </p>
       )}
       <div className="flex items-center gap-3">
-        <button type="submit" disabled={sending || !changed} className={saveButton}>
+        <button ref={saveRef} type="submit" disabled={sending || !changed} className={saveButton}>
           Save
         </button>
         {notice !== null && (
@@ -187,5 +193,206 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
         )}
       </div>
     </form>
+  );
+}
+
+/** The first choice of the Feature field, and the label of a story without a feature (Features View REQ-03). */
+export const NO_FEATURE = 'No feature';
+/** What the Feature field says when the read of the features failed, or answered 404 for a project without a library repository. */
+export const FEATURES_UNREAD_TEXT = 'The features could not be loaded, so only "No feature" is offered.';
+/** The group of the features that no listed PRD governs. */
+export const NO_PRD = 'No PRD';
+
+/** One choice of the Feature field: the Feature Specification's id, and the feature's name as the Features view shows it. */
+export interface FeatureChoice {
+  id: string;
+  name: string;
+}
+
+/** The choices under one PRD, in the order Core lists them. */
+export interface FeatureGroup {
+  label: string;
+  features: FeatureChoice[];
+}
+
+/**
+ * The Feature field's choices (REQ-03): the features that have a document and are not replaced, grouped by PRD in the order of
+ * the read's `prds`, with the features that no listed PRD governs last.
+ */
+export function featureGroups(body: Features): FeatureGroup[] {
+  const offered = body.features.filter((f) => f.document !== null && !f.replaced);
+  const choice = (f: (typeof offered)[number]): FeatureChoice => ({ id: f.document!.id, name: f.name });
+  const groups: FeatureGroup[] = [];
+  for (const prd of body.prds) {
+    const features = offered.filter((f) => f.prd === prd.id).map(choice);
+    if (features.length > 0) groups.push({ label: prd.title, features });
+  }
+  const rest = offered.filter((f) => f.prd === null || !body.prds.some((p) => p.id === f.prd)).map(choice);
+  if (rest.length > 0) groups.push({ label: NO_PRD, features: rest });
+  return groups;
+}
+
+/** The read of the choices: loading, the groups, or failed. */
+export type FeatureChoices = { state: 'loading' } | { state: 'ok'; groups: FeatureGroup[] } | { state: 'failed' };
+
+/**
+ * Reads the choices of `project`; undefined reads nothing. An answer for an earlier project never shows: the choices are kept
+ * with the project they were read for, and a change of project reads again.
+ */
+export function useFeatureChoices(project: string | undefined): FeatureChoices {
+  const [read, setRead] = useState<{ project: string; choices: FeatureChoices } | null>(null);
+  useEffect(() => {
+    if (project === undefined) return;
+    let current = true;
+    readFeatures(project).then(
+      (body) => current && setRead({ project, choices: { state: 'ok', groups: featureGroups(body) } }),
+      (e) => current && !(e instanceof GateError) && setRead({ project, choices: { state: 'failed' } }),
+    );
+    return () => void (current = false);
+  }, [project]);
+  return read !== null && read.project === project ? read.choices : { state: 'loading' };
+}
+
+/** The select's options: "No feature", then `present` when the groups do not hold it (a replaced feature, say), then the groups. */
+export function FeatureOptions({ choices, present = null }: { choices: FeatureChoices; present?: GoverningDocument | null }) {
+  const groups = choices.state === 'ok' ? choices.groups : [];
+  const listed = present === null || groups.some((g) => g.features.some((f) => f.id === present.id));
+  return (
+    <>
+      <option value="">{NO_FEATURE}</option>
+      {!listed && <option value={present.id}>{present.name}</option>}
+      {groups.map((g, i) => (
+        <optgroup key={i} label={g.label}>
+          {g.features.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </>
+  );
+}
+
+/**
+ * The row "Feature" of the work item modal (REQ-03). A story shows its feature as a link to the feature's modal in the Features
+ * view, and, when the item's `choices` is not null, the button "Change feature". A subtask shows its parent's feature as text.
+ * Any other item shows no row.
+ */
+export function ItemFeature({ item, onChanged, onReread }: { item: WorkItemDetail; onChanged: (item: WorkItemDetail) => void; onReread: Reread }) {
+  if (item.type === 'subtask') {
+    return (
+      <p className="m-0 text-[13px] text-muted-foreground">
+        Feature: <span data-field="feature">{item.feature?.name ?? NO_FEATURE}</span>
+      </p>
+    );
+  }
+  if (item.type !== 'story') return null;
+  return <StoryFeature item={item} onChanged={onChanged} onReread={onReread} />;
+}
+
+function StoryFeature({ item, onChanged, onReread }: { item: WorkItemDetail; onChanged: (item: WorkItemDetail) => void; onReread: Reread }) {
+  const [editing, setEditing] = useState(false);
+  // undefined is no choice yet; the empty choice is null, "No feature".
+  const [chosen, setChosen] = useState<string | null | undefined>(undefined);
+  const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; unread: boolean } | null>(null);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => void (live.current = false);
+  }, []);
+  useEffect(() => setNotice((n) => (n !== null && n.unread ? null : n)), [item]);
+  const choices = useFeatureChoices(editing ? item.project : undefined);
+  const fieldRef = useRef<HTMLSelectElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  useSwapFocus(editing, fieldRef, buttonRef);
+  const saveRef = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, saveRef);
+
+  const present = item.feature ?? null;
+  const presentId = present?.id ?? null;
+  const chosenId = chosen !== undefined ? chosen : presentId;
+  const changed = chosenId !== presentId;
+
+  const reread = async (read: string, unread: string) => {
+    const ok = await rereadSucceeded(onReread);
+    if (live.current) setNotice(ok ? { text: read, unread: false } : { text: unread, unread: true });
+  };
+
+  const close = () => {
+    setEditing(false);
+    setChosen(undefined);
+    setNotice(null);
+  };
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (sending || !changed) return;
+    setSending(true);
+    setNotice(null);
+    try {
+      const answer = await changeWorkItem(item.id, { updatedAt: item.updated_at, feature: chosenId });
+      if (!live.current) return;
+      close();
+      onChanged(answer);
+    } catch (err) {
+      if (!live.current || err instanceof GateError) return;
+      if (err instanceof ApiError && err.body.error === 'ITEM_CHANGED') await reread(ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT);
+      else if (err instanceof ApiError) setNotice({ text: refusalOf(err), unread: false });
+      else await reread(LOST_TEXT, LOST_UNREAD_TEXT);
+    } finally {
+      if (live.current) setSending(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
+        <span>
+          Feature:{' '}
+          <span data-field="feature">
+            {/* The link leaves out `item`, so this modal closes and the feature's modal opens over the Features view. */}
+            {present === null ? NO_FEATURE : <a href={formatRoute({ view: 'features', project: item.project, open: present.id })} className="text-primary underline">{present.name}</a>}
+          </span>
+        </span>
+        {item.choices !== null && !editing && (
+          <button ref={buttonRef} type="button" onClick={() => setEditing(true)} className={saveButton}>
+            Change feature
+          </button>
+        )}
+      </p>
+      {item.choices !== null && editing && (
+        <form aria-label="Change the feature" onSubmit={save} className="flex flex-col gap-2">
+          <fieldset disabled={sending} className="m-0 flex min-w-0 flex-wrap items-end gap-3 border-0 p-0">
+            <label className="flex min-w-0 max-w-full flex-col gap-1 text-[13px]">
+              Feature
+              <select ref={fieldRef} value={chosenId ?? ''} onChange={(e) => setChosen(e.target.value === '' ? null : e.target.value)} className={field}>
+                <FeatureOptions choices={choices} present={present} />
+              </select>
+            </label>
+          </fieldset>
+          {choices.state === 'loading' && <p className="m-0 text-[13px] text-muted-foreground">Loading the features…</p>}
+          {choices.state === 'failed' && (
+            <p data-field="features-unread" className="m-0 text-[13px] text-muted-foreground">
+              {FEATURES_UNREAD_TEXT}
+            </p>
+          )}
+          <div className="flex items-center gap-3">
+            <button ref={saveRef} type="submit" disabled={sending || !changed} className={saveButton}>
+              Save
+            </button>
+            <button type="button" onClick={close} disabled={sending} className={saveButton}>
+              Cancel
+            </button>
+            {notice !== null && (
+              <p role="alert" className="m-0 text-[13px] text-destructive">
+                {notice.text}
+              </p>
+            )}
+          </div>
+        </form>
+      )}
+    </div>
   );
 }

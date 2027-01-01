@@ -846,3 +846,60 @@ test('REQ-09: at a check the lines come from the newest report of that pull requ
   assert.deepEqual(lines, [['> Not verified: new'], []]);
   assert.ok(!w.verifications()[1].description.includes('builder'));
 });
+
+// ---------------------------------------------------------------------------
+// Quota-Aware Dispatch REQ-04: a verification that recorded its verdict and
+// then stopped at the usage limit
+// ---------------------------------------------------------------------------
+
+const pause = require('./pause');
+
+// The verifier's session reports that the limit stopped its turn, as the
+// runtime sends it, with the dispatch's envelope id as its correlationId.
+function limitedReport(id, resetAt = new Date(Date.now() + 5 * 60 * MINUTE).toISOString()) {
+  return {
+    kind: 'task_status', project: PROJECT, messageId: nextId('report'), taskId: id, contextId: 'ctx', correlationId: w.sentTo(id).at(-1).envelopeId,
+    payload: { status: 'limited', resetAt, ticket_key: id, agent_name: QE },
+  };
+}
+const pauseRecord = () => (w.redis.has(pause.pauseKey(PROJECT)) ? JSON.parse(w.redis.get(pause.pauseKey(PROJECT))) : null);
+
+test('QAD REQ-04: a verification that recorded its verdict and then stopped at the limit is closed with it, and the project pauses', async t => {
+  const id = await verifying(t);
+  w.startTurn(id);
+  w.verdict(id, 'pass');
+  w.endTurn(id);
+  const report = limitedReport(id);
+  await dispatchGatewayOperation(structuredClone(report), PROJECT);
+  await w.settle();
+  assert.equal(w.items[id].status, 'done');
+  // Closed from `in-progress`, with no move to `ready` that would hide the verdict.
+  assert.deepEqual(w.items[id].history.filter(row => row.field === 'status').map(row => row.new_value), ['proposed', 'ready', 'in-progress', 'done']);
+  assert.equal(w.comments(id, /usage limit stopped/).length, 0);
+  assert.equal(pauseRecord().resetAt, report.payload.resetAt);
+  assert.equal(w.sentTo(id).length, 1);
+  // The stand-in Core of verificationWorld.js knows no `recordActivity`, the
+  // pause's row (pause.js), and refuses it; nothing else was refused.
+  assert.deepEqual(w.rejected, ['recordActivity: no such item']);
+});
+
+test('QAD REQ-04: when Core cannot be read at the first handling, the verification does not move, and a later handling closes it', async t => {
+  const id = await verifying(t);
+  w.startTurn(id);
+  w.verdict(id, 'pass');
+  w.endTurn(id);
+  const report = limitedReport(id);
+  const rows = w.items[id].history.length;
+  w.coreDown = true;
+  await assert.rejects(dispatchGatewayOperation(structuredClone(report), PROJECT));
+  w.coreDown = false;
+  await w.settle();
+  assert.equal(w.items[id].status, 'in-progress');
+  assert.equal(w.items[id].history.length, rows);
+  assert.equal(pauseRecord(), null);
+  await dispatchGatewayOperation(structuredClone(report), PROJECT);
+  await w.settle();
+  assert.equal(w.items[id].status, 'done');
+  assert.ok(pauseRecord());
+  assert.equal(w.sentTo(id).length, 1);
+});

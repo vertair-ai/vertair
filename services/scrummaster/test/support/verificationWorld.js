@@ -17,13 +17,19 @@ const { FIXTURE_TABLES, useAgentDocs } = require('./agentDocs');
 const AGENT_DOCS = useAgentDocs({ tables: { ...FIXTURE_TABLES, tools: { ...FIXTURE_TABLES.tools, 'qe-report': [] } } });
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'scrummaster-verifications-'));
 const PROJECT = 'acme';
+// An optional second project. It is configured, but holds nothing until a test
+// adds an item to it with `w.add(id, { project: SECOND })`.
+const SECOND = 'acme-two';
 const QE = 'quality-engineer-agent';
 process.env.PROJECTS_CONFIG_PATH = path.join(ROOT, 'projects.json');
 process.env.PROJECTS_BASE_PATH = ROOT;
 process.env.MEMORY_API_URL = '';
-fs.writeFileSync(process.env.PROJECTS_CONFIG_PATH, JSON.stringify({ projects: [{ name: PROJECT, agents: ['backend-agent', QE] }] }));
-fs.mkdirSync(path.join(ROOT, PROJECT, 'src', '.git'), { recursive: true });
-fs.writeFileSync(path.join(ROOT, PROJECT, 'src', '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/Acme/App.git\n');
+fs.writeFileSync(process.env.PROJECTS_CONFIG_PATH, JSON.stringify({ projects: [{ name: PROJECT, agents: ['backend-agent', QE] }, { name: SECOND, agents: ['backend-agent', QE] }] }));
+for (const [name, repo] of [[PROJECT, 'App'], [SECOND, 'Two']]) {
+  fs.mkdirSync(path.join(ROOT, name, 'src', '.git'), { recursive: true });
+  fs.writeFileSync(path.join(ROOT, name, 'src', '.git', 'config'), `[remote "origin"]\n\turl = https://github.com/Acme/${repo}.git\n`);
+}
+fs.writeFileSync(path.join(ROOT, SECOND, '.env'), 'GH_TOKEN=stand-in-second\n');
 
 const axios = require('axios');
 const redis = require('../../src/redis');
@@ -33,6 +39,7 @@ const handlers = require('../../src/handlers');
 const taskStore = require('../../src/a2a/taskStore');
 const admission = require('../../src/admission');
 const conflictRecovery = require('../../src/conflictRecovery');
+const pause = require('../../src/pause');
 const { handleWorkItemEventEnvelope, handleBlockedClearedSideEffect, offerHeldWork, _resetOffers } = require('../../src/dispatchConsumer');
 const { buildArtifact, buildMessage, buildTextPart } = require('../../src/a2a/parts');
 const { _dispatchGatewayOperation: dispatchGatewayOperation, _handleA2ASubmission: handleA2ASubmission } = require('../../src/gateway');
@@ -86,7 +93,7 @@ function core(address) {
     return [200, Object.entries(w.parking).map(([workItemId, { parked, lastCleared }]) => ({ workItemId, parked, lastCleared }))];
   }
   if (parts[2] === 'newest-beta-deployment') return w.beta === undefined ? [404, {}] : [200, w.beta];
-  if (parts[0] === 'projects') return [200, { project: PROJECT, mode: w.mode, jiraProjectKey: null }];
+  if (parts[0] === 'projects') return [200, { project: parts[1] || PROJECT, mode: w.mode, jiraProjectKey: null }];
   if (parts[0] === 'a2a') {
     const id = parts[2];
     if (w.unreadableTasks.has(id)) return [500, {}];
@@ -95,6 +102,10 @@ function core(address) {
   if (parts[1]) return w.items[parts[1]] ? [200, w.items[parts[1]]] : [404, {}];
   const row = ({ history, links, comments, artifacts, storyDetail, ...plain }) => plain;
   let items = Object.values(w.items);
+  // A list for one project shows only its items. The second project's items
+  // are left out of every other list.
+  const listed = address.searchParams.get('project');
+  items = items.filter(item => (item.project === SECOND) === (listed === SECOND));
   if (address.searchParams.has('parentId')) items = items.filter(item => item.parent_id === address.searchParams.get('parentId'));
   const reference = address.searchParams.get('pullRequest');
   if (reference) {
@@ -113,7 +124,8 @@ function source(address, body) {
     const answer = [200, { data: { repository: {
       pullRequests: {
         pageInfo: { hasNextPage: false, endCursor: null },
-        nodes: shown.map(([n, pull]) => ({ url: url(n), headRefOid: pull.head, mergeable: 'MERGEABLE' })),
+        // A pull may name its own state, `CONFLICTING` for one with a conflict.
+        nodes: shown.map(([n, pull]) => ({ url: url(n), headRefOid: pull.head, mergeable: pull.mergeable || 'MERGEABLE' })),
       },
       ref: { target: { oid: sha('d') } },
     } } }];
@@ -144,7 +156,7 @@ test.after(() => {
 // ---------------------------------------------------------------------------
 
 // The project's enabled agents, as a restart after a change would load them.
-const enable = agents => { registry.getProject(PROJECT).agents = agents; };
+const enable = (agents, project = PROJECT) => { registry.getProject(project).agents = agents; };
 
 let ids = 0;
 const nextId = kind => { ids += 1; return `${kind}-${ids}`; };
@@ -152,6 +164,7 @@ const nextId = kind => { ids += 1; return `${kind}-${ids}`; };
 function world(t) {
   t.mock.reset();
   enable(['backend-agent', QE]);
+  enable(['backend-agent', QE], SECOND);
   // One token for each world: a rate limit is remembered by token.
   fs.writeFileSync(path.join(ROOT, PROJECT, '.env'), `GH_TOKEN=${nextId('stand-in')}\n`);
   w = {
@@ -249,7 +262,9 @@ function world(t) {
     if (!item) return refuse('no such item');
     if (payload.command === 'transitionStatus') {
       if (payload.expectedStatus && payload.expectedStatus !== item.status) return refuse(`expected ${payload.expectedStatus}, is ${item.status}`);
-      return w.move(item.id, payload.status, payload.actor);
+      // In the second write mode a test may have the move come back with the
+      // tracker's event as its actor, as an external tracker returns it.
+      return w.move(item.id, payload.status, w.trackerActor ? w.trackerActor(payload) : payload.actor);
     }
     if (payload.command === 'park') return park(item, payload);
     if (payload.command === 'unpark') return unpark(item, payload);
@@ -277,12 +292,18 @@ function world(t) {
     const message = envelope.payload;
     w.sent.push({ id: message.taskId, prompt: message.parts[0].text, envelopeId: envelope.messageId });
     (w.archive[message.taskId] = w.archive[message.taskId] || []).push({ messageId: message.messageId, direction: 'dispatch', timestamp: now(), metadata: message.metadata, message, envelope });
+    // `w.onSend(sent)` runs as the dispatch reaches the agent, and ScrumMaster
+    // goes on only after what it answers has settled: a session that reports
+    // at once, before the dispatch's own move.
+    return w.onSend ? w.onSend(w.sent.at(-1)) : undefined;
   };
   const client = {
     async set(key, value, opts = {}) {
       alive();
       if (opts.NX && w.redis.has(key)) return null;
       w.redis.set(key, value);
+      // A stop right after this write, when `w.stopAfterWrite` names it.
+      if (w.stopAfterWrite && w.stopAfterWrite(key, value)) w.stopped = true;
       return 'OK';
     },
     async get(key) { alive(); return w.redis.has(key) ? w.redis.get(key) : null; },
@@ -296,7 +317,7 @@ function world(t) {
       if (w.redis.has(idemKey)) return null;
       w.redis.set(idemKey, messageId);
       w.expiry.set(idemKey, Date.now() + Number(ttlSeconds) * 1000);
-      publish(fromStreamFields({ [pairs[0]]: pairs[1] }));
+      await publish(fromStreamFields({ [pairs[0]]: pairs[1] }));
       return '1-0';
     },
   };
@@ -306,11 +327,13 @@ function world(t) {
   t.mock.method(handlers, 'findBlockedMarker', async () => null);
   for (const level of ['log', 'warn', 'error']) t.mock.method(console, level, (...args) => { w.logs.push(args.join(' ')); });
 
-  // Core's events reach the dispatch consumer, until none is left.
+  // Core's events reach the dispatch consumer, until none is left, each on
+  // the stream of its item's project.
   w.settle = async () => {
     while (w.events.length > 0) {
       const { eventType, id, data = { id }, messageId = nextId('event'), createdAt } = w.events.shift();
-      await handleWorkItemEventEnvelope({ messageId, createdAt, payload: { eventType, workItemId: id, data } }, PROJECT);
+      const project = (w.items[id] && w.items[id].project) || PROJECT;
+      await handleWorkItemEventEnvelope({ messageId, createdAt, payload: { eventType, workItemId: id, data } }, project);
     }
   };
   w.check = async (after = 0) => {
@@ -329,10 +352,13 @@ function world(t) {
   w.restart = () => {
     w.stopped = false;
     w.stopAfter = null;
+    w.stopAfterWrite = null;
+    w.onSend = null;
     admission._reset();
     taskStore._reset();
     _resetOffers();
     admission.requireRebuild(PROJECT);
+    admission.requireRebuild(SECOND);
   };
   w.restart();
 
@@ -341,7 +367,11 @@ function world(t) {
     const { messageId } = w.archive[id].at(-1).envelope;
     (w.steps[id] = w.steps[id] || []).push({ id: nextId('step'), session: messageId, messageId, startedAt: now(), endedAt: null });
   };
-  w.endTurn = id => { w.steps[id].at(-1).endedAt = now(); };
+  // `outcome` and `detail` are the step's, as the runtime ends it: `limited`
+  // with `{ resetAt }` for a turn that a usage limit stopped.
+  w.endTurn = (id, outcome, detail) => {
+    Object.assign(w.steps[id].at(-1), { endedAt: now() }, outcome ? { outcome } : {}, detail ? { detail } : {});
+  };
   w.verdict = (id, value = 'pass', report = null) => {
     w.values[id] = { 'qe-verdict': { value, recordedAt: now() }, ...(report ? { 'qe-report': { value: report, recordedAt: now() } } : {}) };
   };
@@ -354,6 +384,42 @@ function world(t) {
     await w.settle();
     return report;
   };
+  // The report of a session that a usage limit stopped (Quota-Aware Dispatch
+  // REQ-04), as the runtime sends it: the dispatch's envelope id is its
+  // correlationId. `w.deliver(report)` hands the same report in again.
+  w.limitReport = (id, { resetAt = new Date(Date.now() + 5 * 60 * MINUTE).toISOString(), correlationId, agent = w.items[id].assignee_agent_id } = {}) => ({
+    kind: 'task_status', project: PROJECT, messageId: nextId('report'), taskId: id, contextId: 'ctx',
+    correlationId: correlationId || w.sentTo(id).at(-1).envelopeId,
+    payload: { status: 'limited', resetAt, ticket_key: id, agent_name: agent },
+  });
+  w.deliver = async (report, { settle = true } = {}) => {
+    const answer = await dispatchGatewayOperation(structuredClone(report), PROJECT);
+    if (settle && !w.stopped) await w.settle();
+    return answer;
+  };
+  w.limited = (id, options) => {
+    const report = w.limitReport(id, options);
+    return w.deliver(report).then(() => report);
+  };
+  w.pause = () => (w.redis.has(pause.pauseKey(PROJECT)) ? JSON.parse(w.redis.get(pause.pauseKey(PROJECT))) : null);
+  w.holds = () => JSON.parse(w.redis.get(admission.recordsKey('holds', PROJECT)) || '{}');
+  w.flights = () => JSON.parse(w.redis.get(admission.recordsKey('flights', PROJECT)) || '{}');
+  // The end of the pause: the clock past its reset, the pause ended inside the
+  // project's queue, then the pass of offers that follows, and Core's events.
+  w.endPause = async () => {
+    const present = w.pause();
+    if (present) w.offset += Math.max(0, Date.parse(present.resetAt) - Date.now()) + MINUTE;
+    await admission.inProjectQueue(PROJECT, () => pause.endPause(PROJECT, new Date()));
+    await offerHeldWork(PROJECT);
+    await w.settle();
+  };
+  // The quiet end of a test: no event left, and one more pass of offers.
+  w.quiet = async () => {
+    await w.settle();
+    await offerHeldWork(PROJECT);
+    await w.settle();
+  };
+  w.statuses = id => w.items[id].history.filter(row => row.field === 'status').map(row => row.new_value);
   // A verifier's turn that ends with this verdict, or fails with none.
   w.turn = async (id, value, report) => {
     w.startTurn(id);
@@ -422,5 +488,5 @@ const pinOf = prompt => (/^Pin: (.*)$/m.exec(prompt) || [])[1];
 
 module.exports = {
   w: current, world, enable, nextId, submission, building, reports, again, verifying, accepted, pinOf,
-  PROJECT, QE, ROOT, MINUTE, CRITERIA, FULL_DETAIL, url, sha,
+  PROJECT, SECOND, QE, ROOT, MINUTE, CRITERIA, FULL_DETAIL, url, sha,
 };

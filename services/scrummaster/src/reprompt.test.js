@@ -89,6 +89,8 @@ function world(t) {
     if (dedupeKey && keys.has(dedupeKey)) return;
     if (dedupeKey) keys.add(dedupeKey);
     w.commands.push({ ...payload, dedupeKey });
+    // Core applies a move to `in-progress` later than ScrumMaster sends it.
+    if (w.lagged && payload.command === 'transitionStatus' && payload.status === 'in-progress') { w.lagged.push(payload); return; }
     const item = w.items[payload.workItemId];
     if (payload.command === 'transitionStatus') w.move(payload.workItemId, payload.status, { actor: payload.actor });
     else if (payload.command === 'appendComment' && !item.comments.some(c => c.source === payload.sourceMessageId)) {
@@ -106,6 +108,7 @@ function world(t) {
     },
     async get(key) { alive(); return w.redis.has(key) ? w.redis.get(key) : null; },
     async sMembers() { alive(); return []; },
+    async del(key) { alive(); return w.redis.delete(key) ? 1 : 0; },
     async eval(script, { keys: [, idemKey], arguments: [messageId, , ...pairs] }) {
       alive();
       if (w.failSend) throw new Error('Redis went away');
@@ -824,4 +827,176 @@ test('REQ-04: a silent session of a return whose pull request is open by now get
   assert.deepEqual(read.map(r => r.number), [3, 3]);
   assert.deepEqual(w.flight('A').latestDispatch.evidence.evidence, evidence, 'the state is not stored');
   assert.doesNotMatch(JSON.stringify(w.flight('A')), /pull_request_state/);
+});
+
+// ---------------------------------------------------------------------------
+// Quota-Aware Dispatch REQ-04 — the resume of a dispatch that a usage limit
+// stopped, and a silent session of a resume
+// ---------------------------------------------------------------------------
+
+const pause = require('./pause');
+const RESET = '2999-01-01T00:00:00.000Z';
+
+// A limit report as track S4 handles it: one queue section, with the pause, the
+// hold and its comment, then the move to `ready`. The move's own event is the
+// test's to deliver.
+const limitStop = (w, id, reportId) => admission.inProjectQueue(PROJECT, async () => {
+  const { pause: present } = await pause.reportLimit(PROJECT, { reportId, resetAt: RESET }, new Date().toISOString());
+  const full = structuredClone(w.items[id]);
+  const held = await admission.holdLimitStop(full, present, reportId);
+  await admission.publishLimitMove(full);
+  return held;
+});
+// The end of the pause, and the offer of the held work that follows it.
+async function resetPasses() {
+  await admission.inProjectQueue(PROJECT, () => pause.endPause(PROJECT, new Date().toISOString()));
+  await offerHeldWork(PROJECT);
+}
+const limitMoveEvent = id => event('work_item.status_changed', id);
+// A prompt less its comment thread, which a resume builds again with the
+// limit's comment in it.
+const withoutComments = prompt => prompt.replace(/## COMMENT THREAD\n[\s\S]*?\n\n/, '');
+
+test('Quota-Aware Dispatch REQ-04: a stopped first arrival is resumed once with the full task prompt, under a new dispatch id, and moves to in-progress', async t => {
+  const w = await running(t);
+  const [first] = w.sentTo('A');
+  await limitStop(w, 'A', 'limit-1');
+  assert.equal(w.items.A.status, 'ready');
+  // The event of the limit's move, handled during the pause, adds nothing.
+  await limitMoveEvent('A');
+  assert.equal(w.sentTo('A').length, 1);
+
+  await resetPasses();
+  assert.equal(w.sentTo('A').length, 2);
+  const resume = w.sentTo('A')[1];
+  assert.equal(resume.dispatchId, 'usage-limit:limit-1');
+  assert.notEqual(resume.dispatchId, first.dispatchId);
+  assert.doesNotMatch(resume.prompt, /left a BLOCKED marker/);
+  assert.match(resume.prompt, /usage limit stopped/, 'built again, with the new comment');
+  assert.equal(withoutComments(resume.prompt), withoutComments(first.prompt));
+  assert.equal(w.items.A.status, 'in-progress');
+  assert.equal(w.hold('A'), undefined);
+  const { at, ...latest } = w.flight('A').latestDispatch;
+  assert.deepEqual(latest, {
+    dispatchId: 'usage-limit:limit-1', path: 'arrival', evidence: null,
+    limitedDispatch: first.dispatchId, resumes: first.dispatchId,
+  });
+});
+
+// Waits, a bounded time, for what an unawaited pass of offers does.
+async function eventually(check) {
+  for (let i = 0; i < 200 && !check(); i += 1) await new Promise(resolve => setTimeout(resolve, 10));
+}
+
+test('Quota-Aware Dispatch REQ-04: the event of the limit\'s move, handled before the resume after the pause has ended, starts the offer that sends it once', async t => {
+  const w = await running(t);
+  await limitStop(w, 'A', 'limit-1');
+  await admission.inProjectQueue(PROJECT, () => pause.endPause(PROJECT, new Date().toISOString()));
+  // Nothing else holds the item: the arrival is held with the hold, and offers
+  // the project's held work without waiting for it.
+  await limitMoveEvent('A');
+  await eventually(() => w.items.A.status === 'in-progress');
+  assert.deepEqual(w.sentTo('A').map(message => message.dispatchId).slice(1), ['usage-limit:limit-1']);
+  assert.equal(w.hold('A'), undefined);
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('A').length, 2);
+});
+
+test('Quota-Aware Dispatch REQ-04: the event of the limit\'s move, handled after the resume while Core still shows ready, dispatches nothing', async t => {
+  const w = await running(t);
+  await limitStop(w, 'A', 'limit-1');
+  w.lagged = [];
+  await resetPasses();
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.hold('A'), undefined);
+  assert.equal(w.items.A.status, 'ready', 'Core has not applied the resume\'s move yet');
+  await limitMoveEvent('A');
+  await offerHeldWork(PROJECT);
+  assert.deepEqual(w.sentTo('A').map(message => message.dispatchId).slice(1), ['usage-limit:limit-1']);
+  for (const payload of w.lagged.splice(0)) w.move(payload.workItemId, payload.status, { actor: payload.actor });
+  w.lagged = null;
+  assert.equal(w.items.A.status, 'in-progress');
+});
+
+test('Quota-Aware Dispatch REQ-04: a person\'s later move to ready is no stale arrival, and dispatches', async t => {
+  const w = await running(t);
+  await limitStop(w, 'A', 'limit-1');
+  await resetPasses();
+  assert.equal(w.sentTo('A').length, 2);
+  w.move('A', 'waiting-on-dependency');
+  await moved(w, 'A', 'ready');
+  assert.equal(w.sentTo('A').length, 3);
+});
+
+test('Quota-Aware Dispatch REQ-04: a resume that stops at the limit twice still gets the first dispatch\'s prompt', async t => {
+  const w = await running(t);
+  const [first] = w.sentTo('A');
+  await limitStop(w, 'A', 'limit-1');
+  await resetPasses();
+  await limitStop(w, 'A', 'limit-2');
+  await resetPasses();
+  const sent = w.sentTo('A');
+  assert.deepEqual(sent.map(message => message.dispatchId), [first.dispatchId, 'usage-limit:limit-1', 'usage-limit:limit-2']);
+  assert.equal(withoutComments(sent[2].prompt), withoutComments(first.prompt));
+  assert.equal(w.flight('A').latestDispatch.resumes, first.dispatchId);
+  assert.equal(w.flight('A').latestDispatch.limitedDispatch, 'usage-limit:limit-1');
+});
+
+test('Quota-Aware Dispatch REQ-04: a silent session of a resume is re-prompted once, with the first prompt and the section about the last session', async t => {
+  const w = await running(t);
+  const [first] = w.sentTo('A');
+  await limitStop(w, 'A', 'limit-1');
+  await resetPasses();
+  const resume = w.sentTo('A')[1];
+
+  const report = await endsSilent(w, 'A');
+  await deliver(report);
+  const [again] = w.rePrompts('A');
+  assert.equal(w.rePrompts('A').length, 1);
+  assert.equal(again.prompt, withLastSessionSection(resume.prompt));
+  assert.equal(withoutComments(again.prompt), withLastSessionSection(withoutComments(first.prompt)));
+  const { at, ...latest } = w.flight('A').latestDispatch;
+  assert.deepEqual(latest, {
+    dispatchId: `re-prompt:${report.messageId}`, path: 're-prompt',
+    evidence: { kind: 're_prompt', endedDispatchId: resume.dispatchId, path: 'arrival', evidence: null, resumes: first.dispatchId },
+  });
+  assert.equal(w.questions('A').length, 0);
+});
+
+test('Quota-Aware Dispatch REQ-04: a stopped re-prompt goes out again with the ended prompt, and when that resume is silent a person is asked', async t => {
+  const w = await running(t);
+  const [first] = w.sentTo('A');
+  await endsSilent(w, 'A');
+  const [rePrompt] = w.rePrompts('A');
+  await limitStop(w, 'A', 'limit-1');
+  await resetPasses();
+  const sent = w.sentTo('A');
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2].dispatchId, 'usage-limit:limit-1');
+  assert.equal(withoutComments(sent[2].prompt), withLastSessionSection(withoutComments(first.prompt)));
+  assert.equal(withoutComments(sent[2].prompt), withoutComments(rePrompt.prompt));
+  assert.equal(w.items.A.status, 'in-progress');
+
+  await endsSilent(w, 'A');
+  assert.equal(w.sentTo('A').length, 3);
+  assert.equal(w.questions('A').length, 1);
+  assert.equal(w.asked('A'), 1);
+});
+
+test('Quota-Aware Dispatch REQ-04: the limit\'s move is no dispatching move for a held re-prompt that has not run', () => {
+  const rows = [
+    { id: 'r1', field: 'status', old_value: 'proposed', new_value: 'ready', occurred_at: '2026-01-01T00:00:00Z' },
+    { id: 'r2', field: 'status', old_value: 'ready', new_value: 'in-progress', occurred_at: '2026-01-01T00:01:00Z' },
+    { id: 'r3', field: 'status', old_value: 'in-progress', new_value: 'ready', occurred_at: '2026-01-01T00:02:00Z' },
+  ];
+  const full = { id: 'A', status: 'ready', baseline: 'ready', assignee_agent_id: 'backend-agent', history: rows };
+  const flight = { latestDispatch: { dispatchId: 'd-1', at: '2026-01-01T00:00:30Z', path: 'arrival', evidence: null } };
+  const { isWanted } = require('./reprompt');
+  const held = { dispatchId: 're-prompt:x', status: 'ready', statusRowId: 'r1', limitedDispatch: 'd-1' };
+  assert.equal(isWanted(full, flight, held, ['d-1', 're-prompt:x']), true);
+  assert.equal(isWanted(full, flight, { ...held, statusRowId: 'r3', limitRowsTaken: true }, ['d-1', 're-prompt:x']), true);
+  // Without the hold of a limit stop, the same row is a person's move.
+  assert.equal(isWanted(full, flight, { ...held, limitedDispatch: undefined }, ['d-1', 're-prompt:x']), false);
+  // A resume is not asked at all.
+  assert.equal(isWanted(full, { latestDispatch: { ...flight.latestDispatch, dispatchId: 'other' } }, { ...held, resumes: 'd-1' }, ['d-1', 're-prompt:x']), true);
 });

@@ -461,6 +461,41 @@ test('a refusal shows the message in place, keeps the text, and reads again', as
   expect(screen.getByRole('dialog')).toBeInTheDocument();
 });
 
+test.each([
+  ['a refusal', () => ({ status: 409, body: { error: 'stale', message: 'The check was run again. Read the new verdict first.' } })],
+  ['a lost answer', () => { throw new TypeError('Failed to fetch'); }],
+])('after %s the focus is on the button again, although a browser takes it from a disabled button', async (_, answer) => {
+  const { api, user } = open(acceptance({ criteria: [TWO[0]] }));
+  api.on((req) => {
+    if (req.method !== 'POST' || !req.path.endsWith('/acceptance')) return undefined;
+    // jsdom leaves the focus on a disabled button; a browser does not.
+    (document.activeElement as HTMLElement).blur();
+    return answer();
+  });
+  const s = await section();
+  await choose(user, rows(s)[0], 'Accept');
+  const send = within(s).getByRole('button', { name: 'Accept story' });
+  await user.click(send);
+  await within(s).findByRole('alert');
+  await vi.waitFor(() => expect(within(s).getByRole('button', { name: 'Accept story' })).toHaveFocus());
+});
+
+test('a person who moved to another control while the acceptance was sent keeps the focus there', async () => {
+  const { api, user } = open(acceptance({ criteria: [TWO[0]] }));
+  const s = await section();
+  const link = () => within(s).getByRole('link', { name: 'https://beta.example.com/alpha/' });
+  api.on((req) => {
+    if (req.method !== 'POST' || !req.path.endsWith('/acceptance')) return undefined;
+    link().focus();
+    return { status: 409, body: { error: 'stale', message: 'The check was run again. Read the new verdict first.' } };
+  });
+  await choose(user, rows(s)[0], 'Accept');
+  await user.click(within(s).getByRole('button', { name: 'Accept story' }));
+  await within(s).findByRole('alert');
+  await vi.waitFor(() => expect(within(s).getByRole('button', { name: 'Accept story' })).toBeEnabled());
+  expect(link()).toHaveFocus();
+});
+
 test('a new read after a refusal drops only the choice of a changed criterion', async () => {
   const { api, user } = open(acceptance({ criteria: TWO }));
   api.on((req) => {

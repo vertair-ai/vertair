@@ -1,5 +1,7 @@
-import { screen, within } from '@testing-library/react';
-import { mockApi, renderApp } from './testing/mockApi';
+import { screen, waitFor, within } from '@testing-library/react';
+import type { Decision } from './platform/decisions';
+import { featureDetail, mockApi, renderApp, SEEDED_FEATURES } from './testing/mockApi';
+import { answered, decision, mockDecisions } from './views/decisions/mockDecisions';
 
 // The overview's activity read (Delivery Monitoring REQ-08) answers no rows here.
 vi.mock('./platform/activity', async (actual) => ({ ...(await actual<typeof import('./platform/activity')>()), readActivity: () => Promise.resolve([]) }));
@@ -153,7 +155,7 @@ describe('the view links on a narrow window (BF-091)', () => {
     renderApp('#/overview');
     const nav = await screen.findByRole('navigation', { name: 'Views' });
     const links = within(nav).getAllByRole('link');
-    expect(links.map((l) => l.textContent?.split(' ')[0])).toEqual(['Overview', 'Tasks', 'Decisions', 'Documents', 'Ontology', 'Workflow', 'Prototypes']);
+    expect(links.map((l) => l.textContent?.split(' ')[0])).toEqual(['Overview', 'Features', 'Tasks', 'Decisions', 'Documents', 'Ontology', 'Workflow', 'Prototypes']);
     for (const l of links) expect(l).toHaveClass('shrink-0', 'whitespace-nowrap');
     expect(nav).toHaveClass('overflow-x-auto', 'min-w-0');
   });
@@ -244,5 +246,58 @@ describe('the new work item form (Write a Story REQ-04)', () => {
     expect(screen.getByRole('heading', { name: 'New work item' })).toBeInTheDocument();
     expect(screen.getByLabelText('Project')).toHaveValue('beta');
     expect(within(screen.getByRole('navigation', { name: 'Views' })).queryByRole('link', { current: 'page' })).toBeNull();
+  });
+});
+
+test('the menu shows Features directly after Overview, and it opens the Features view at #/features (Features View REQ-11)', async () => {
+  mockApi({ workItems: WORK });
+  const user = renderApp('#/overview');
+  const nav = await screen.findByRole('navigation', { name: 'Views' });
+  const link = within(nav).getByRole('link', { name: 'Features' });
+  expect(link).toHaveAttribute('href', '#/features');
+  await user.click(link);
+  expect(await screen.findByRole('heading', { name: 'Features', level: 1 })).toBeInTheDocument();
+  expect(window.location.hash).toBe('#/features');
+  expect(within(nav).getByRole('link', { name: 'Features' })).toHaveAttribute('aria-current', 'page');
+  expect(await screen.findByRole('link', { name: 'Features View' })).toBeInTheDocument();
+});
+
+describe('a decision closed over a feature loads the feature again (Features View REQ-12)', () => {
+  const ROW_3 = SEEDED_FEATURES.features.find((f) => f.key === 'row-3')!;
+  const reads = (api: ReturnType<typeof mockApi>, path: string) => api.requests.filter((r) => r.path.split('?')[0] === path).length;
+
+  /** Row 3 waits on decision d1 until Core holds it closed; the feature modal is open, and d1 opens over it from its cause. */
+  async function openOver(seed: Decision) {
+    let closed = false;
+    const api = mockApi({ feature: (key) => (key === 'row-3' ? featureDetail(ROW_3, { causes: closed ? [] : [{ kind: 'open-decision', item: { id: 'd1', name: 'Question d1' } }] }) : undefined) });
+    const core = mockDecisions(api, [seed]);
+    const user = renderApp('#/features?prd=prd-ui&open=row-3');
+    const feature = await screen.findByRole('dialog', { name: 'Features View' });
+    await user.click(await within(feature).findByRole('link', { name: 'Question d1' }));
+    await screen.findByRole('dialog', { name: 'Question d1' });
+    await waitFor(() => expect(document.querySelector('[data-slot="decision-card"] [data-field="outcome"]')).toBeInstanceOf(HTMLElement));
+    const card = within(document.querySelector<HTMLElement>('[data-slot="decision-card"]')!);
+    const before = { one: reads(api, '/api/features/row-3'), list: reads(api, '/api/features') };
+    return { api, core, user, card, feature, before, close: () => void (closed = true) };
+  }
+
+  it('"Mark done" on the real card reads the feature and the list again, and the cause goes', async () => {
+    const { api, core, user, card, feature, before, close } = await openOver(answered('d1', '2'));
+    close();
+    await user.click(await card.findByRole('button', { name: 'Mark done' }));
+    await waitFor(() => expect(reads(api, '/api/features/row-3')).toBeGreaterThan(before.one));
+    await waitFor(() => expect(reads(api, '/api/features')).toBeGreaterThan(before.list));
+    expect(core.closes).toEqual([{ id: 'd1', body: {} }]);
+    await waitFor(() => expect(feature.querySelector('[data-field="causes"]')).toBeNull());
+  });
+
+  it('an answer that Core refuses because another tab answered reads the feature and the list again', async () => {
+    const { api, core, user, before, close } = await openOver(decision('d1'));
+    core.change('d1', answered('d1', '1. first tab'));
+    close();
+    await user.click(document.querySelector<HTMLButtonElement>('[data-option="2"]')!);
+    await waitFor(() => expect(reads(api, '/api/features/row-3')).toBeGreaterThan(before.one));
+    await waitFor(() => expect(reads(api, '/api/features')).toBeGreaterThan(before.list));
+    expect(core.answers).toHaveLength(1);
   });
 });

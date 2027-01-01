@@ -883,9 +883,11 @@ def test_each_pm_agent_session_runs_as_its_own_user_with_its_own_home(pm_runtime
     # every launch; the PM Agents are granted every tool the tool table maps,
     # so no harness tool is removed and no --disallowedTools is passed.
     model = _tables()['models']['standard']
+    # Quota-Aware Dispatch REQ-01: the output entry's flags select the format.
+    flags = ' '.join(_tables()['output']['flags'])
     calls = pm_runtime.harness_calls()
     assert pm_runtime.sudo_calls() == [
-        f'-n -u {agent} -- {launcher} {HARNESS} --print --dangerously-skip-permissions --model {model} '
+        f'-n -u {agent} -- {launcher} {HARNESS} --print --dangerously-skip-permissions {flags} --model {model} '
         f'--add-dir={call["dispatchDir"]}/session-skills -'
         for call, agent in zip(calls, ['pm-drafting-agent', 'pm-adjudicating-agent'])
     ]
@@ -954,7 +956,7 @@ def test_a_project_container_starts_the_harness_directly_as_before(project_runti
     (call,) = project_runtime.harness_calls()
     removed = list(dict.fromkeys(tool for tools in tables['tools'].values() for tool in tools))
     assert removed
-    assert call['argv'] == ['--print', '--dangerously-skip-permissions', '--model', model,
+    assert call['argv'] == ['--print', '--dangerously-skip-permissions', *tables['output']['flags'], '--model', model,
                             f'--disallowedTools={",".join(removed)}',
                             f'--add-dir={call["dispatchDir"]}/session-skills', '-']
     assert call['env']['HOME'] == str(project_runtime.home)

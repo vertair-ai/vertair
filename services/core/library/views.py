@@ -33,6 +33,10 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
   GET  /api/projects/<project>/activity  a project's latest activity, newest
                                       first (Quota-Aware Dispatch REQ-07;
                                       ``library.activity``)
+  GET  /api/projects/<project>/dispatch-pause  a project's present dispatch
+                                      pause and its number of held items
+                                      (Quota-Aware Dispatch REQ-07;
+                                      ``library.dispatch_pause``)
   GET  /api/prototypes                a project's recorded beta and preview URLs
                                       (Prototype View REQ-01; ``library.prototypes``)
   GET  /api/work-items                work items, filtered by ``project``, ``type``,
@@ -74,6 +78,12 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
   POST /api/work-items/<id>/acceptance  accept a story or send it back, as a session's
                                       person who may accept (Story Acceptance REQ-03,
                                       REQ-05; ``library.acceptance``)
+  POST /api/work-items/<id>/approval  an approval, approved or sent back by its
+                                      assignee (Decision and Approval Types
+                                      REQ-08; ``library.approvals``)
+  POST /api/approvals                 ask a person for an approval of one
+                                      version of a document (Decision and
+                                      Approval Types REQ-05; ``library.approvals``)
   POST /api/releases                  create a release (Release in Vertair REQ-01;
                                       ``library.releases``)
   /api/work-items/<id>/release...     read, request, cancel and approve a release,

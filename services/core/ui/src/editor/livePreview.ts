@@ -1,5 +1,5 @@
 import { syntaxTree } from '@codemirror/language';
-import { type Extension, type Range, RangeSet } from '@codemirror/state';
+import { type Extension, Facet, type Range, RangeSet } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { OPEN_COMMENT_LABEL, RESOLVED_COMMENT_LABEL, parseCommentMarkerFragment, parseCommentMarkers } from '../comment-threads';
@@ -40,6 +40,8 @@ class Checkbox extends WidgetType {
     el.setAttribute('aria-checked', String(this.checked));
     el.addEventListener('mousedown', (e) => {
       e.preventDefault();
+      // A reader shows the box; only the editor writes the text.
+      if (view.state.readOnly) return;
       const at = view.posAtDOM(el);
       // The widget stands for `[ ]` / `[x]`: flip the character between the brackets.
       const mark = view.state.sliceDoc(at, at + 3);
@@ -60,6 +62,61 @@ const line = (cls: string) => Decoration.line({ class: cls });
 
 const HEADING = /^(?:ATX|Setext)Heading(\d)$/;
 
+/**
+ * Whether the preview draws a link as a real `a` element that the browser opens. A reader such as the work item's
+ * description sets it; the document editor does not, so there a click places the caret and Ctrl/Cmd+click calls the handler.
+ */
+export const realLinks = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
+
+/** A backslash before ASCII punctuation, or a named, decimal or hexadecimal character reference. */
+const ESCAPE = /\\([!-/:-@[-`{-~])|&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z][A-Za-z0-9]{1,31}));/g;
+
+/** The character a named reference such as `amp` stands for, or undefined for a name HTML does not define. */
+function namedReference(name: string): string | undefined {
+  // The name is letters and digits only, so the parser can only make text of it; a textarea's content is never markup.
+  const el = document.createElement('textarea');
+  el.innerHTML = `&${name};`;
+  return el.value === `&${name};` ? undefined : el.value;
+}
+
+/**
+ * A link destination as CommonMark reads it, decoded in one pass from left to right: a backslash before ASCII punctuation is
+ * removed, and a character reference becomes its character. What one step produces is not read again, so `\&amp;` stays `&amp;`.
+ */
+export function decodeAddress(address: string): string {
+  return address.replace(ESCAPE, (all, punct?: string, hex?: string, dec?: string, name?: string) => {
+    if (punct !== undefined) return punct;
+    if (name !== undefined) return namedReference(name) ?? all;
+    const code = parseInt((hex ?? dec)!, hex !== undefined ? 16 : 10);
+    return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? '\ufffd' : String.fromCodePoint(code);
+  });
+}
+
+/**
+ * The attributes of a real link to `address`, or null when it stays text: only `http:`, `https:`, `mailto:` and a view of
+ * this interface (`#/…`) qualify. The address is decoded first (see `decodeAddress`) and then judged as the browser parses
+ * it, so an escape, a character reference, white space or a control character cannot hide another scheme. A page of this
+ * origin opens in the same tab; any other web page in a new one.
+ */
+export function linkAttributes(address: string): Record<string, string> | null {
+  const raw = decodeAddress(address.replace(/^<(.*)>$/s, '$1'));
+  let url: URL;
+  try {
+    url = new URL(raw, window.location.href);
+  } catch {
+    return null;
+  }
+  const view = raw.startsWith('#/');
+  if (!view && !['http:', 'https:', 'mailto:'].includes(url.protocol)) return null;
+  if (!view && !/^(https?|mailto):/i.test(raw)) return null;
+  const attrs: Record<string, string> = { href: url.href };
+  if (url.protocol !== 'mailto:' && url.origin !== window.location.origin) {
+    attrs.target = '_blank';
+    attrs.rel = 'noopener noreferrer';
+  }
+  return attrs;
+}
+
 interface Built {
   all: DecorationSet;
   atomic: DecorationSet;
@@ -77,6 +134,7 @@ function build(view: EditorView): Built {
 
   // A read-only view has no caret to reveal anything.
   const editable = state.facet(EditorView.editable);
+  const real = state.facet(realLinks);
   const touches = (a: number, b: number) => editable && state.selection.ranges.some((r) => r.from <= b && r.to >= a);
   const hide = (a: number, b: number, deco: Decoration = HIDDEN) => {
     // A replaced range may not contain a line break when it comes from a plugin.
@@ -152,7 +210,14 @@ function build(view: EditorView): Built {
             }
             return false;
           }
-          out.push(Decoration.mark({ class: 'cm-link', attributes: { 'data-href': doc.sliceString(url.from, url.to) } }).range(lm[0].to, lm[1].from));
+          const address = doc.sliceString(url.from, url.to);
+          const anchor = real ? linkAttributes(address) : null;
+          out.push(
+            (anchor === null
+              ? Decoration.mark({ class: 'cm-link', attributes: { 'data-href': address } })
+              : Decoration.mark({ tagName: 'a', class: 'cm-link', attributes: { ...anchor, 'data-href': address } })
+            ).range(lm[0].to, lm[1].from),
+          );
           if (!touches(n.from, n.to)) {
             hide(n.from, lm[0].to);
             hide(lm[1].from, n.to);
@@ -263,7 +328,10 @@ function linkClicks(open: (href: string) => void): Extension {
   return EditorView.domEventHandlers({
     click(e) {
       if (!(e.ctrlKey || e.metaKey) || !(e.target instanceof HTMLElement)) return false;
-      const href = e.target.closest<HTMLElement>('.cm-link')?.dataset.href;
+      const link = e.target.closest<HTMLElement>('.cm-link');
+      // A real link is the browser's to open.
+      if (link instanceof HTMLAnchorElement && link.hasAttribute('href')) return false;
+      const href = link?.dataset.href;
       if (href === undefined || !/^(https?:|mailto:)/i.test(href)) return false;
       e.preventDefault();
       open(href);

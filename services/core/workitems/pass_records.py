@@ -273,8 +273,13 @@ def start_pass(task_id, agent_id: str, body: dict):
         record = PassRecord.objects.create(**fields, evidence=evidence, outcome=PassRecord.REFUSED,
                                            started_at=now, ended_at=now)
         append_comment(task.id, audit_story.ACTOR, _refusal_comment(evidence))
-        _transition_status_core(task.id, 'cancelled', actor=audit_story.ACTOR)
+        # The next pass task comes before the cancel: the cancel's status
+        # change runs the run report check (Build Cost Telemetry REQ-05), which
+        # would otherwise find every subtask ended and report a story whose
+        # audit goes on. The `Refused` record above must stay before the
+        # cancel, or the hook after the cancel would add a second next task.
         next_task = audit_story.create_next_pass_task(story)
+        _transition_status_core(task.id, 'cancelled', actor=audit_story.ACTOR)
         return Refusal(record=record, evidence=evidence, next_task_id=str(next_task.id) if next_task else None)
 
     # Step 7.

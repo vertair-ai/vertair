@@ -194,15 +194,16 @@ function checkSubtaskDeclarations(data, errors, path) {
 // the entry is already durably on the stream. `undefined` is the plain-progress
 // path and is not in this list because absence is not a value.
 //
-// The last six are PM Agents' (PM Agents REQ-12, REQ-14, REQ-15, REQ-17,
-// REQ-25; `create_link`, Shovel Ready Audit Story REQ-01). The gateway carries them out only for a PM Agent task and reports
+// The last seven are PM Agents' (PM Agents REQ-12, REQ-14, REQ-15, REQ-17,
+// REQ-25; `create_link`, Shovel Ready Audit Story REQ-01; `create_approval`,
+// Decision and Approval Types REQ-06). The gateway carries them out only for a PM Agent task and reports
 // them as unsupported from any other; that is decided by the work item's
 // current assignee, which this tool cannot see, so here they are checked for
 // their fields alone.
 const ROUTED_OPERATIONS = [
   'comment', 'reassign', 'create_subtask',
   'create_work_item', 'add_artifact_link', 'create_person_task', 'record_decision', 'update_open_decision',
-  'create_link',
+  'create_link', 'create_approval',
 ];
 
 // The statuses `gateway.js`'s `handleCreateWorkItem` accepts, and the fields of
@@ -328,6 +329,10 @@ function checkOperationFields(payload, errors) {
     if (operation === 'create_link') required(['fromWorkItemId', 'toWorkItemId', 'linkType'], operation);
 
     if (operation === 'add_artifact_link') required(['workItemId', 'artifactId'], operation);
+
+    if (operation === 'create_approval') {
+      required(['assigneeUser', 'artifactId', 'displayName', 'allows', 'doesNotAllow'], operation);
+    }
 
     if (operation === 'create_person_task') {
       required(['assigneeUser', 'parentId', 'displayName', 'description'], operation);

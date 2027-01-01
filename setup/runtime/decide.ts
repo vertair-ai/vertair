@@ -10,10 +10,13 @@
 // started before the turn with the request and ended with the result, so
 // both are readable through Core's API.
 import fs from 'node:fs';
+import { endStepRetrying } from './core-client.ts';
 import { BINDING_TABLES } from './launch.ts';
 import type { Launch } from './launch.ts';
 import { runStructuredTurn } from './prompt-side.ts';
+import { limitDetail, stepTokens } from './prompt-side.ts';
 import type { TurnEnv } from './prompt-side.ts';
+import type { TurnResult } from './turn.ts';
 
 export interface DecisionRequest {
   // What is to be decided, given to the model as the turn's prompt.
@@ -40,6 +43,15 @@ export interface DecideContext {
   agentId: string;
   // The model the thread's agent runs, for a request that names none.
   model: string;
+  // Told of a decision turn that stopped at a usage limit, so that a handler
+  // that then throws ends its step `limited` (Quota-Aware Dispatch REQ-02).
+  onLimited?(result: TurnResult): void;
+  // The session the agent's side runs in when the decision starts, or
+  // undefined outside a session (Build Cost Telemetry REQ-02): its step
+  // carries it, so that the session's total includes the decision's counts.
+  // A context without it, as a decider made outside a thread's state, is
+  // outside a session.
+  session?(): string | undefined;
 }
 
 export function decider(ctx: DecideContext) {
@@ -51,22 +63,38 @@ export function decider(ctx: DecideContext) {
     const launch: Launch = {
       prompt: '', args: [], env: { VERTAIR_AGENT_ID: ctx.agentId }, agentId: ctx.agentId, model,
       tools: [], skills: [], maxSteps: null, maxSessionTurns: null, pin: null,
+      ...(ctx.env.output ? { output: ctx.env.output } : {}),
     };
     const recorded = { prompt: request.prompt, schema: request.schema, model };
-    const record = await ctx.env.core.startStep(ctx.threadId, { detail: { kind: 'decision', request: recorded } });
+    // No messageId: Core refuses a second step for the same message.
+    const session = ctx.session?.();
+    const record = await ctx.env.core.startStep(ctx.threadId, {
+      ...(session ? { session } : {}), detail: { kind: 'decision', request: recorded },
+    });
     const ran = await runStructuredTurn(ctx.env, {
       launch, prompt: request.prompt, schema: request.schema, threadId: ctx.threadId, contextId: ctx.contextId,
       outputName: record.id,
     });
+    if (!ran.ok && ran.result.outcome === 'limited') {
+      // Quota-Aware Dispatch REQ-02: the decision's own step ends `limited`,
+      // with its reset time.
+      const limit = limitDetail(ran.result, Date.now(), ctx.env.timings.limitWaitMs);
+      await endStepRetrying(ctx.env.core, ctx.threadId, record.id, {
+        outcome: 'limited', detail: { kind: 'decision', request: recorded, ...limit }, tokens: stepTokens([ran.result.tokens]),
+      }, ctx.env.timings.stepEndRetryMs);
+      ctx.onLimited?.(ran.result);
+      throw new Error('decide() failed: limited');
+    }
     if (!ran.ok) {
-      await ctx.env.core.endStep(ctx.threadId, record.id, {
+      await endStepRetrying(ctx.env.core, ctx.threadId, record.id, {
         outcome: 'failed', detail: { kind: 'decision', request: recorded, reason: ran.result.reason, diagnostic: ran.result.diagnostic },
-      });
+        tokens: stepTokens([ran.result.tokens]),
+      }, ctx.env.timings.stepEndRetryMs);
       throw new Error(`decide() failed: ${ran.result.reason || ran.result.outcome}`);
     }
-    await ctx.env.core.endStep(ctx.threadId, record.id, {
-      outcome: 'completed', detail: { kind: 'decision', request: recorded, result: ran.answer },
-    });
+    await endStepRetrying(ctx.env.core, ctx.threadId, record.id, {
+      outcome: 'completed', detail: { kind: 'decision', request: recorded, result: ran.answer }, tokens: stepTokens([ran.result.tokens]),
+    }, ctx.env.timings.stepEndRetryMs);
     return ran.answer;
   };
 }

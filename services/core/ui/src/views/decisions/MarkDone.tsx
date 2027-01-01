@@ -3,6 +3,7 @@ import { button } from '../../components/WorkItemModal';
 import { ApiError, GateError } from '../../platform/api';
 import { markDecisionDone, type Decision } from '../../platform/decisions';
 import { refusalText } from '../../platform/library';
+import { useSendFocus } from '../../components/useSendFocus';
 import { namedOption, ownAnswer, readOptions, withoutMarkers, type Option } from './optionsTable';
 
 const NO_REPLY = 'No reply arrived, so the decision may not have been closed. Refresh to see what Core holds now.';
@@ -51,6 +52,8 @@ export function MarkDone({
     live.current = true;
     return () => void (live.current = false);
   }, []);
+  const doneButton = useRef<HTMLButtonElement>(null);
+  useSendFocus(refusal, sending, doneButton);
 
   if (!canMarkDone(decision, username, closed, options)) return null;
 
@@ -72,7 +75,7 @@ export function MarkDone({
 
   return (
     <div data-slot="mark-done" className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <button type="button" onClick={() => void close()} disabled={sending} className={button}>
+      <button ref={doneButton} type="button" onClick={() => void close()} disabled={sending} className={button}>
         Mark done
       </button>
       {refusal !== null && (

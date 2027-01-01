@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { readWorkItem, type WorkItemDetail } from '../platform/workItems';
 import { mockApi, type Recorded } from '../testing/mockApi';
-import { agentSentence, ItemChange, ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT, LOST_TEXT, LOST_UNREAD_TEXT } from './ItemChange';
+import { agentSentence, ItemChange, ItemFeature, ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT, LOST_TEXT, LOST_UNREAD_TEXT } from './ItemChange';
 
 /** Act on a Work Item REQ-08 (the status and assignee control), REQ-04, REQ-09 and REQ-10, with canned answers in the shapes of Core's. */
 
@@ -342,5 +342,163 @@ describe('agentSentence', () => {
     ['a new item at proposed', v(null, null), v('proposed', 'coder')],
   ])('no sentence for %s', (_case, present, chosen) => {
     expect(agentSentence(present, chosen)).toBeNull();
+  });
+});
+
+describe('a long title in a list', () => {
+  it('keeps the status, agent and person lists, their labels and their fieldset no wider than the modal', () => {
+    setup(item());
+    for (const name of ['Status', 'Agent', 'Person']) {
+      expect(box(name)).toHaveClass('max-w-full');
+      expect(box(name).closest('label')).toHaveClass('min-w-0', 'max-w-full');
+      expect(box(name).closest('fieldset')).toHaveClass('min-w-0');
+    }
+  });
+
+  it('keeps the feature list, its label and its fieldset no wider than the modal', async () => {
+    mockApi();
+    const user = userEvent.setup();
+    render(<ItemFeature item={item({ type: 'story' })} onChanged={() => {}} onReread={() => {}} />);
+    await user.click(screen.getByRole('button', { name: 'Change feature' }));
+    expect(box('Feature')).toHaveClass('max-w-full');
+    expect(box('Feature').closest('label')).toHaveClass('min-w-0', 'max-w-full');
+    expect(box('Feature').closest('fieldset')).toHaveClass('min-w-0');
+  });
+});
+
+describe('the keyboard focus of "Change feature"', () => {
+  const FEATURE = { id: '9c0d1e2f-3a4b-4c5d-8e6f-7a8b9c0d1e2f', name: 'Orders survive a restart' };
+
+  /** The row inside a stand-in for the modal, over a stand-in for Core whose answer to the change is `answer`. */
+  function featureSetup(answer: WorkItemDetail) {
+    const api = mockApi();
+    api.on((req) => (req.path === `/api/work-items/${ID}/change` ? { status: 200, body: answer } : undefined));
+    function Harness() {
+      const [shown, setShown] = useState(item({ type: 'story', feature: FEATURE }));
+      return (
+        <div role="dialog" aria-label="Work item" tabIndex={-1}>
+          <ItemFeature item={shown} onChanged={setShown} onReread={() => {}} />
+        </div>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    return { user };
+  }
+
+  const change = () => screen.getByRole('button', { name: 'Change feature' });
+
+  it('gives the focus to the select "Feature" when the form opens', async () => {
+    const { user } = featureSetup(item({ type: 'story' }));
+    await user.click(change());
+    expect(box('Feature')).toHaveFocus();
+  });
+
+  it('gives the focus back to "Change feature" after Cancel', async () => {
+    const { user } = featureSetup(item({ type: 'story' }));
+    await user.click(change());
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(change()).toHaveFocus();
+  });
+
+  it('gives the focus back to "Change feature" after a successful save', async () => {
+    const { user } = featureSetup(item({ type: 'story', feature: null }));
+    await user.click(change());
+    await user.selectOptions(box('Feature'), 'No feature');
+    await user.click(save());
+    await waitFor(() => expect(change()).toHaveFocus());
+  });
+
+  it('gives the focus to the modal when the button is not there after the save', async () => {
+    const { user } = featureSetup(item({ type: 'story', feature: null, choices: null }));
+    await user.click(change());
+    await user.selectOptions(box('Feature'), 'No feature');
+    await user.click(save());
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Work item' })).toHaveFocus());
+    expect(screen.queryByRole('button', { name: 'Change feature' })).toBeNull();
+  });
+});
+
+// The Save buttons are disabled, with their fieldset, while the request runs, and a browser then gives the focus to the page's body.
+describe('the keyboard focus after a refused or lost change', () => {
+  const FEATURE = { id: '9c0d1e2f-3a4b-4c5d-8e6f-7a8b9c0d1e2f', name: 'Orders survive a restart' };
+  const refusal = (): Answer => ({ status: 409, body: { error: 'WRITE_GATE_REJECTED', message: 'The gate refused the change.' } });
+  const lost = (): Answer => {
+    throw new TypeError('Failed to fetch');
+  };
+  const blurred = (answer: () => Answer) => () => {
+    // jsdom leaves the focus on a disabled button; a browser does not.
+    (document.activeElement as HTMLElement).blur();
+    return answer();
+  };
+
+  it.each([
+    ['a refusal', refusal],
+    ['a lost answer', lost],
+  ])('after %s the focus is on "Save" of the status and assignees again', async (_, answer) => {
+    const { user } = setup(item(), blurred(answer));
+    await user.selectOptions(box('Status'), 'cancelled');
+    await user.click(save());
+    await screen.findByRole('alert');
+    await waitFor(() => expect(save()).toHaveFocus());
+  });
+
+  it('a person who moved to another control while the change was sent keeps the focus there', async () => {
+    const { user } = setup(item(), () => {
+      box('Agent').focus();
+      return refusal();
+    });
+    await user.selectOptions(box('Status'), 'cancelled');
+    await user.click(save());
+    await screen.findByRole('alert');
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(box('Agent')).toHaveFocus();
+  });
+
+  /** The feature row inside a stand-in for the modal, over a stand-in for Core whose answer to the change is `answer`. */
+  function featureSetup(answer: () => Answer) {
+    const api = mockApi();
+    const first = item({ type: 'story', feature: FEATURE });
+    api.on((req) => {
+      if (req.path === `/api/work-items/${ID}` && req.method === 'GET') return { status: 200, body: first };
+      if (req.path === `/api/work-items/${ID}/change`) return answer();
+      return undefined;
+    });
+    function Harness() {
+      const [shown, setShown] = useState(first);
+      return (
+        <div role="dialog" aria-label="Work item" tabIndex={-1}>
+          <ItemFeature item={shown} onChanged={setShown} onReread={async () => setShown(await readWorkItem(ID))} />
+        </div>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    return { user };
+  }
+
+  it.each([
+    ['a refusal', refusal],
+    ['a lost answer', lost],
+  ])('after %s the focus is on "Save" of the feature again', async (_, answer) => {
+    const { user } = featureSetup(blurred(answer));
+    await user.click(screen.getByRole('button', { name: 'Change feature' }));
+    await user.selectOptions(box('Feature'), 'No feature');
+    await user.click(save());
+    await screen.findByRole('alert');
+    await waitFor(() => expect(save()).toHaveFocus());
+  });
+
+  it('a person who moved to Cancel while the feature was sent keeps the focus there', async () => {
+    const { user } = featureSetup(() => {
+      screen.getByRole('button', { name: 'Cancel' }).focus();
+      return refusal();
+    });
+    await user.click(screen.getByRole('button', { name: 'Change feature' }));
+    await user.selectOptions(box('Feature'), 'No feature');
+    await user.click(save());
+    await screen.findByRole('alert');
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
   });
 });

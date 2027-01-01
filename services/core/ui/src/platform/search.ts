@@ -12,6 +12,8 @@ export interface ItemResult {
   type: string;
   status: string;
   project: string;
+  /** The decision's number; absent from an older Core, and null for an item that has none. */
+  decisionNumber?: number | null;
   matched: Matched;
 }
 

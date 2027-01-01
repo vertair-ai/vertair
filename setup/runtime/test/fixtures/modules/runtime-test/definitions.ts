@@ -50,6 +50,23 @@ export const agents = {
   'decide-agent': handlerAgent('decide-agent', 'decide_turn'),
   'values-agent': handlerAgent('values-agent', 'values_turn'),
   'throwing-agent': handlerAgent('throwing-agent', 'throwing_turn'),
+  // Quota-Aware Dispatch REQ-02: a handler that throws after its harness
+  // turn, and a parent whose subagent runs one harness turn.
+  'late-throwing-agent': handlerAgent('late-throwing-agent', 'harness_then_throw'),
+  'limit-parent-agent': promptAgent('limit-parent-agent', 'turn', {
+    stopOnResponse: true,
+    subagents: [{ agent: 'limit-child-agent', as: 'limited-helper' }],
+  }),
+  'limit-child-agent': handlerAgent('limit-child-agent', 'harness_turn'),
+  // Build Cost Telemetry REQ-02: a handler that runs the turns, decisions and
+  // throw its message lists.
+  'listed-turns-agent': handlerAgent('listed-turns-agent', 'listed_turns'),
+  // Build Cost Telemetry REQ-02: a parent whose subagent runs the turns and
+  // decisions its message lists.
+  'decide-parent-agent': promptAgent('decide-parent-agent', 'turn', {
+    stopOnResponse: true,
+    subagents: [{ agent: 'listed-turns-agent', as: 'decider' }],
+  }),
 };
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -110,6 +127,33 @@ export const handlers = {
       }
       await state.setValue('__read', read.length ? read : null);
       state.execution.respond({ text: JSON.stringify(read) });
+    },
+  }),
+  // One harness turn, then a throw (Quota-Aware Dispatch REQ-02).
+  harness_then_throw: defineHandler({
+    description: 'Runs one harness turn, then throws.',
+    async execute(state) {
+      await state.execution.runHarnessTurn();
+      throw new Error('the handler threw after its turn');
+    },
+  }),
+  // The message's `RUN <what>...` line, in its order (Build Cost Telemetry
+  // REQ-02): `turn`, `decide` or `throw`; `caught`, a decision whose failure
+  // the handler catches; `open`, a decision the handler starts and does not
+  // wait for, so that it is still open when the handler returns.
+  listed_turns: defineHandler({
+    description: 'Runs the harness turns and decisions its message lists.',
+    async execute(state, message) {
+      for (const what of /^RUN (.*)$/m.exec(message.text)![1].split(' ')) {
+        if (what === 'turn') await state.execution.runHarnessTurn();
+        else if (what === 'decide') await state.decide({ prompt: 'DECIDE listed', schema: DECISION });
+        else if (what === 'caught') await state.decide({ prompt: 'DECIDE listed', schema: DECISION }).catch(() => null);
+        else if (what === 'open') {
+          state.decide({ prompt: 'DECIDE listed', schema: DECISION }).catch(() => null);
+          // Long enough for the decision's step to start.
+          await sleep(300);
+        } else throw new Error('the handler threw as listed');
+      }
     },
   }),
   throwing_turn: defineHandler({

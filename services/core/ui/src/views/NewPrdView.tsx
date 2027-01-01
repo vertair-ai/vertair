@@ -4,6 +4,7 @@ import { refusalText } from '../platform/library';
 import { newRequestId, proposedFolder, readPrdRequestProjects, requestPrd, type PrdRequestProject } from '../platform/prdRequests';
 import type { Route } from '../route';
 import { button } from '../components/WorkItemModal';
+import { useSendFocus } from '../components/useSendFocus';
 
 type NewPrdRoute = Extract<Route, { view: 'new-prd' }>;
 
@@ -34,6 +35,8 @@ export function NewPrdView({ route, go }: { route: NewPrdRoute; go: (next: Route
   // A ref as well as the state, so that a second submit before the re-render sends nothing.
   const busy = useRef(false);
   const live = useRef(true);
+  const sendButton = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, sendButton);
   useEffect(() => {
     live.current = true;
     return () => void (live.current = false);
@@ -138,7 +141,7 @@ export function NewPrdView({ route, go }: { route: NewPrdRoute; go: (next: Route
           </div>
           {refused === null && (
             <div>
-              <button type="submit" disabled={sending || blank} className={button}>
+              <button ref={sendButton} type="submit" disabled={sending || blank} className={button}>
                 Save
               </button>
             </div>

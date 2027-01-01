@@ -52,22 +52,29 @@ interface Binary {
   bytes: Uint8Array;
 }
 
-function findFile(tree: TreeEntry[], ref: string): Extract<TreeEntry, { type: 'file' }> | null {
+function findFile(tree: TreeEntry[], matches: (file: Extract<TreeEntry, { type: 'file' }>) => boolean): Extract<TreeEntry, { type: 'file' }> | null {
   for (const e of tree) {
-    if (e.type === 'file' && e.ref === ref) return e;
+    if (e.type === 'file' && matches(e)) return e;
     if (e.type === 'directory') {
-      const hit = findFile(e.children, ref);
+      const hit = findFile(e.children, matches);
       if (hit !== null) return hit;
     }
   }
   return null;
 }
 
-/** Where `ref` lives in the listing; null when the listing does not hold it. */
+/**
+ * Where `ref` lives in the listing; null when the listing does not hold it. A library file is found by its path first,
+ * then by its id (the address a link to a document by id carries); the opened `ref` is then the file's path.
+ */
 function locate(listing: Listing, ref: string): Opened | null {
   for (const { repo, tree } of listing.git) {
-    const file = findFile(tree, ref);
+    const file = findFile(tree, (f) => f.ref === ref);
     if (file !== null) return { ref, id: file.id, repo, name: file.name };
+  }
+  for (const { repo, tree } of listing.git) {
+    const file = findFile(tree, (f) => f.id !== null && f.id === ref);
+    if (file !== null) return { ref: file.ref, id: file.id, repo, name: file.name };
   }
   const other = listing.artifacts.find((a) => a.id === ref);
   return other === undefined ? null : { ref, id: other.id, repo: null, name: other.originalFilename };
@@ -183,16 +190,16 @@ export function DocumentView({
         return;
       }
       try {
-        const { bytes, etag } = await readDocument(ref);
+        const { bytes, etag } = await readDocument(where.ref);
         const decoded = decodeText(bytes);
         if (activeId !== null) session.close(activeId);
         setError(null);
         setStatusRefusal(null);
         setOpened(where);
-        if (decoded === null) setBinary({ ref, name: where.name, bytes });
+        if (decoded === null) setBinary({ ref: where.ref, name: where.name, bytes });
         else {
           setBinary(null);
-          session.open({ name: where.name, path: ref, etag, text: decoded });
+          session.open({ name: where.name, path: where.ref, etag, text: decoded });
         }
         await refreshStatus(where.id);
       } catch (e) {
@@ -248,6 +255,8 @@ export function DocumentView({
   const shownRef = opened?.ref ?? null;
   useEffect(() => {
     if (openRef === undefined || openRef === shownRef) return;
+    // An address by id of the document already open is that document, not a new one.
+    if (shownRef !== null && listing !== null && locate(listing, openRef)?.ref === shownRef) return;
     let live = true;
     void (async () => {
       if (!(await confirmLeave())) {

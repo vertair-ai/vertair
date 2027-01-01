@@ -28,12 +28,15 @@
 // inbox then (the turn cap reached, a failed or cancelled turn) is kept on
 // the thread as a queued record before the session's report.
 import type { CoreClient } from './core-client.ts';
-import { CoreError } from './core-client.ts';
+import { endStepRetrying } from './core-client.ts';
 import { extractPrompt, readToolTable, sessionLaunch } from './launch.ts';
 import type { Launch } from './launch.ts';
 import { takeThreadLease } from './lease.ts';
 import type { LeaseTimings } from './lease.ts';
 import type { TurnResult } from './turn.ts';
+import type { OutputEntry } from './output.ts';
+import { limitDetail, zeroTokens } from './prompt-side.ts';
+import type { SideResult } from './prompt-side.ts';
 import { dispatchSide } from './subagents.ts';
 import type { RuntimeEnv } from './subagents.ts';
 
@@ -42,6 +45,9 @@ export interface LoopTimings extends LeaseTimings {
   cancelGraceMs: number;
   // How long after its first try a step's end is still sent again.
   stepEndRetryMs: number;
+  // The default wait after a limit stop that gave no usable reset time
+  // (Quota-Aware Dispatch REQ-03); 30 minutes when absent.
+  limitWaitMs?: number;
 }
 
 export interface LoopOptions {
@@ -57,6 +63,9 @@ export interface LoopOptions {
   // What the start-up sweep could not confirm about the end of an earlier
   // runtime's turn on this thread, for the diagnostic of its lost session.
   unconfirmed?(threadId: string): string | null;
+  // The binding's output entry. Absent, each launch reads tables.json; only
+  // tests set it (test/loop-driver.ts).
+  output?: OutputEntry;
 }
 
 // One turn's input: the prompt and the message it answers.
@@ -68,7 +77,7 @@ interface TurnInput {
 interface Side {
   kind: string;
   name: string;
-  run(input: TurnInput, step: any, onStart: (turn: { cancel(reason: string): void }) => void): Promise<TurnResult>;
+  run(input: TurnInput, step: any, onStart: (turn: { cancel(reason: string): void }) => void): Promise<SideResult>;
 }
 
 interface Session {
@@ -77,11 +86,8 @@ interface Session {
 
 const STOP_TURN_CAP = 'turn-cap';
 const STOP_WALL_CAP = 'wall-clock-cap';
-
-// The time between two tries to record a step's end.
-const STEP_END_PAUSE_MS = 1000;
-
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+// The note of a step whose turn ended with no final text that could be read.
+const NO_FINAL_TEXT = 'the turn ended without a final text that could be read from its output, so its step records an empty text';
 
 // The report's messageId for a session: fixed, so a repeated report is one
 // the gateway has already applied.
@@ -112,6 +118,7 @@ export function createLoop(options: LoopOptions) {
   function selectSide(launch: Launch, envelope: any): Side {
     const env: RuntimeEnv = {
       core, project, redisHost: options.redisHost, token: options.token, holder: options.holder, timings,
+      ...(options.output ? { output: options.output } : {}),
       inject(threadId, message) {
         const state = sessions.get(threadId);
         if (!state) return false;
@@ -132,7 +139,7 @@ export function createLoop(options: LoopOptions) {
         try {
           chosen = await resolved;
         } catch (err: any) {
-          return { outcome: 'failed', reason: 'modules_unreadable', diagnostic: err.message, output: '' };
+          return { outcome: 'failed', reason: 'modules_unreadable', diagnostic: err.message, output: '', tokens: zeroTokens() };
         }
         side.kind = chosen.kind;
         side.name = chosen.name;
@@ -143,9 +150,13 @@ export function createLoop(options: LoopOptions) {
   }
   // ---------------------------------------------------------------------
 
-  async function publish(envelope: any, session: string, outcome: string, reason?: string, diagnostic?: string) {
+  async function publish(envelope: any, session: string, outcome: string, reason?: string, diagnostic?: string, resetAt?: string) {
     if (outcome === 'completed') {
       await options.report(envelope, { status: 'completed' }, reportId(session));
+    } else if (outcome === 'limited') {
+      // Quota-Aware Dispatch REQ-03: the limit report carries the reset time
+      // its step has stored.
+      await options.report(envelope, { status: 'limited', resetAt }, reportId(session));
     } else if (outcome === 'failed') {
       await options.report(envelope, { status: 'failed', reason, diagnostic }, reportId(session));
     }
@@ -154,32 +165,11 @@ export function createLoop(options: LoopOptions) {
   // A step's outcome as the work item's report sees it: a turn cancelled by
   // its wall-clock cap, or one whose lease was lost, fails the dispatch; a
   // turn cancelled because its work item was cancelled reports nothing.
-  function reported(result: TurnResult): { outcome: string; reason?: string; diagnostic?: string } {
+  function reported(result: SideResult): { outcome: string; reason?: string; diagnostic?: string } {
     if (result.outcome === 'cancelled' && result.reason !== 'cancelled') {
       return { outcome: 'failed', reason: result.reason, diagnostic: result.diagnostic };
     }
     return { outcome: result.outcome, reason: result.reason, diagnostic: result.diagnostic };
-  }
-
-  // Records a step's end. When Core cannot be reached or answers a 5xx, the
-  // end is sent again for a bounded time, so a short outage does not turn a
-  // finished turn into an interrupted one (Concurrent Sessions REQ-09). The
-  // caller still holds the thread's lease, whose renewals go on meanwhile.
-  async function endStep(threadId: string, stepId: string, record: Record<string, unknown>) {
-    const deadline = Date.now() + timings.stepEndRetryMs;
-    for (;;) {
-      try {
-        return await core.endStep(threadId, stepId, record);
-      } catch (err: any) {
-        // The step's end is already recorded: an earlier end stands, which may
-        // be this one, whose answer was lost.
-        if (err instanceof CoreError && err.status === 409 && err.code === 'step-ended') return err.body?.step;
-        if (err instanceof CoreError && err.status >= 400 && err.status < 500) throw err;
-        if (Date.now() + STEP_END_PAUSE_MS > deadline) throw err;
-        console.error(`[runtime] Could not record the end of step ${stepId} on ${threadId}, trying again: ${err.message}`);
-        await sleep(STEP_END_PAUSE_MS);
-      }
-    }
   }
 
   // Ends every step of a thread that has no end, whatever its session
@@ -187,7 +177,8 @@ export function createLoop(options: LoopOptions) {
   // this dispatch runs anything, so the runtime that started them is gone.
   async function endOpenSteps(threadId: string, steps: any[], diagnostic: string) {
     for (const step of steps.filter(s => !s.endedAt)) {
-      await endStep(threadId, step.id, { outcome: 'failed', detail: { ...(step.detail || {}), reason: 'interrupted', diagnostic } });
+      // Its counts are unknown: the turn it ran was cut off.
+      await endStepRetrying(core, threadId, step.id, { outcome: 'failed', detail: { ...(step.detail || {}), reason: 'interrupted', diagnostic }, tokens: null }, timings.stepEndRetryMs);
     }
   }
 
@@ -204,7 +195,13 @@ export function createLoop(options: LoopOptions) {
     // Once a later session has a step on the thread, the item's status is that
     // session's to report: this one's interruption is recorded, not reported.
     const superseded = all.some((s: any) => s.session && s.session !== session && s.seq > steps[0]?.seq);
-    if (steps.some((s: any) => !s.endedAt)) {
+    // The session's own turns are its steps whose detail holds `turn`. A
+    // decision's step carries the session too (Build Cost Telemetry REQ-02),
+    // and it can end after the turn that made it, or stay open after its
+    // turn ended: the session's outcome is its last turn's, and a decision
+    // left open does not make a completed session an interrupted one.
+    const turns = steps.filter((s: any) => s.detail && typeof s.detail === 'object' && 'turn' in s.detail);
+    if (turns.some((s: any) => !s.endedAt)) {
       // REQ-13: a step whose start is recorded and whose end is not was cut
       // off by a crash. It is reported failed once and is not run again.
       console.error(`[runtime] Session ${session} on ${envelope.taskId} was interrupted; ${superseded ? 'a later session ran, so it is not reported' : 'reporting it failed'}, not running it again`);
@@ -214,13 +211,14 @@ export function createLoop(options: LoopOptions) {
     }
     await endOpenSteps(envelope.taskId, all, diagnostic);
     // REQ-04: a duplicate delivery runs no second step.
-    const last = steps[steps.length - 1];
+    const last = turns[turns.length - 1];
     console.log(`[runtime] ${envelope.messageId} on ${envelope.taskId} already ran; not running it again`);
     if (last) {
       const detail = last.detail || {};
       if (superseded && detail.reason === 'interrupted') return;
       const outcome = last.outcome === 'cancelled' && detail.reason !== 'cancelled' ? 'failed' : last.outcome;
-      await publish(envelope, session, outcome, detail.reason, detail.diagnostic);
+      // A limited step's report repeats its stored reset time (REQ-03).
+      await publish(envelope, session, outcome, detail.reason, detail.diagnostic, detail.resetAt);
     }
   }
 
@@ -237,7 +235,7 @@ export function createLoop(options: LoopOptions) {
   async function keepQueued(threadId: string, session: string, messages: any[]) {
     for (const message of messages) {
       const step = await core.startStep(threadId, { messages: [message], detail: { kind: 'queued', session } });
-      await core.endStep(threadId, step.id, { outcome: 'completed' });
+      await core.endStep(threadId, step.id, { outcome: 'completed', tokens: zeroTokens() });
     }
   }
 
@@ -255,11 +253,11 @@ export function createLoop(options: LoopOptions) {
       } catch (err: any) {
         throw Object.assign(new Error(`the binding's tables cannot be read: ${err.message}`), { reason: 'binding_tables_unreadable' });
       }
-      launch = sessionLaunch(dispatchPrompt, toolTable);
+      launch = sessionLaunch(dispatchPrompt, toolTable, options.output);
     } catch (err: any) {
       const reason = err.reason || 'invalid_message';
       console.error(`[runtime] Dispatch ${session} on ${threadId} is unusable: ${err.message}`);
-      await endStep(threadId, first.id, { outcome: 'failed', detail: { turn: 1, reason, diagnostic: err.message } });
+      await endStepRetrying(core, threadId, first.id, { outcome: 'failed', detail: { turn: 1, reason, diagnostic: err.message }, tokens: zeroTokens() }, timings.stepEndRetryMs);
       await publish(envelope, session, 'failed', reason, err.message);
       return;
     }
@@ -291,6 +289,11 @@ export function createLoop(options: LoopOptions) {
         } else if (result.outcome === 'cancelled' && result.reason === 'timeout') {
           stop = STOP_WALL_CAP;
         }
+        // Quota-Aware Dispatch REQ-03: a limited step stores its reset time,
+        // in UTC, before the report.
+        const limit = result.outcome === 'limited' ? limitDetail(result, Date.now(), timings.limitWaitMs) : null;
+        // The agent's text is its final text, read from the structured
+        // output (Quota-Aware Dispatch REQ-01): no event reaches the step.
         const end: Record<string, unknown> = {
           outcome: result.outcome,
           messages: [...answering, { role: 'agent', text: result.output }],
@@ -301,12 +304,18 @@ export function createLoop(options: LoopOptions) {
             args: launch.args,
             ...(result.reason ? { reason: result.reason } : {}),
             ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
+            // Quota-Aware Dispatch REQ-01: an output with no readable final
+            // text changes no outcome; the step says so.
+            ...(result.outcome === 'completed' && result.textUnread ? { note: NO_FINAL_TEXT } : {}),
             ...(stop === STOP_TURN_CAP ? { pending: state.inbox.length } : {}),
+            ...(limit ?? {}),
           },
         };
         if (stop) end.stop = stop;
+        // Build Cost Telemetry REQ-02: the step's counts, as its side gave them.
+        end.tokens = result.tokens;
         // CP-02: the step's records are persisted before the session advances.
-        await endStep(threadId, step.id, end);
+        await endStepRetrying(core, threadId, step.id, end, timings.stepEndRetryMs);
 
         if (!next) {
           // The session ends: what its inbox holds now, including a message
@@ -314,7 +323,7 @@ export function createLoop(options: LoopOptions) {
           // thread before the report.
           await keepQueued(threadId, session, closeSession(threadId, state));
           const { outcome, reason, diagnostic } = reported(result);
-          await publish(envelope, session, outcome, reason, diagnostic);
+          await publish(envelope, session, outcome, reason, diagnostic, limit?.resetAt);
           return;
         }
         turn += 1;

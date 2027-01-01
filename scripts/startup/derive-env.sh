@@ -47,6 +47,15 @@
 #     answers on loopback only. validate-env.sh has already refused a value
 #     Core or Docker could not use.
 #
+#     It also carries the install's own version and the project whose
+#     releases this install runs (Feature View REQ-10), both read by
+#     core/settings.py. VERTAIR_RELEASE is written every run: the newest
+#     version tag the running checkout contains, read by `git describe` with
+#     the same safe.directory option as start-memory.sh. It is written empty
+#     when there is no such tag, no Git folder or no git, and the start goes
+#     on. VERTAIR_RELEASES_PROJECT is the operator's setting, copied only
+#     when set, as CORE_TRUSTED_PROXIES is.
+#
 #   services/memory/.env — generated in full, every run, like the core
 #     service's. Memory's database credential and Django secret key are its
 #     own (Durable Agent Session Record REQ-02): the platform .env's
@@ -207,6 +216,15 @@ for project_src in "$VERTAIR_ROOT"/projects/*/src; do
   fi
 done
 
+# The newest version tag the running checkout contains (Feature View REQ-10),
+# or empty when there is none, the root is no Git folder, or git is missing.
+# Never a reason to stop the start.
+VERTAIR_RELEASE=""
+if command -v git >/dev/null 2>&1; then
+  VERTAIR_RELEASE="$(git --no-optional-locks -c "safe.directory=$VERTAIR_ROOT" -C "$VERTAIR_ROOT" \
+    describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null)" || VERTAIR_RELEASE=""
+fi
+
 WIS_ENV="$WIS_DIR/.env"
 WIS_TMP="$(mktemp)"
 {
@@ -235,6 +253,10 @@ WIS_TMP="$(mktemp)"
   fi
   if core_publish_address="$(env_file_get "$VERTAIR_ENV_FILE" CORE_PUBLISH_ADDRESS)" && [[ -n "$core_publish_address" ]]; then
     printf '%s=%s\n' CORE_PUBLISH_ADDRESS "$core_publish_address"
+  fi
+  printf '%s=%s\n' VERTAIR_RELEASE "$VERTAIR_RELEASE"
+  if vertair_releases_project="$(env_file_get "$VERTAIR_ENV_FILE" VERTAIR_RELEASES_PROJECT)" && [[ -n "$vertair_releases_project" ]]; then
+    printf '%s=%s\n' VERTAIR_RELEASES_PROJECT "$vertair_releases_project"
   fi
   for jira_credential_var in "${JIRA_CREDENTIAL_VARS[@]}"; do
     if jira_credential_value="$(env_file_get "$VERTAIR_ENV_FILE" "$jira_credential_var")" && [[ -n "$jira_credential_value" ]]; then

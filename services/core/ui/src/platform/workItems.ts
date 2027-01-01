@@ -78,6 +78,24 @@ export interface WorkItemComment {
   created_at: string;
 }
 
+/** One token total as Core gives it (Build Cost Telemetry): five whole numbers. */
+export interface TokenTotal {
+  input: number;
+  output: number;
+  cacheWrite: number;
+  cacheRead: number;
+  /** How many steps did not report their counts. */
+  unknownSteps: number;
+}
+
+/** The item's token totals (Build Cost Telemetry REQ-04). `sessions` is a list that the UI does not show. */
+export interface WorkItemTokens {
+  sessions: unknown[];
+  item: TokenTotal;
+  /** The total with the subtasks for a story, null for any other item. */
+  story: TokenTotal | null;
+}
+
 /** One work item as GET /api/work-items/<id> returns it (Work Item Modal REQ-03). */
 export interface WorkItemDetail extends WorkItem {
   /** Null when the item was written with none. */
@@ -92,6 +110,13 @@ export interface WorkItemDetail extends WorkItem {
    * release gives no field, which counts as null.
    */
   prdReview?: PrdReview | null;
+  /**
+   * The approval of one version of one document (Decision and Approval Types REQ-11): set for an approval, null for any other
+   * item. Core older than this release gives no field, which counts as null.
+   */
+  approval?: Approval | null;
+  /** The item's token totals (Build Cost Telemetry REQ-04). Core older than this release gives no field, and the modal then shows no line. */
+  tokens?: WorkItemTokens;
   /**
    * The text of the item's last change, as Core gives it. A change request sends it back as it is, to the last digit
    * (Act on a Work Item REQ-04): a JavaScript `Date` loses digits, and Core then answers `ITEM_CHANGED`.
@@ -176,6 +201,8 @@ export interface WorkItemChange {
   /** The declared paths and services: entries that are not blank. An empty list clears the field. */
   writesFiles?: string[];
   writesServices?: string[];
+  /** The story's feature (Features View REQ-01): a Feature Specification's id, or null to remove the link; for a story only. */
+  feature?: string | null;
 }
 
 /** A new link (Act REQ-06): its type, this item's end of it, and the other item's id. */
@@ -195,13 +222,68 @@ export interface PrdReview {
   documents: { id: string; title: string; path: string; status: string | null }[];
   /** Whether the reader is the task's assignee, the task is open, and the draft is not running. */
   mayAct: boolean;
+  /**
+   * The request of a feature draft (Reshape Features REQ-07): null for the review of a PRD draft. Core older than this release
+   * gives no field, which counts as null.
+   */
+  reshape?: ReshapeReview | null;
 }
 
-/** What a person does with a review task (New PRD REQ-06). */
-export type ReviewAction = { action: 'finish' } | { action: 'send-back'; text: string };
+/** What Core says of a merge in its review (Reshape Features REQ-07). Paths are as the library shows them. */
+export interface ReshapeReview {
+  action: 'merge';
+  /** Each feature of the request, in its order. `document` is null for a feature without a document. */
+  features: { key: string; name: string; document: { id: string; path: string } | null }[];
+  /** Each old specification without numbered requirements, which Core did not compare. `id` is null when Core knows none. */
+  unnumbered: { id: string | null; path: string }[];
+  /** Each old requirement that the draft leaves out: the specification's path, the number (`REQ-03`), the reason and the passage. */
+  leftOut: { specification: string; requirement: string; reason: string; passage: string | null }[];
+  /** True when the reader may act and Core's checks of the acceptance find no refusal. */
+  mayAccept: boolean;
+  /** The sentence of the first refusal for a draft that is `done`, or null. */
+  problem: string | null;
+}
+
+/** The state of an approval (Decision and Approval Types REQ-11). */
+export type ApprovalState = 'open' | 'changed' | 'approved' | 'sent-back' | 'closed';
+
+/** What Core says of an approval (Decision and Approval Types REQ-11), word for word. */
+export interface Approval {
+  /** The artifact id, and the path at the request. */
+  document: { id: string; path: string };
+  /** Whether the document's file exists now. */
+  documentExists: boolean;
+  version: { commit: string; sha256: string };
+  allows: string;
+  doesNotAllow: string;
+  requestedBy: string;
+  requestedAt: string;
+  state: ApprovalState;
+  /** True only when the state is `open` and the caller is the assignee. */
+  mayApprove: boolean;
+  /** True only when the state is `open` or `changed` and the caller is the assignee. */
+  maySendBack: boolean;
+  answeredBy: string | null;
+  answeredAt: string | null;
+  sentence: string | null;
+}
+
+/** What the assignee answers to an approval (Decision and Approval Types REQ-08). */
+export type ApprovalAction = { action: 'approve' } | { action: 'send-back'; text: string };
 
 /**
- * Finishes a review or sends the draft back: `POST /api/work-items/<id>/review`. Resolves the review task as
+ * Approves or sends back an approval: `POST /api/work-items/<id>/approval`. Resolves the item as `GET /api/work-items/<id>` gives
+ * it. A refusal rejects with an ApiError whose message is Core's sentence.
+ */
+export function answerApproval(id: string, body: ApprovalAction): Promise<WorkItemDetail> {
+  return postJson<WorkItemDetail>(`/api/work-items/${encodeURIComponent(id)}/approval`, body);
+}
+
+/** What a person does with a review task (New PRD REQ-06; `accept` for a feature draft, Reshape Features REQ-07). */
+export type ReviewAction = { action: 'finish' } | { action: 'send-back'; text: string } | { action: 'accept' };
+
+/**
+ * Finishes a review, sends the draft back or accepts a feature draft: `POST /api/work-items/<id>/review`. Resolves the review task as
  * `GET /api/work-items/<id>` gives it. A refusal rejects with an ApiError whose message is Core's reason.
  */
 export function reviewWorkItem(id: string, body: ReviewAction): Promise<WorkItemDetail> {

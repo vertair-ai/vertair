@@ -136,4 +136,40 @@ describe('REQ-06: the card offers "Mark done"', () => {
     await user.click(await inCard().findByRole('button', { name: 'Mark done' }));
     expect(await screen.findByText(/No reply arrived, so the decision may not have been closed/)).toBeInTheDocument();
   });
+
+  it.each([
+    ['a refusal', () => ({ status: 409, body: { error: 'GATE', message: 'The project write gate is closed.' } })],
+    ['a lost answer', () => { throw new TypeError('Failed to fetch'); }],
+  ])('after %s the focus is on "Mark done" again, although a browser takes it from a disabled button', async (_, answer) => {
+    const { core, user } = setup(answered('d1', '2'));
+    await card();
+    core.first((req) => {
+      if (!req.path.endsWith('/done')) return undefined;
+      // jsdom leaves the focus on a disabled button; a browser does not.
+      (document.activeElement as HTMLElement).blur();
+      return answer();
+    });
+    await user.click(await inCard().findByRole('button', { name: 'Mark done' }));
+    const slot = document.querySelector<HTMLElement>('[data-slot="decision-card"] [data-slot="mark-done"]')!;
+    await within(slot).findByRole('alert');
+    await waitFor(() => expect(markDone()).toHaveFocus());
+  });
+
+  it('a person who moved to another control while "Mark done" ran keeps the focus there', async () => {
+    const { core, user } = setup(answered('d1', '2'));
+    const other = () => screen.getByRole('dialog').querySelector<HTMLElement>('button:not([disabled])')!;
+    await card();
+    core.first((req) => {
+      if (!req.path.endsWith('/done')) return undefined;
+      other().focus();
+      return { status: 409, body: { error: 'GATE', message: 'The project write gate is closed.' } };
+    });
+    const control = await inCard().findByRole('button', { name: 'Mark done' });
+    expect(other()).not.toBe(control);
+    await user.click(control);
+    const slot = document.querySelector<HTMLElement>('[data-slot="decision-card"] [data-slot="mark-done"]')!;
+    await within(slot).findByRole('alert');
+    await waitFor(() => expect(markDone()).toBeEnabled());
+    expect(other()).toHaveFocus();
+  });
 });

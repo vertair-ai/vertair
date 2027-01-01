@@ -30,22 +30,21 @@
 #   - pm-agents     — the PM Agents container (v8.0 Agent Document Access
 #                     REQ-01), from its own image (../pm-agents), the only
 #                     container outside Core that mounts the library
-#   - library-reconcile — `manage.py library_reconcile`: one loop with two
-#                     passes. The git pass (Agent Document Access REQ-19)
-#                     records a commit that reached the library's `main`
-#                     without Core's merge; the In Progress pass (Definition
-#                     Work Tracking REQ-14) sets a covered Feature
-#                     Specification In Progress, at least every 30 minutes
+#   - library-reconcile — `manage.py library_reconcile`: the git pass (Agent
+#                     Document Access REQ-19) records a commit that reached
+#                     the library's `main` without Core's merge. It sets no
+#                     status: only a person's start sets In Progress
+#                     (Definition Work Tracking REQ-14)
 #
 # The library (Agent Document Access REQ-01, REQ-02) is three volumes:
 #   - artifact-data — every artifact's file; `api` and `pm-agents` read-write,
 #                     `librarian` read-only, and nothing else
 #   - library-main  — the git portion's `main` checkout, seen at the fixed
 #                     subpath `git/` of the artifact root; `api` read-write,
-#                     `librarian`, `pm-agents` and `library-reconcile`
-#                     read-only
+#                     `librarian`, `pm-agents`, `library-reconcile` and
+#                     `consumers` read-only
 #   - library-work  — the git portion's single working tree; `api` and
-#                     `pm-agents` read-write
+#                     `pm-agents` read-write, `consumers` read-only
 name: vertair-core
 
 services:
@@ -201,11 +200,23 @@ services:
     container_name: core-consumers
     env_file: .env
     command: python manage.py run_consumers
+    environment:
+      # The library, where the command `createApproval` reads the version
+      # of a document (Decision and Approval Types REQ-06): the same two
+      # roots `api` states, at the mounts below.
+      - ARTIFACT_ROOT=/var/lib/vertair/artifacts
+      - LIBRARY_WORK_ROOT=/var/lib/vertair/library-work
     volumes:
       - ../scrummaster/registry:/app/config:ro
       # The installed agent modules, read-only, where every reader finds
       # them (Agent Discovery REQ-02): VERTAIR_MODULES_PATH defaults here.
       - ../../setup/modules:/agent-docs/modules:ro
+      # The library's git portion, READ-ONLY (Decision and Approval Types
+      # REQ-06): `main` at the subpath `api` sees it at, and the working
+      # tree. A request for an approval reads both and writes nothing to
+      # the library.
+      - library-main:/var/lib/vertair/artifacts/git:ro
+      - library-work:/var/lib/vertair/library-work:ro
     dns_search: .
     networks:
       - vertair
@@ -275,13 +286,11 @@ services:
         condition: service_started
 
   library-reconcile:
-    # Two passes in one loop. The git pass (v8.0 Agent Document Access
-    # REQ-19): at start and every LIBRARY_RECONCILE_SECONDS, `git log` per
-    # registered git document, announced in Core where it differs from the
-    # recorded commit. The In Progress pass (v8.1 Definition Work Tracking
-    # REQ-14) runs on every iteration, which never waits longer than 30
-    # minutes, even when LIBRARY_RECONCILE_SECONDS is longer. Its own
-    # container from Core's image, as `relay` is.
+    # The git pass (v8.0 Agent Document Access REQ-19): at start and every
+    # LIBRARY_RECONCILE_SECONDS, `git log` per registered git document,
+    # announced in Core where it differs from the recorded commit. It sets
+    # no status (v8.1 Definition Work Tracking REQ-14). Its own container
+    # from Core's image, as `relay` is.
     build: .
     image: vertair-core
     container_name: core-library-reconcile

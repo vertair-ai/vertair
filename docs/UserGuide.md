@@ -224,12 +224,21 @@ Open the **Tasks** view and click **New work item**, beside **New PRD**. The for
 |---|---|
 | **Project** | Your project. It is chosen already when the **Tasks** view named it, or when Vertair has only one project. |
 | **Type** | `story`. |
+| **Feature** | The feature the story builds, or **No feature**. See [Following features](#following-features). |
 | **Name** | The story's name, on one line. |
 | **Behavior**, **Acceptance Criteria**, **Constraints**, **Edge Cases**, **Out of Scope** | The five story fields. Each must hold text. Write `None` in a field that does not apply. |
 | **Agent** | `refinement-agent`. |
 | **Status** | `ready`. |
 
 Leave the other fields as they are: **Description**, **Person**, **Priority**, **Files it will change** and **Services it will change**.
+
+The **Feature** field shows only when the type is `story`:
+
+- A *feature* is one capability of the project. Most features have a Feature Specification, a document in the project's library repository that describes the capability.
+- The first choice is **No feature**. Then come the project's features that have a specification, grouped under the title of the PRD that governs them. Features that no listed PRD governs come last, under **No PRD**.
+- A replaced feature is not offered. A change of project clears the field.
+- If the features cannot be read, the form says "The features could not be loaded, so only "No feature" is offered."
+- The story's feature decides where the story counts in the **Features** view. See [Following features](#following-features).
 
 **Save** stays disabled while the name or a story field is blank, and the form lists those fields after "Still blank:". With `refinement-agent` and `ready` chosen, the form says "Saving this starts the agent refinement-agent, or queues it when other work holds the item." Click **Save** once. The story is saved with its fields, its agent and its status together.
 
@@ -409,6 +418,78 @@ the lines from step 2 above. Limits:
 
 - Files that a verifier leaves in `/tmp` stay there.
 - All verifiers of a project share one user.
+
+### Upgrading to the Features view
+
+This release adds the **Features** view; see [Following features](#following-features). It needs no change of a database table. Two settings and one command come with it.
+
+**The two settings.** Both are optional. Without them, the mark **Shipped in** does not say whether this install runs the version.
+
+| Setting | Where | What it holds |
+|---|---|---|
+| `VERTAIR_RELEASES_PROJECT` | The `.env` of the Vertair checkout | The name of the project whose releases this install runs, as Vertair shows it. It is empty by default. Core compares versions for that project only. |
+| `VERTAIR_RELEASE` | Written by Vertair itself | This install's version: the newest version tag, such as `v1.4.0`, that the running checkout contains. Each start writes it into Core's settings. It is empty when the checkout has no such tag, and the start goes on. Do not set it yourself. |
+
+After you set `VERTAIR_RELEASES_PROJECT`, run `docker compose up --exit-code-from vertair` again, so that Core reads it.
+
+**The fill.** Stories that were written before this release have no feature, so their features show no stories. The fill gives them their features. Run it once for each project, after the upgrade finishes. Run it first without `--apply`: that *dry run* writes nothing and prints what it would do. Read its report. Then run it with `--apply`, which writes and prints the same lines:
+
+```bash
+docker exec -i core-api python manage.py fill_features --project <name> --evidence - < evidence.json
+docker exec -i core-api python manage.py fill_features --project <name> --evidence - --apply < evidence.json
+```
+
+`<name>` is the project's name. `--evidence -` reads the evidence list, described below, from the file `evidence.json` in the folder you run the command in. Leave out `--evidence -` and `< evidence.json` when you have no list.
+
+The fill looks at each story of the project that is not deleted and has no feature, and the first rule that applies decides its feature:
+
+1. A general link of the story names a Feature Specification. The fill takes the first link, and the report names the others.
+2. The story's description or story fields name exactly one specification, by its path from `features/` on, or by its whole title as separate words, in the same letter case.
+3. A Build Brief that the story links names exactly one specification in its text.
+4. None of these. The story gets no feature, and the report gives the reason.
+
+A story that is assigned to `quality-engineer-agent` is a check of another story. It is reported, and it gets no feature, unless rule 1 applies. The fill never changes a feature that a story has. It does not link a replaced specification or one of another project's repository. It changes no status, creates no work item and starts no agent.
+
+**The evidence list.** A feature that shipped before its stories were linked has no stories and no status, so it stands in no group. The evidence list proves that such a feature shipped, and the fill then sets its specification to Delivered. The list is JSON, with one entry for each proof:
+
+```json
+[
+  {
+    "feature": "prds/search/features/search-by-number.md",
+    "record": "prds/search/RELEASE_NOTES.md",
+    "line": "- Search finds a decision by its number (search-by-number.md)."
+  }
+]
+```
+
+| Entry | What it means |
+|---|---|
+| `feature` | The path of the Feature Specification, from the root of the project's library repository. |
+| `record` | The path of the record that shows the feature shipped, from the root of the same repository. Its file name must match `RELEASE_NOTES*.md`, `*DOC_VS_CODE_AUDIT*.md` or `BUILD_AUDIT*.md`, and it must be on `main`. |
+| `line` | One whole line of the record, copied exactly. Spaces at its two ends do not matter. The line must name the feature by its path from `features/` on, by its whole title, or by its whole file name. |
+
+A list that is not of this form ends the command before it writes anything. A path or a title that two specifications share names neither of them.
+
+The fill sets Delivered only for a specification that has no status, is not replaced and has no counted story after the links of this run. It does not change the document's text. The report lists every other specification without a status, with its reason. Where no entry names one, the report names the records that mention it, so that you can read them and add an entry.
+
+The report starts with `linked <number>` and one line for each story, and goes on with `delivered <number>` and one line for each specification. A dry run ends with "dry run: nothing was written; run again with --apply to write". A second run with `--apply` changes nothing.
+
+### Upgrading to decision and approval types
+
+This release gives each decision the type `decision`, and it adds approvals; see [Approving a document](#approving-a-document). Its migration gives the type to the decisions that exist. Then run this command once, after the new release is up:
+
+```bash
+docker exec core-api python manage.py type_decisions
+```
+
+It gives the type to a decision that the earlier release completed while the upgrade ran. It prints the number of items that it changed, and normally prints 0. A second run changes nothing.
+
+**The way back.** Core's database needs no step. The earlier release runs with the new table. It finds a decision by its link, so the **Decisions** list, the card and the answers keep working. These limits hold:
+
+- A decision that the earlier release creates has the type `task`. After the next upgrade, run `type_decisions` again, and it gets its type.
+- The earlier release does not know the approval's card or its guard. An open approval looks like a task there, and a person can close it with a status change. The new release then says "This item was closed without an answer. Nothing was approved." An answered approval keeps its record.
+- The earlier release rejects a request for an approval that waits in the queue, and creates nothing. The agent asks again after the next upgrade.
+- Do not connect a project to the external tracker while the earlier release runs. Its command would send a decision with the issue type "Decision".
 
 ---
 
@@ -753,6 +834,7 @@ The modal does not change an item's name, description, priority or parent. It do
 ### What the modal shows
 
 - **Agent** and **Person**: the two assignees, as two values. Each reads `nobody` when it is empty. An item with an agent is the agent's work.
+- **Feature**, for a story and a subtask. A story shows its feature as a link, or **No feature**. The link closes this modal and opens the feature's modal over the **Features** view. A subtask has no feature of its own: it shows its story's feature as plain text. See [Changing a story's feature](#changing-a-storys-feature).
 - **Story**, for a story: the five story fields under their names. An empty field reads "Not filled in". **Value hypothesis** and **Test measurement** show only when they hold text.
 - **Files it will change** and **Services it will change**: the paths and the services the item declares. An item that declares none reads "None declared".
 - **Links**: each link in words, with the other item's name and status. **Waits for** names an item that must reach `done` first. **Blocks** names an item that waits for this one. **Related to** names an item that is only related. A link of another kind, which Vertair writes itself, shows under its own name. Click a name to open that item.
@@ -807,6 +889,18 @@ A story at `in-review` whose fields were blank can be completed this way, and th
 
 When Core refuses an edit, its reason shows in the editor, and the text you typed stays. When someone else changed the item since the modal read it, the modal shows the newer text beside yours; save again, or change your text. When no answer arrives, the modal reads the item again and says that the edit may or may not have been saved; check the fields before you save again.
 
+### Changing a story's feature
+
+A story's modal has the button **Change feature** beside **Feature**. An open decision has none.
+
+1. Click **Change feature**. The choice **Feature** opens, with the same choices as in the form **New work item**.
+2. Choose a feature, or **No feature** to remove the story's feature.
+3. Click **Save**, or **Cancel** to close the control. **Save** stays disabled until you choose another feature.
+
+Core refuses a document that is not a Feature Specification, one of another project's library repository, and a replaced one. Its reason then shows beside **Save**. A story whose present feature is replaced keeps it until you choose another one.
+
+A change of the feature changes no status and starts no agent. It moves the story to its new feature in the **Features** view, and it gets one row in **History**.
+
 ### What a clear of the agent does not do
 
 Choosing **Nobody** under **Agent** and saving changes the assignee only. It does not change the status, it does not stop a run that has started, and it does not remove a link.
@@ -836,21 +930,151 @@ When Core refuses a link, its reason shows beside the control. When no answer ar
 
 ---
 
+## Following features
+
+The **Features** view, in the header between **Overview** and **Tasks**, shows how far each feature of a project has come.
+
+A *feature* is one capability of the project:
+
+- Most features have a *Feature Specification*, a document in the project's library repository that describes the capability.
+- A PRD can also plan a feature in its capability table before the feature has a specification. Such a row shows as a feature too, with no specification yet.
+- A story *counts* for a feature when its **Feature** field names the feature, it is not deleted, and its status is not `cancelled`.
+
+### The view
+
+Each feature is a card. The card shows:
+
+- The feature's name. Click it to open the feature's modal.
+- The title of its PRD, which opens the PRD over the view, or **No PRD**.
+- How many of its stories are done, as "3 of 5 stories done", or **No stories**.
+- Its marks; see [The marks](#the-marks).
+
+Above the cards are these controls:
+
+| Control | What it does |
+|---|---|
+| **Project** | Chooses the project. It shows only when there is more than one. |
+| **PRD** | Shows only the features of one PRD. **All** shows every feature, and **No PRD** the features that no PRD governs. |
+| **Show replaced features** | Also shows the features whose specification another document replaces. They carry the mark **Replaced**. Without it, they stand in no group and in no count. |
+
+No control in the view sets a feature's state. A feature's modal can start a planned feature, and the start sets it In progress; see [Starting a feature](#starting-a-feature). A person who may request can ask for a merge of planned features; see [Merging features](#merging-features).
+
+Two notes can show above the cards:
+
+- "The capability table of `<PRD>` cannot be read: `<reason>`." Features that the table plans and that have no specification yet may then be missing.
+- "3 stories name no feature." The link opens the **Tasks** view with the project's stories that have no feature. Give each one its feature in its modal; see [Changing a story's feature](#changing-a-storys-feature).
+
+On a narrow screen, below 768 pixels, one group shows at a time. The buttons **Planned**, **In progress** and **Delivered** choose it, and each shows its count. **In progress** shows first.
+
+### The three states
+
+The cards stand in three groups: **Planned**, **In progress** and **Delivered**. Core works out each feature's state at each read, and the first rule that applies decides:
+
+| Rule | The feature has | State |
+|---|---|---|
+| 1 | Counted stories, and all of them are `done` | **Delivered** |
+| 2 | Counted stories, and at least one has started: its status is anything but `proposed` | **In progress** |
+| 3 | Counted stories, all at `proposed` | **Planned** |
+| 4 | No counted story, and no specification yet: a row of its PRD's capability table | **Planned** |
+| 5 | No counted story, and its specification has the status Delivered | **Delivered** |
+| 6 | No counted story, and its specification has the status In Progress | **In progress** |
+| 7 | No counted story, and its specification has another status | **Planned** |
+| 8 | No counted story, and its specification has no status | None |
+
+A custom status counts as the standard status it stands for. So a custom status that stands for `done` counts as `done`.
+
+### Features without a status
+
+A feature of rule 8 stands in no group. Below the groups, one line counts them: "2 features have no stories and no document status". Click **List them** to show their cards, and **Hide them** to hide them again.
+
+Such a feature often shipped before its stories were linked to it. The fill in [Upgrading to the Features view](#upgrading-to-the-features-view) can link its stories, or set it to Delivered from a release note or an audit.
+
+### The marks
+
+A card can carry two marks, beside **Replaced**:
+
+- **Needs attention**: something holds at least one counted story or one of its subtasks. The feature's modal names each cause.
+- **Shipped in `<version>`**: every counted story shipped in a release.
+
+**Needs attention** has three causes. Each holds for the story or for any of its subtasks that is not deleted or `cancelled`:
+
+| Cause | When it holds |
+|---|---|
+| **Open decision** | An open decision affects the item. See [Affected items](#affected-items). |
+| **Blocked** | The item is parked, or its status is `needs-clarification` or `failed`. An item that only waits for another item is not blocked. |
+| **Failed check** | The story is not `done`, and its last story check ended with `fail`, `ambiguous` or `unverifiable`. |
+
+**Shipped in** needs all of these:
+
+- The feature has at least one counted story.
+- Each counted story is named in the contents of a release that has been deployed and is not deleted.
+
+A story ships in the first such release that names it. The mark names the latest of these releases, by its tag, or by its version when it has no tag. In every other case the mark does not show. So it stays empty for every feature that shipped before Vertair's release screen was used, because no release then named its stories.
+
+For the project that this install itself runs, the mark also says whether this install runs that release: "Shipped in v1.4.0, running here", or "not yet running here". This needs the setting `VERTAIR_RELEASES_PROJECT`; see [Upgrading to the Features view](#upgrading-to-the-features-view). For every other project the mark names the version only.
+
+### The feature's modal
+
+Click a feature's name to open its modal over the view. It shows, from the top:
+
+- The state and the reason for it, such as "In progress. 2 of 5 stories are done."
+- The marks.
+- Each cause of **Needs attention**, as "Blocked: `<item>`". Click the item to open it.
+- **Specification** and **PRD**. Each opens its document over the modal. A feature with no specification shows "No specification yet".
+- **Replaces** and **Replaced by**: the features that this one replaces, or that replace it. Click one to open it.
+- The start: **Start this feature** when the feature can start. A Planned feature that cannot start shows the reason instead, and a feature in progress shows the link to its story-writing task, when it has one. See [Starting a feature](#starting-a-feature).
+- **Stories**: each story, cancelled ones included, with its status, its subtasks and their statuses, its open decisions, its pull requests, and the verdict of its last check. Click a story, a subtask, a decision or a verdict to open that item over the modal.
+- The tokens that the feature's stories and their subtasks used: "Tokens: 120,000 input, 8,000 output, 15,000 cache write, 900,000 cache read." A planned row of a capability table shows no tokens.
+
+A change you save in an item's modal reads the feature again. **Close**, Escape or the browser's Back button closes the feature's modal.
+
+A document opens in its own modal, with its text. **Open in Documents** opens it in the **Documents** view, and **Close** returns to the feature.
+
+### The delivery check
+
+Core can create a task that asks the PM Drafting Agent to set a document to Delivered. This *delivery-check task* is named `Delivered check: <story>`. It starts the agent at once, and the agent's turn uses tokens.
+
+Core creates the task only when a person accepts the last open story of a feature or of a PRD, and only when one of these holds:
+
+- The feature's specification has the status In Progress, and every work item that names it is `done`.
+- The PRD that governs the feature is a Major-version PRD that is not Delivered, and every Feature Specification that it governs, a replaced one included, has stories, all of them `done`. A PRD without a status counts as not Delivered.
+
+In every other case Core creates no task. It also creates none:
+
+- in a project that does not have `pm-drafting-agent` in its list of agents;
+- in a project with an external tracker;
+- while an earlier delivery-check task for the same story is open.
+
+---
+
 ## Answering decisions
 
 A decision is a question that an agent or a manager puts to a person, with numbered options.
+A decision is a work item of its own type, `decision`. The **Type** filter of the **Tasks** view finds decisions by that type. Vertair starts no agent for a decision, and the modal offers no agent for it. The task that carries the answer on to an agent stays a `task`.
 The **Decisions** view, in the header beside **Tasks**, lists the open decisions. Open one to see its card.
 
 Each decision has a number, shown on its card as **Decision 7**, for example.
 One series of numbers covers every project. A decision keeps its number for good: an answer, a close or a new assignee does not change it.
 
-To answer with an option:
+When the card opens, it shows no text box. The card has one box, and it opens where you ask for it.
 
-1. Optionally write a reason in the box **Your words: a reason for the option you choose, or your own answer**.
-2. Click the option. One click sends your answer, with the text in the box as its reason.
+To answer with an option and no reason, click the option. One click on an option sends it.
+If an open box holds text, that text goes with the option as your reason.
 
-When no option fits, write your answer in the same box and click **None of these: send my own answer**.
-The button stays disabled while the box is empty.
+To answer with an option and a reason:
+
+1. Under the option, click **Add a reason**. The box opens under that option, with any text you typed, and the cursor is in it.
+2. Write your reason in the box **Your reason for option N**.
+3. Click **Send option N with this reason** right below the box. It works with an empty box too.
+
+For **Need more info**, the button under the option is **Say what is unclear**. The box is then **What is unclear**, and its button **Send Need more info with this text**.
+
+When no option fits, click **Other** after the last option. The box **Your answer** opens below it, with the button **Submit** right below the box.
+Write your answer and click **Submit**. **Submit** stays disabled while the box is empty.
+If the box is under an option, click **Other**. The box moves under **Other** with its text.
+
+**Cancel**, beside the send button, closes an open box and clears its text.
+Text moves with the box from one place to another.
 
 The **Outcome** part of the card then shows what became of your answer, and **Refresh** reads it again.
 
@@ -882,9 +1106,70 @@ This holds for **Blocks** and for **Relates to**. The answer to a decision that 
 - The decision is open.
 - The decision has an answer, or a record of its answer.
 
-Your own answer, sent with **None of these: send my own answer**, shows **Mark done** too.
+Your own answer, sent with **Submit** under **Other**, shows **Mark done** too.
 An answer that chose **Need more info**, or a comment that is neither an option nor your own answer, gives no **Mark done**. Neither does a decision with no answer yet.
 If Core refuses the close, its reason shows beside the button.
+
+---
+
+## Approving a document
+
+An approval asks one person to approve one version of one document in the library. A session or a PM Agent asks for it and names the person. The approval is a work item of the type `approval`.
+
+The **Type** filter of the **Tasks** view finds your approvals. The **Decisions** list shows no approval. Click an approval to open it in its modal.
+
+### What the card shows
+
+The modal shows the approval's card under the heading **Approval**, in the place of the description. The history, the links and the comments stay. The modal offers no control for the status, the agent, the person or the links.
+
+The card shows, in this order:
+
+1. **Document**: the document's path, as a link that opens the document. When the document is no longer in the library, the path is plain text, with "This document is no longer in the library."
+2. **Version**: the first 10 characters of the commit that the approval is for.
+3. **Asked by**, with the name of who asked and the time.
+4. **This approval allows**: what an approval allows, as the one who asked wrote it.
+5. **This approval does not allow**: what it does not allow, as the one who asked wrote it.
+6. The state of the approval, and the buttons.
+
+| State | What the card says | Buttons for the assignee |
+|---|---|---|
+| Open | Nothing | **Approve**, **Send back** |
+| Changed | "The document has changed since this approval was requested. It cannot be approved. Send it back, and ask for a new approval." | **Send back** |
+| Approved | "Approved by <name>, <time>. Version <commit>." | None |
+| Sent back | "Sent back by <name>, <time>." and the sentence that was sent, below it | None |
+| Closed | "This item was closed without an answer. Nothing was approved." | None |
+
+### The two buttons
+
+**Approve** sends at once. No second question follows. The approval closes as `done`, and an item that waits for it can start.
+
+**Send back** opens a form with the box **What is wrong?**, and the cursor is in the box. Write what is wrong, and click **Send back** under the box. An empty box sends nothing, and the form says "Write what is wrong." **Cancel** closes the form, and the cursor goes back to the first **Send back**. A sent-back approval closes as `cancelled`, and an item that waits for it does not start.
+
+While an answer is sent, every button is disabled, and a second click sends nothing. After the answer, the card shows the new state.
+
+If Core refuses the answer, the card shows Core's reason and keeps the text you wrote. If the answer is lost on the way, the card reads the item again and says "The approval may or may not have been answered. The item was read again."
+
+An answer does not change the document, its status or the library. Nothing else happens by itself after an answer. The session or the agent that asked reads the answer and acts on it.
+
+### A changed document
+
+An approval is for the version that the card names. When the document's content changes after the request, the approval cannot be approved. Every change counts, even a change of only spaces. The card then says "The document has changed since this approval was requested. It cannot be approved. Send it back, and ask for a new approval." It offers only **Send back**.
+
+A document can also change while the card is open. **Approve** is then refused with Core's reason, the card reads the item again, and **Approve** goes away.
+
+### Who can answer
+
+Only the approval's assignee can answer it. This holds for an administrator too. Anyone else sees no button, and the card says "Only <assignee> can answer this approval."
+
+An admin can give the approval to another person. The new assignee then answers it. An approval always has a person.
+
+### A status change approves nothing
+
+Only **Approve** approves. The status of an approval cannot be changed by hand, not in the modal, not in the admin and not through the API. An approval cannot be deleted either. To close a wrong request, its assignee sends it back.
+
+A comment on an approval answers nothing.
+
+An earlier release does not know approvals, and there a person can close an open approval with a status change. That approves nothing. This release shows such an approval as "This item was closed without an answer. Nothing was approved." See [Upgrading to decision and approval types](#upgrading-to-decision-and-approval-types).
 
 ---
 
@@ -951,10 +1236,201 @@ A project with an external tracker cannot take a request either, because Core do
 
 ---
 
+## Merging features
+
+You can ask the PM Drafting Agent to merge planned features into one. The agent writes the new Feature Specification, and you review it. Nothing changes before you accept the draft.
+
+### Who sees the button
+
+The button **Merge features** shows only to a person who may request a new PRD for the project. The project needs what a PRD request needs; see [What a project needs first](#what-a-project-needs-first). Without it, the button does not show.
+
+A feature can be chosen only when it is **Planned** and not replaced. The features of one request must belong to the same PRD, and that PRD's capability table must be readable.
+
+### Requesting a merge
+
+1. Open the **Features** view and choose the project.
+2. Click **Merge features**. The selection turns on: each Planned card that is not replaced gets a checkbox, and a bar says how many features are chosen.
+3. Tick the features to merge. **Continue** is enabled once two or more are chosen. **Cancel** ends the selection.
+4. Click **Continue**. The form **Merge features** names the chosen features.
+5. In **What should the merged feature achieve?**, write what you want, or leave it empty. The field is optional.
+6. Click **Request the merge**. **Cancel** returns to the selection, with your choice.
+
+### After the merge request
+
+When Core accepts the request, the form says "The agent is drafting. You get a review task when it stops." **Open the drafting task** opens it, and **Close** closes the form.
+
+1. Core creates one drafting task, `Draft Feature Specification: <title>`, for the PM Drafting Agent. The title is `Merge <feature> + <feature>`.
+2. The agent writes the new specification in the folder `features` beside the PRD. It may also ask a question, or stop.
+3. When the drafting task stops, you get one review task, `Feature draft: <title>`, assigned to you.
+
+Until you accept the draft, nothing changes: the old specifications, their metadata and the PRD stay as they are. The new document waits in the library as a document without a type.
+
+A refused request keeps your choice and your text, and shows Core's sentence. The common refusals:
+
+| Core says | What to do |
+|---|---|
+| The feature is not Planned, or is replaced by a newer specification. | Choose another feature. Only Planned features that are not replaced can be merged. |
+| The features belong to more than one PRD, or a feature has no PRD. | Choose features of one PRD. |
+| The capability table of the PRD cannot be read. | Repair the PRD's capability table, then send the request again. |
+| The feature is in another open request. | Finish that request first. **Open the drafting task** opens it. |
+
+If no answer arrives, the form says so. Send the request again: the same request is sent, and it does not make a second one.
+
+A request and each send-back start a paid agent turn.
+
+### Reviewing a feature draft
+
+The review task shows in the project's **Tasks** view, assigned to you. Open it to see its panel in the work item modal.
+
+The panel shows:
+
+- Where the draft stands, and a link to the drafting task with its status.
+- The agent's last comment, when it asked a question or stopped.
+- What was asked: a merge of these features into one.
+- The features of the request. A feature with a specification links to it, and a planned row with no specification shows "(no document)".
+- Each old specification that has no numbered requirements, with "This specification has no numbered requirements, so Core did not compare it."
+- **Requirements left out**: each old requirement that the draft does not carry over, with its specification, the reason, and the PRD passage that the draft names for it, or "No PRD passage".
+- **New documents**: the new specification, as a link that opens it in the **Documents** view.
+- The first reason why the draft cannot be accepted, when there is one.
+
+The new specification has a section "Where the old requirements went". Its table says, for each numbered requirement of the old specifications, which requirement of the new specification takes it, or why it is left out. Core compares this table with the old specifications.
+
+### The three actions
+
+The actions show only to you. **Send back** and **Close without accepting** show once the agent has stopped. **Accept** shows only while Core finds nothing that stops the acceptance.
+
+- **Accept** asks for a confirmation: "The old specifications are marked as replaced, and the PRD's capability rows name the new ones. This does not approve the new specification." Click **Accept** again to accept, or **Cancel**.
+- **Send back** opens a box: **What should change?** for a ready draft, **Your answer** for a question or a stopped draft. When the panel shows a reason why the draft cannot be accepted, the box starts with that sentence, and you can change it. Click **Send to the agent**. The drafting task starts again, and when the agent stops again, you get a new review task.
+- **Close without accepting** closes the review task. It changes no document. The draft stays in the library as a document without a type.
+
+### When the draft cannot be accepted
+
+When Core finds a reason not to accept, the panel shows the sentence and does not show **Accept**. The panel shows no such sentence while the agent works, after the agent stopped without a finished draft, or once the review is closed. In the first two cases, the panel's heading says where the draft stands. The same check runs again when you click **Accept**, so a refusal can also show after the click. The reasons, in plain words:
+
+| Reason | What to do |
+|---|---|
+| The agent is still working on the draft. | Wait until the drafting task stops. |
+| The project's work items are kept in another system. | The draft cannot be accepted in this project. |
+| The drafting task stopped without a finished draft. | Send it back with your answer, or close without accepting. |
+| The draft is not complete: a merge needs exactly one new document, and it must be a Markdown file on `main`, without a type, in the request's folder, with a file name that a link can hold: no space, no round bracket and no other character that a link cannot hold. | Send it back. The box starts with Core's sentence. |
+| An old specification cannot be read from `main`: its file is gone, or it is not text. | Restore it on `main`, then accept. |
+| A requirement of an old specification is missing from the table "Where the old requirements went", or a row of the table is wrong. | Send it back. |
+| The PRD still holds what the draft drops: a goal or an acceptance criterion that the new specification does not claim, or the passage of a left-out requirement. | Amend the PRD first, then accept. Or send the draft back. |
+| A feature of the request is no longer Planned, is replaced, or belongs to another PRD now. | Close without accepting. Request again if you still want the change. |
+| The capability table of the PRD cannot be read. | Repair the PRD's capability table, then accept. |
+| The library's working copy holds edits that are not merged. | Merge them or undo them first, then accept. |
+| The documents changed while the acceptance waited. | Click **Accept** again. |
+| This review is closed without an acceptance. | Nothing can be accepted here any more. Request again if you still want the change. |
+
+### What an acceptance changes
+
+An acceptance makes these changes together, and closes the review task:
+
+- The new document becomes a Feature Specification with the status Draft, governed by the PRD.
+- The old specifications are marked as replaced by the new one. The **Features** view lists their features only when **Show replaced features** is on, with the mark **Replaced**.
+- The PRD's capability table names the new specification in place of the old ones. Core commits this change to `main`.
+- Every story of the old features moves to the new feature.
+
+The acceptance does not approve the new specification. Review and approve it as you would any draft.
+
+---
+
+## Starting a feature
+
+You start a planned feature when its build brief is approved. The start asks the PM Drafting Agent to write the feature's stories. Only a person's start sets a feature In progress.
+
+### What a start does
+
+The start makes two changes together. Core creates one task for the agent that writes the stories, `Write stories: <brief>`, assigned to `pm-drafting-agent`. The task starts the agent at once, and the agent's turn uses tokens.
+
+Core also sets every feature that the build brief covers to In progress: each one's specification gets the status In Progress. A specification that is already In Progress or Delivered keeps its status, and a replaced one is left as it is.
+
+The stories come from the agent. It creates each story `proposed`, linked to the build brief. A `proposed` story starts nothing by itself. A story starts only when a person moves it to `ready`.
+
+The start creates no story itself and moves no story.
+
+### Where the button is
+
+The button **Start this feature** is in the feature's modal, after **Replaces** and **Replaced by** and before **Stories**. See [The feature's modal](#the-features-modal).
+
+The button shows to a person who may add work items. That person need not be in the group `assignable-users`, because the start assigns nothing to them. Another person never sees the button. When only the permission is missing, a Planned feature shows "Starting a feature needs the permission workitems.add_workitem." in its place.
+
+The project needs `pm-drafting-agent` in its list of agents, and it must record its work items in Core; see [What a project needs first](#what-a-project-needs-first).
+
+### What must be true first
+
+The button shows only when all of these hold:
+
+- The feature is **Planned** and not replaced.
+- The feature has a specification.
+- The feature has no story. Cancelled stories do not count.
+- No start of its brief was made before. When the task of that start was deleted, the button shows, but the start is refused.
+- Exactly one approved build brief covers the feature.
+
+Core reads the briefs on `main`, in the project's library repository. It reads only documents of the type Build Brief that are not replaced. A document in the working copy that is not merged to `main` does not count.
+
+A brief *covers* a feature when a cell of its column "Specs and REQ ranges" links to the feature's specification. A relative link is read from the brief's folder. A link to a web address, or to a file that is no Feature Specification, covers nothing.
+
+A brief is *approved* when its header says so. The header is the text before the first heading of the second level, `##`. Core reads two rules, in this order:
+
+1. A row **Approved by** with a value. The value must not be empty, must hold no placeholder in angle brackets such as `<name>`, and must not start with a dash, "Not yet" or "Pending".
+2. Else a row or a line **Status** or **Document status** whose value starts with "Approved".
+
+Two briefs can cover one feature. The feature can still start when only one of them is approved.
+
+### The confirmation
+
+Click **Start this feature**. A confirmation opens in its place. It says:
+
+- "Agents will start and use tokens."
+- **Build brief:** the brief's name, as a link that opens it.
+- The approval, quoted from the brief's header: the value that made it approved.
+- **The brief covers:** every feature that starts with this one.
+
+Click **Start** to start, or **Cancel** to close the confirmation. The confirmation keeps what it showed when it opened, and starts that brief. Core reads the brief again at the start, so a feature that was added to the brief in the meantime starts too.
+
+### After the start
+
+When Core accepts the start, the modal says "The stories are requested." with the link **Open the story-writing task**.
+
+The modal reads the feature again. The feature is now **In progress**, and its modal shows the link to the task. The other features of the brief are In progress too.
+
+A second press on **Start** makes no second start. Each brief has only one start, so a repeat answers with the same task.
+
+When no answer arrives, the confirmation says "No answer arrived, so the start may or may not have been made. Press "Start" again: the same start is sent, and it does not make a second one." Press **Start** again.
+
+### When the start is not offered
+
+A Planned feature without the button shows the first reason that holds. A refused start shows Core's sentence in the confirmation. The reasons, as the modal shows them:
+
+| The modal says | What to do |
+|---|---|
+| This feature was replaced. | Nothing starts here. Open the feature that replaces it. |
+| The stories for this feature are already requested. | Its brief was started already. **Open the story-writing task** opens the task. |
+| Only a planned feature can be started. | Nothing to do. The feature is past Planned. |
+| This feature already has stories. | Move its stories to `ready` when they are complete. A start writes stories only for a feature without them. |
+| This feature has no specification yet. | Write the feature's specification first. |
+| No build brief covers this feature yet. | Write a build brief whose column "Specs and REQ ranges" links to the specification, and merge it to `main`. |
+| The build brief is not approved yet. | Approve the brief in its header, then open the feature again. The modal links each brief that covers the feature. |
+| More than one approved build brief covers this feature. | Replace the briefs, or remove the feature from all but one of them. The modal links each approved brief. |
+| The agent pm-drafting-agent is not enabled in the project `<project>`. You cannot start a feature there. | Add `pm-drafting-agent` to the project's list of agents; see [What a project needs first](#what-a-project-needs-first). |
+| project is in Jira mode — starting a feature from origin "admin-ui" is refused; … | A project with an external tracker cannot start a feature here. |
+| Starting a feature needs the permission workitems.add_workitem. | Ask an administrator for the permission. |
+| The build brief of this feature changed. Open the feature again and check it before you start. | Close the modal, open the feature again, and check the confirmation before you start. |
+| The story-writing task for this brief was deleted, so this brief cannot start a feature again. Remove the feature from this brief and write a new build brief for it. | Do what the sentence says. |
+
+### A build brief changes no status
+
+A build brief that is stored, merged, approved, registered or linked to a work item changes no status. Core has no rule that sets In Progress by itself. Only a person's start sets a feature In progress.
+
+A status that a person, an agent or an audit sets later stays.
+
+---
+
 ## Searching in Vertair
 
 The **Search** button is in the header of every view, directly after the product name.
-Type 2 to 200 characters and submit them.
+Type 2 to 200 characters and submit them, or a single digit from 1 to 9.
 
 The search finds words, not meaning.
 A result holds every word you typed, in any order, and a word also matches inside a longer word.
@@ -967,6 +1443,10 @@ This is what it searches:
 | Decisions and work items | The id, the external key, the name, the description, a story's fields, and the comments |
 | Documents in the library's repositories | The document's id, its path, and its text, including saved changes that are not merged yet |
 | Documents outside the repositories, such as uploaded files | The document's id and its file name only, not its text |
+
+A decision is also found by its number.
+Type the number alone, as `14`, or after the word "decision", as `decision 14`.
+The number is written in the digits 0 to 9 and does not start with 0.
 
 The results come in three groups: decisions, work items and documents.
 A group shows its first 20 results and the number of all its matches. Add a word to narrow a long list.

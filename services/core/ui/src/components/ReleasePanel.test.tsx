@@ -350,3 +350,68 @@ test('REQ-06 the mock creates a release at proposed with a work item of the type
   const listed = await (await fetch('/api/work-items?project=alpha')).json();
   expect(listed).toEqual([expect.objectContaining({ id: made.id, type: 'release', status: 'proposed' })]);
 });
+
+// The buttons of the release are disabled while their request runs, so a browser takes the focus from them and gives it to the
+// page's body. After a refusal or a lost answer the focus goes back to the button the person pressed.
+describe('the keyboard focus after a refused release act', () => {
+  /** A release in review whose check ended with no verdict: every act of the panel is shown, and the approval needs no criterion. */
+  const REVIEW: Partial<Release> = {
+    ...CUT,
+    canRequest: true,
+    canApprove: true,
+    canCheck: true,
+    check: { id: 'c1', status: 'failed', verdict: null, verdictAt: null },
+    criteria: [],
+  };
+  const answers = [
+    ['a refusal', () => ({ status: 409, body: { error: 'conflict', message: 'Not now.' } })],
+    ['a lost answer', () => { throw new TypeError('Failed to fetch'); }],
+  ] as const;
+
+  /** Answers every act with `answer`, after blurring the pressed button as a browser does when it becomes disabled. */
+  function refuse(api: ReturnType<typeof open>['api'], answer: () => { status: number; body?: unknown }, during?: () => void) {
+    api.on((req) => {
+      if (req.method !== 'POST' || !/\/release\/(request|cancel|approve|check)$/.test(req.path)) return undefined;
+      // jsdom leaves the focus on a disabled button; a browser does not.
+      if (during === undefined) (document.activeElement as HTMLElement).blur();
+      else during();
+      return answer();
+    });
+  }
+
+  for (const [label, answer] of answers) {
+    for (const name of ['Request release', 'Run the check again', 'Approve without a verdict']) {
+      it(`after ${label} of "${name}" the focus is on that button again`, async () => {
+        const { api, user } = open(release(REVIEW));
+        refuse(api, answer);
+        const s = await section();
+        const pressed = within(s).getByRole('button', { name });
+        await user.click(pressed);
+        await within(s).findByRole('alert');
+        await vi.waitFor(() => expect(pressed).toHaveFocus());
+      });
+    }
+
+    it(`after ${label} of "Yes, cancel it" the focus is on "Cancel release", as that button is gone`, async () => {
+      const { api, user } = open(release());
+      refuse(api, answer);
+      const s = await section();
+      await user.click(within(s).getByRole('button', { name: 'Cancel release' }));
+      await user.click(within(s).getByRole('button', { name: 'Yes, cancel it' }));
+      await within(s).findByRole('alert');
+      await vi.waitFor(() => expect(within(s).getByRole('button', { name: 'Cancel release' })).toHaveFocus());
+    });
+  }
+
+  it('a person who moved to another control while the act was sent keeps the focus there', async () => {
+    const { api, user } = open(release(REVIEW));
+    const notes = () => within(dialog()).getByRole('textbox', { name: 'Release notes' });
+    refuse(api, answers[0][1], () => notes().focus());
+    const s = await section();
+    const pressed = within(s).getByRole('button', { name: 'Request release' });
+    await user.click(pressed);
+    await within(s).findByRole('alert');
+    await vi.waitFor(() => expect(pressed).toBeEnabled());
+    expect(notes()).toHaveFocus();
+  });
+});

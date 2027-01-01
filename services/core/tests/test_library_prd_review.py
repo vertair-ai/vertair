@@ -127,6 +127,7 @@ def test_req05_a_review_task_carries_its_drafting_task_last_comment_documents_an
         'lastComment': None,
         'documents': [{'id': str(artifact.id), 'title': 'billing.md', 'path': DRAFT_PATH, 'status': 'Draft'}],
         'mayAct': True,
+        'reshape': None,
     }
 
 

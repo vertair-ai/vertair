@@ -8,6 +8,7 @@ import { formatRoute, itemHref, type Route } from '../route';
 import { projectsOf, statusOrder } from './counts';
 import { sidewaysScroll } from '../components/ui/sidewaysScroll';
 import { button } from '../components/WorkItemModal';
+import { useSendFocus } from '../components/useSendFocus';
 
 type TasksRoute = Extract<Route, { view: 'tasks' }>;
 
@@ -92,6 +93,8 @@ function NewRelease({ project, onCreated, onLost }: { project: string; onCreated
   const opener = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const wasOpen = useRef(false);
+  const sendButton = useRef<HTMLButtonElement>(null);
+  useSendFocus(notice, sending, sendButton);
   useEffect(() => () => void (live.current = false), []);
 
   // Focus moves to the field when the form opens, and back to "New release" when it closes.
@@ -170,7 +173,7 @@ function NewRelease({ project, onCreated, onLost }: { project: string; onCreated
         />
       </label>
       <div className="flex flex-wrap gap-2">
-        <button type="submit" disabled={sending || name.trim() === ''} className={button}>
+        <button ref={sendButton} type="submit" disabled={sending || name.trim() === ''} className={button}>
           Create release
         </button>
         <button type="button" onClick={close} className={button}>
@@ -303,26 +306,26 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
       >
         {projects !== null && project !== undefined && (
           <>
-            <label className="flex flex-col gap-1">
+            <label className="flex min-w-0 max-w-full flex-col gap-1">
               Project
-              <select value={project} onChange={(e) => set({ project: e.target.value, type: undefined, prd: undefined, feature: undefined })} className="rounded-control border border-border bg-surface-sunken px-2 py-1">
+              <select value={project} onChange={(e) => set({ project: e.target.value, type: undefined, prd: undefined, feature: undefined })} className="max-w-full rounded-control border border-border bg-surface-sunken px-2 py-1">
                 {[...new Set([...projects, project])].sort().map((p) => (
                   <option key={p}>{p}</option>
                 ))}
               </select>
             </label>
-            <label className="flex flex-col gap-1">
+            <label className="flex min-w-0 max-w-full flex-col gap-1">
               Type
-              <select value={route.type ?? ''} onChange={(e) => set({ type: e.target.value === '' ? undefined : e.target.value })} className="rounded-control border border-border bg-surface-sunken px-2 py-1">
+              <select value={route.type ?? ''} onChange={(e) => set({ type: e.target.value === '' ? undefined : e.target.value })} className="max-w-full rounded-control border border-border bg-surface-sunken px-2 py-1">
                 <option value="">All</option>
                 {[...new Set([...types, ...(route.type === undefined ? [] : [route.type])])].sort().map((t) => (
                   <option key={t}>{t}</option>
                 ))}
               </select>
             </label>
-            <label className="flex flex-col gap-1">
+            <label className="flex min-w-0 max-w-full flex-col gap-1">
               PRD
-              <select value={prd ?? ''} onChange={(e) => setPrd(e.target.value)} className="rounded-control border border-border bg-surface-sunken px-2 py-1">
+              <select value={prd ?? ''} onChange={(e) => setPrd(e.target.value)} className="max-w-full rounded-control border border-border bg-surface-sunken px-2 py-1">
                 <option value="">All</option>
                 {prdChoices.map((c) => (
                   <option key={c.value} value={c.value}>
@@ -331,9 +334,9 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
                 ))}
               </select>
             </label>
-            <label className="flex flex-col gap-1">
+            <label className="flex min-w-0 max-w-full flex-col gap-1">
               Feature
-              <select value={feature ?? ''} onChange={(e) => set({ feature: e.target.value === '' ? undefined : e.target.value })} className="rounded-control border border-border bg-surface-sunken px-2 py-1">
+              <select value={feature ?? ''} onChange={(e) => set({ feature: e.target.value === '' ? undefined : e.target.value })} className="max-w-full rounded-control border border-border bg-surface-sunken px-2 py-1">
                 <option value="">All</option>
                 {featureChoices.map((c) => (
                   <option key={c.value} value={c.value}>

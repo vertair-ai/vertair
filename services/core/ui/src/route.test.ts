@@ -157,3 +157,31 @@ test('the new work item form has its own route, with the project it opens with (
   expect(formatRoute({ view: 'new-work-item' })).toBe('#/new-work-item');
   expect(parseHash(formatRoute({ view: 'new-work-item', project: 'a b', item: 'w1' }))).toEqual({ view: 'new-work-item', project: 'a b', item: 'w1' });
 });
+
+describe('the Features view keeps its parameters in the fragment (Features View REQ-11)', () => {
+  test('each parameter survives a round trip through the address, beside search and item', () => {
+    const full = { view: 'features' as const, project: 'vertair source', prd: 'p/1', group: 'planned' as const, replaced: true, open: 'k&1', doc: 'd 1', search: 'find me', item: 'w1' };
+    expect(parseHash(formatRoute(full))).toEqual(full);
+    for (const key of ['project', 'prd', 'group', 'replaced', 'open', 'doc', 'search', 'item'] as const) {
+      const one = { view: 'features' as const, [key]: full[key] };
+      expect(parseHash(formatRoute(one))).toEqual(one);
+    }
+    expect(parseHash(formatRoute({ view: 'features', prd: 'none', group: 'delivered' }))).toEqual({ view: 'features', prd: 'none', group: 'delivered' });
+    expect(formatRoute(full)).toBe('#/features?project=vertair+source&prd=p%2F1&group=planned&replaced=1&open=k%261&doc=d+1&search=find+me&item=w1');
+  });
+
+  test('a parameter at its default is left out', () => {
+    expect(formatRoute({ view: 'features' })).toBe('#/features');
+    expect(formatRoute({ view: 'features', replaced: false, group: undefined, prd: undefined })).toBe('#/features');
+    expect(parseHash('#/features')).toEqual({ view: 'features' });
+    expect('replaced' in parseHash('#/features?replaced=0')).toBe(false);
+  });
+
+  test('the default group and an unknown group are read as the default, In progress', () => {
+    for (const hash of ['#/features?group=in-progress', '#/features?group=done', '#/features?group=']) {
+      const route = parseHash(hash);
+      expect(route).toEqual({ view: 'features' });
+      expect(formatRoute(route)).toBe('#/features');
+    }
+  });
+});

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { ApiError, GateError } from '../platform/api';
+import { decisionLabel } from '../platform/decisions';
 import { refusalText } from '../platform/library';
 import { searchFor, type DocumentResult, type ItemResult, type SearchAnswer, type SearchGroup } from '../platform/search';
 import { formatRoute, itemHref } from '../route';
@@ -30,6 +31,12 @@ function TryAgain({ onClick }: { onClick: () => void }) {
 
 function Meta({ children }: { children: ReactNode }) {
   return <p className="m-0 mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-muted-foreground">{children}</p>;
+}
+
+/** "Decision N" for a result with a number; nothing when Core sends none, or an older Core leaves the field out. */
+function DecisionNumber({ n }: { n: number | null | undefined }) {
+  const label = decisionLabel({ decisionNumber: n ?? undefined });
+  return label === null ? null : <span data-field="decision_number">{label}</span>;
 }
 
 function InText({ matched }: { matched: string }) {
@@ -212,6 +219,7 @@ export function SearchPanel({
         {r.display_name}
       </a>
       <Meta>
+        <DecisionNumber n={r.decisionNumber} />
         {r.external_key !== null && (
           <span data-field="external_key" className={longValueClass}>
             {r.external_key}

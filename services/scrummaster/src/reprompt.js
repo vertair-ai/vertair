@@ -76,28 +76,53 @@ const NOT_WAITING_FOR_AN_AGENT = ['done', 'cancelled', 'failed', 'needs-clarific
 // Whether the item was moved, since its latest dispatch, in a way that
 // dispatches it. The gate's own move of an item from `in-review` is the row
 // right after the one the flight began at. Every row is read, because a
-// person's move can be followed by another row.
-function hasDispatchingMove(full, flight) {
+// person's move can be followed by another row. The move to `ready` that a
+// usage limit made is no dispatching move (Quota-Aware Dispatch REQ-04).
+function hasDispatchingMove(full, flight, held) {
   const rows = (full.history || []).filter(row => row.field === 'status');
+  const limitMove = limitMoveRowId(rows, held);
   return rows.some((row, i) => {
     if (!(Date.parse(row.occurred_at) > Date.parse(flight.latestDispatch.at))) return false;
-    if (row.new_value === 'ready') return true;
+    if (row.new_value === 'ready') return String(row.id) !== limitMove;
     if (row.old_value !== 'in-review' || row.new_value !== 'in-progress') return false;
     return !(flight.fromReview && i > 0 && String(rows[i - 1].id) === flight.statusRowId);
   });
+}
+
+// The id of the limit's own move to `ready` while a limit stop's hold stands,
+// or null. Known as admission.js knows it, by the rows' values and order and
+// never by their actor: once the hold has taken it, its own row; before, the
+// move to `ready` that follows the hold's row, after at most one move to
+// `in-progress`, and is the newest row.
+function limitMoveRowId(rows, held) {
+  if (!held || !held.limitedDispatch) return null;
+  if (held.limitRowsTaken) {
+    const own = rows.find(row => String(row.id) === held.statusRowId);
+    return own && own.new_value === 'ready' ? held.statusRowId : null;
+  }
+  const known = held.statusRowId === null ? -1 : rows.findIndex(row => String(row.id) === held.statusRowId);
+  const later = rows.slice(known + 1);
+  const i = later[0] && later[0].new_value === 'in-progress' ? 1 : 0;
+  return later.length === i + 1 && later[i].new_value === 'ready' ? String(later[i].id) : null;
 }
 
 // REQ-04's four conditions, on an item, a flight and a hold that were read in
 // the caller's queue section. `dispatchIds` are the ended dispatch and, for a
 // re-prompt, the re-prompt itself: the latest dispatch must be one of them, and
 // a hold of any other dispatch is that dispatch's to finish.
+//
+// They do not apply to a resume after a usage limit, the dispatch of a hold
+// with `resumes` (Quota-Aware Dispatch REQ-04): the stopped dispatch was
+// allowed already, and the limit's move and its new dispatch id would refuse
+// it for ever.
 function isWanted(full, flight, held, dispatchIds) {
+  if (full && held && held.resumes && dispatchIds.includes(held.dispatchId)) return true;
   return Boolean(full && flight && flight.latestDispatch)
     && dispatchIds.includes(flight.latestDispatch.dispatchId)
     && Boolean(full.assignee_agent_id)
     && !NOT_WAITING_FOR_AN_AGENT.includes(full.status)
     && !NOT_WAITING_FOR_AN_AGENT.includes(admission.baselineStatus(full))
-    && !hasDispatchingMove(full, flight)
+    && !hasDispatchingMove(full, flight, held)
     && !(held && !dispatchIds.includes(held.dispatchId));
 }
 
@@ -131,7 +156,13 @@ async function answerSilentSession(project, envelope) {
       await askPerson(project, envelope, latest.dispatchId);
       return;
     }
-    evidence = { kind: 're_prompt', endedDispatchId: latest.dispatchId, path: latest.path, evidence: latest.evidence };
+    // A resume after a usage limit is named as the ended dispatch, which the
+    // conditions compare with the latest dispatch. Its `resumes` is carried for
+    // the choice of the prompt alone, and is absent for any other dispatch.
+    evidence = {
+      kind: 're_prompt', endedDispatchId: latest.dispatchId, path: latest.path, evidence: latest.evidence,
+      ...(latest.resumes ? { resumes: latest.resumes } : {}),
+    };
   }
 
   // Sent already, or held, and then its offers finish it.

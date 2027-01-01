@@ -543,3 +543,88 @@ def test_req07_another_method_answers_405(alice):
     token = alice.get('/api/me').json()['csrfToken']
     assert alice.put(url(story), data='{}', content_type='application/json',
                      headers={'X-CSRFToken': token}).status_code == 405
+
+
+# ---------------------------------------------------------------------------
+# Features View REQ-10: the current checks of many stories
+# ---------------------------------------------------------------------------
+
+def checked_with_subtask(pr, verdict='pass', *, finished=True):
+    """``checked_story`` for a pull request and a build of its own, so that
+    one test can make several: its story, and its check."""
+    story, _ = delivered_story(f'Story {pr}', pr=pr, build=f'build-{pr}',
+                               storyDetail={**STORY_DETAIL, 'acceptanceCriteria': CRITERIA_FIELD})
+    check = start_check(story)
+    set_criteria(check, CRITERIA_FIELD)
+    entries = [{**REPORT[0], 'verdict': verdict}, *REPORT[1:]]
+    if finished:
+        finish(check, verdict, entries)
+    else:
+        record(check, verdict, entries)
+    return story, check
+
+
+def childless_checked_story(pr, verdict='pass'):
+    """A story without subtasks whose deployment delivered it, its check
+    finished."""
+    story = make_story(f'Childless {pr}', pr=pr)
+    report(pr, build=f'build-{pr}')
+    check = start_check(story)
+    finish(check, verdict, [{'criterion': 'a', 'verdict': verdict, 'proof': 'p'}])
+    return story
+
+
+def each_current_check(stories):
+    return {uuid.UUID(str(story)): acceptance.current_check(WorkItem.objects.get(id=story)) for story in stories}
+
+
+def test_fv_req10_current_checks_gives_what_current_check_gives_with_and_without_subtasks(alice):
+    with_subtask, _ = checked_with_subtask(31)
+    failed, _ = checked_with_subtask(32, 'fail')
+    childless = childless_checked_story(33)
+    childless_again = childless_checked_story(34, 'ambiguous')
+    deploy('again', childless_again)  # a newer deployment names it: its check is gone
+    not_started, _ = delivered_story('Not started', pr=35, build='build-35')
+    never_delivered = make_story('Never delivered')
+    unfinished, _ = checked_with_subtask(36, finished=False)
+    stories = [with_subtask, failed, childless, childless_again, not_started, never_delivered, unfinished]
+
+    expected = each_current_check(stories)
+    found = acceptance.current_checks(stories)
+
+    assert found == expected
+    assert expected[uuid.UUID(str(with_subtask))].verdict == 'pass'
+    assert expected[uuid.UUID(str(childless))].verdict == 'pass'
+    assert expected[uuid.UUID(str(failed))].verdict == 'fail'
+    assert [expected[uuid.UUID(str(each))] for each in (childless_again, not_started, never_delivered, unfinished)] \
+        == [None] * 4
+
+
+def test_fv_req10_current_checks_follows_custom_ready_and_done_statuses(alice):
+    for name, baseline in (('queued', 'ready'), ('verified', 'done')):
+        project_config.declare_custom_status(PROJECT, name, baseline)
+    story, check = checked_with_subtask(41)
+    WorkItem.objects.filter(id=check).update(status='verified')
+    recorded = ThreadValue.objects.get(thread_id=str(check), key='qe-verdict').updated_at
+    raw_status_row(check, 'ready', 'queued', recorded + timedelta(seconds=1))
+    assert acceptance.current_checks([story]) == each_current_check([story])
+    assert acceptance.current_checks([story])[uuid.UUID(str(story))] is not None
+    raw_status_row(check, 'done', 'queued', recorded + timedelta(seconds=2))
+    assert acceptance.current_checks([story]) == each_current_check([story]) == {uuid.UUID(str(story)): None}
+
+
+def test_fv_req10_current_checks_of_no_story_is_empty(alice):
+    assert acceptance.current_checks([]) == {}
+
+
+def test_fv_req10_current_checks_takes_the_same_statements_for_two_stories_and_for_six(alice):
+    def statements(stories):
+        with CaptureQueriesContext(connection) as captured:
+            acceptance.current_checks(stories)
+        return len(captured)
+
+    few = [checked_with_subtask(51)[0], childless_checked_story(52)]
+    small = statements(few)
+    more = [*few, *(checked_with_subtask(53 + n)[0] for n in range(2)),
+            *(childless_checked_story(55 + n) for n in range(2))]
+    assert statements(more) == small
