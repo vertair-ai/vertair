@@ -529,6 +529,24 @@ It gives the type to a decision that the earlier release completed while the upg
 - The earlier release rejects a request for an approval that waits in the queue, and creates nothing. The agent asks again after the next upgrade.
 - Do not connect a project to the external tracker while the earlier release runs. Its command would send a decision with the issue type "Decision".
 
+### Upgrading to decision status
+
+This release lets an answer send a decision back to its asker; see [Answering decisions](#answering-decisions). Its migration adds one empty column and changes no row. Take these steps in this order:
+
+1. Install Core, ScrumMaster, the agents' tools and the instructions together.
+2. Run `docker exec core-api python manage.py send_back_answered_decisions` and read the list.
+3. Run it again with `--apply` and the ids whose answer settled nothing, such as `docker exec core-api python manage.py send_back_answered_decisions --apply <decision id> <decision id>`. Leave out a decision whose record could not be written; its assignee can press **Mark done**.
+4. Run steps 2 and 3 once more when the record tasks that started before the upgrade have ended.
+5. Merge the change in the Management repository that sends the marks of the options that settle nothing.
+
+Without `--apply` the command writes nothing. Each line holds the id, the question and the answer of an open decision that has an answer, no own answer and no record, that no later decision puts again, that did not go back, and whose record tasks have all ended as `done`. A decision whose record task still runs is not listed.
+
+With `--apply`, each named decision that is on the list goes back to the asker, and its id is printed. The command refuses an id that is not on the list: it prints the id with the reason, changes nothing for it, and ends with an error. A decision that went back is not listed again, so a second run lists only what is left.
+
+A decision that was put again before the upgrade stays as it is. It shows **Re-presented**, both decisions hold the work, and its assignee closes it with **Mark done**.
+
+**The way back.** Take back the merge in the Management repository first, because the earlier release refuses the marks of options that settle nothing. The earlier release ignores the new column. It shows a decision that went back as open and answered, and its assignee can close it. Moved links and cancelled decisions stay as they are.
+
 ---
 
 ## Running Vertair behind a reverse proxy
@@ -1179,7 +1197,16 @@ If the box is under an option, click **Other**. The box moves under **Other** wi
 **Cancel**, beside the send button, closes an open box and clears its text.
 Text moves with the box from one place to another.
 
+Under each option, and under **Other**, the card says what that answer does, before you click: **Closes the decision** or **Goes back to the asker**. The send button of an open box has the same words under it.
+An option goes back to the asker when the asker marked it as one that settles nothing. **Need more info** always goes back. Every other option, and **Other**, closes the decision.
+
+- **Closes the decision**: your answer settles the question. Vertair writes the record of your answer and then closes the decision, and the held work goes on.
+- **Goes back to the asker**: your answer settles nothing. The decision goes back to the asker, who puts the decision again. The work it holds stays held and does not change its status.
+
 The **Outcome** part of the card then shows what became of your answer, and **Refresh** reads it again.
+
+A decision that went back shows **With the asker** on its card, with your answer and its time, and "The asker will put the decision again." The card then offers no control for an answer and no **Mark done**. When the task that reads your answer has stopped, the card adds "The task that reads your answer has stopped" and the link **Open the record task**.
+The **Decisions** view lists such decisions in a second part, **With the asker**, below the others. Each row shows the question, your answer and the time of the answer, and opens the card. The newest answer stands first. **Project** and **Assigned to me** apply to both parts, and the part is absent when it has no row.
 
 ### Affected items
 
@@ -1196,10 +1223,14 @@ The link says how the decision affects the item:
 
 A decision that affects no item shows no **Affects** part.
 
+When the asker puts a decision again, the new decision takes over the work. Each item that the earlier decision blocks is then blocked by the new one, and the earlier decision is cancelled. No item changes its status, and each one waits until the new decision is closed.
+The card of the earlier decision keeps the link **Open the newer decision**. It shows in the **Decisions** view with **Include closed decisions**.
+
 ### Mark done
 
-An answer alone does not release a held item. The decision stays open until its assignee presses **Mark done**.
-That closes the decision. There is no confirmation step.
+After an answer that closes the decision, Vertair writes the record of the answer and then closes the decision itself. The held work then goes on.
+The assignee can close it earlier with **Mark done**. There is no confirmation step. The record is still written afterwards, and a second close changes nothing.
+When the task that writes the record stops, the card says **Recording has stopped**, and the decision keeps your answer and stays open. The held work waits until that task closes the decision, or until the assignee presses **Mark done**.
 Once it is closed, the agent that continues an affected item gets the decision and its answer in its prompt.
 This holds for **Blocks** and for **Relates to**. The answer to a decision that is still open reaches no agent.
 
@@ -1208,9 +1239,11 @@ This holds for **Blocks** and for **Relates to**. The answer to a decision that 
 - You are the decision's assignee.
 - The decision is open.
 - The decision has an answer, or a record of its answer.
+- The decision did not go back to the asker.
 
 Your own answer, sent with **Submit** under **Other**, shows **Mark done** too.
 An answer that chose **Need more info**, or a comment that is neither an option nor your own answer, gives no **Mark done**. Neither does a decision with no answer yet.
+A decision that went back cannot be marked done. Core refuses it with "This decision went back to the asker, so it cannot be marked done."
 If Core refuses the close, its reason shows beside the button.
 
 ---
