@@ -26,7 +26,7 @@
 // A command is one of:
 //
 //   start      sessionId, repo, token, idleSeconds, liveSeconds
-//   message    sessionId, text
+//   message    sessionId, text, id, reference?  (`reference` is JSON text)
 //   interrupt  sessionId
 //   stop       sessionId
 //
@@ -50,6 +50,20 @@
 // this process's environment reaches it, except the PM_AGENTS_* paths a test
 // sets. The working tree of repository <repo> is LIBRARY_WORK_ROOT/<repo>
 // (default /var/lib/vertair/library-work, the container's mount).
+//
+// REQ-10: the agent's instructions (instructions.md, beside this file) are
+// read once, at the start, and given to each session's adapter, which gives
+// them to the agent at every turn in its tool's own way. Without the file the
+// process does not start: an agent without its instructions must not run.
+//
+// REQ-08: the text of a turn is the person's words, unchanged, then an empty
+// line, then one last line from Vertair (turnText):
+//
+//   Information from Vertair, not written by the person: {"messageId":...,"reference":{...}}
+//
+// `reference` is left out when the message has none. JSON.stringify writes
+// every line break of a title as an escape, and U+2028 and U+2029 are written
+// as escapes too, so the JSON can never make a second line.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -74,6 +88,9 @@ const SWEEP_RETRY_MS = 1000;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const REPO = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+const INSTRUCTIONS = path.join(__dirname, 'instructions.md');
+const VERTAIR_LINE = 'Information from Vertair, not written by the person: ';
+
 const log = (message) => process.stdout.write(`[chat] ${message}\n`);
 
 function positiveInteger(value) {
@@ -91,6 +108,28 @@ function baseEnvironment() {
   return env;
 }
 
+// The agent's instructions. Throws when the file is missing or empty.
+function readInstructions(file = INSTRUCTIONS) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    throw new Error(`the chat agent's instructions cannot be read (${file}): ${err.code || err.message}`);
+  }
+  if (!text.trim()) throw new Error(`the chat agent's instructions are empty (${file})`);
+  return text;
+}
+
+// The text of a turn (REQ-08), from a message command's fields. `reference`
+// is JSON text that Core has checked; it is read and written again, so what
+// the agent gets is JSON this process wrote. Throws when it is not JSON.
+function turnText({ text, id, reference }) {
+  const information = { messageId: id };
+  if (reference !== undefined && reference !== '') information.reference = JSON.parse(reference);
+  const json = JSON.stringify(information).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  return `${text}\n\n${VERTAIR_LINE}${json}`;
+}
+
 function sessionEnvironment(id, repo, token) {
   return {
     ...baseEnvironment(),
@@ -103,6 +142,7 @@ function sessionEnvironment(id, repo, token) {
 }
 
 async function main() {
+  const instructions = readInstructions();
   const adapter = adapters.load(process.env.VERTAIR_CHAT_ADAPTER);
   const runner = createRunner({ launcher: process.env.VERTAIR_CHAT_LAUNCHER });
   const workRoot = process.env.LIBRARY_WORK_ROOT || '/var/lib/vertair/library-work';
@@ -199,7 +239,7 @@ async function main() {
     // The live key exists before the session's tool can start.
     await client.set(liveKey(id), '1', { EX: live });
     const session = {
-      id, busy: false, ended: false, queue: [], writes: Promise.resolve(), tool: adapter.create(runner),
+      id, busy: false, ended: false, queue: [], writes: Promise.resolve(), tool: adapter.create(runner, { instructions }),
     };
     sessions.set(id, session);
     session.tool.on('event', (event) => {
@@ -231,7 +271,17 @@ async function main() {
         break;
       case 'message':
         if (session && fields.text) {
-          session.queue.push(fields.text);
+          let turn;
+          try {
+            turn = turnText(fields);
+          } catch {
+            // Core checks a reference before it writes it, so this is a bug:
+            // the turn does not start, and the log holds no part of the message.
+            log(`command ${entryId} ignored: its reference is not JSON`);
+            write(session, { type: 'error', message: 'the message named its page in a form the chat cannot read' });
+            break;
+          }
+          session.queue.push(turn);
           pump(session);
         }
         break;
@@ -285,7 +335,11 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  process.stderr.write(`[chat] cannot start: ${err.message}\n`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    process.stderr.write(`[chat] cannot start: ${err.message}\n`);
+    process.exit(1);
+  });
+}
+
+module.exports = { turnText, readInstructions, VERTAIR_LINE, INSTRUCTIONS };

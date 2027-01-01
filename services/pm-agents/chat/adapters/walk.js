@@ -12,10 +12,16 @@
 //
 //   chat-walk-turn {"sessionId":"<VERTAIR_CHAT_SESSION_ID>","text":"<the turn's whole text>"}
 //
+// The turn's whole text is the person's words and Vertair's last line
+// (chat-process.js, REQ-08), as the tool receives it.
+//
 // The walk's driver reads these lines with `docker logs`, so no other line
 // starts with LOG_PREFIX, and a log without one means no turn has started.
 // This line is the one log that holds a message: the adapter runs only on a
 // disposable install.
+//
+// The chat agent's instructions (REQ-10) are the tool's argument, at every
+// turn, as a real agent's are; the tool does not act on them.
 
 const path = require('node:path');
 const { createTurnSession } = require('../turn-session');
@@ -24,14 +30,15 @@ const TOOL = path.join(__dirname, 'walk-tool.js');
 const TYPES = new Set(['text', 'tool_use', 'turn_end', 'error']);
 const LOG_PREFIX = 'chat-walk-turn ';
 
-function create(runner) {
+function create(runner, { instructions } = {}) {
+  if (typeof instructions !== 'string' || !instructions.trim()) throw new Error('the chat agent\'s instructions are required');
   let sessionId = null;
   const session = createTurnSession({
     runner,
     tool: {
       command: process.execPath,
       begin() {},
-      args: () => [TOOL],
+      args: () => [TOOL, instructions],
       parser: () => (line) => {
         try {
           const event = JSON.parse(line);
