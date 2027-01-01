@@ -21,7 +21,7 @@ The profile is loaded whole or not at all. ``load`` raises
 - imports anything but one of its own files (REQ-10). An import is never
   fetched; an IRI no file of the profile declares as its ontology is
   refused;
-- breaks one of the lifecycle rules R1 to R7 (Lifecycle Profile REQ-05;
+- breaks one of the lifecycle rules R1 to R8 (Lifecycle Profile REQ-05;
   ``_Checker._check_lifecycle``), each named with the file, line and reason.
 
 Each problem names the construct, the file, the line and the reason. A
@@ -40,10 +40,12 @@ from pyoxigraph import BlankNode, Literal, NamedNode
 
 from . import recognition, turtle
 from .inference import Rules
-from .vocabulary import (AIG, LIFECYCLE_CHECK, LIFECYCLE_DOCUMENT, LIFECYCLE_INVOCATION,
-                         LIFECYCLE_MECHANICAL_CHECK_WORK, LIFECYCLE_MODEL, LIFECYCLE_ORDER, LIFECYCLE_PRODUCES,
-                         LIFECYCLE_REQUIRED_SECTION, LIFECYCLE_STEP, LIFECYCLE_STORIES_PER, LIFECYCLE_VERSION,
-                         LIFECYCLE_WORK, LIFECYCLE_WORK_KINDS, OWL, RDF, RDF_TYPE, RDFS, REC, SH, XSD, XSD_INTEGER)
+from .vocabulary import (AIG, LIFECYCLE_CHECK, LIFECYCLE_DECIDED_BY, LIFECYCLE_DOCUMENT, LIFECYCLE_FAILED_WHEN,
+                         LIFECYCLE_GATE, LIFECYCLE_INVOCATION, LIFECYCLE_MECHANICAL_CHECK_WORK, LIFECYCLE_MODEL,
+                         LIFECYCLE_ORDER, LIFECYCLE_OTHER_FAILURE, LIFECYCLE_PASSED_WHEN, LIFECYCLE_PRODUCES,
+                         LIFECYCLE_REQUIRED_SECTION, LIFECYCLE_RETURNS_TO, LIFECYCLE_STEP, LIFECYCLE_STORIES_PER,
+                         LIFECYCLE_VERSION, LIFECYCLE_WORK, LIFECYCLE_WORK_KINDS, OWL, RDF, RDF_TYPE, RDFS, REC, SH,
+                         XSD, XSD_INTEGER)
 
 BUILT_IN = Path(__file__).resolve().parent / 'profile'
 
@@ -52,7 +54,11 @@ _PREFIXES = {OWL: 'owl', RDFS: 'rdfs', RDF: 'rdf', REC: 'rec', AIG: 'aig', SH: '
 
 _XSD_STRING = NamedNode(XSD + 'string')
 _STEP_PROPERTIES = frozenset((LIFECYCLE_ORDER, LIFECYCLE_PRODUCES, LIFECYCLE_STORIES_PER, LIFECYCLE_REQUIRED_SECTION,
-                              LIFECYCLE_WORK, LIFECYCLE_CHECK, LIFECYCLE_MODEL))
+                              LIFECYCLE_WORK, LIFECYCLE_CHECK, LIFECYCLE_MODEL, LIFECYCLE_GATE))
+# The properties of a gate and of a further failure (R8). None of them is a property of a step or a check.
+_GATE_PROPERTIES = (LIFECYCLE_DECIDED_BY, LIFECYCLE_PASSED_WHEN, LIFECYCLE_FAILED_WHEN, LIFECYCLE_RETURNS_TO,
+                    LIFECYCLE_OTHER_FAILURE)
+_RDFS_LABEL = NamedNode(RDFS + 'label')
 
 
 def _o(name):
@@ -257,7 +263,7 @@ class _Checker:
             self._check_positions(t)
         self._check_lifecycle()
 
-    # --- the lifecycle rules R1 to R7 (Lifecycle Profile REQ-05) ---------------
+    # --- the lifecycle rules R1 to R8 (Lifecycle Profile REQ-05) ---------------
 
     def _lifecycle_refuse(self, triple, focus, rule, reason):
         self.refuse(triple, focus, f'{rule} {short(triple.predicate)}', reason)
@@ -282,6 +288,86 @@ class _Checker:
             self._check_step(step, seen_orders)
         for owner in dict.fromkeys(t.subject for t in self.triples if t.predicate == LIFECYCLE_INVOCATION):
             self._check_text_values(owner, LIFECYCLE_INVOCATION, 'R5', 'aig:invocation')
+        self._check_gates(step_set)
+
+    # R8: a gate has its name, who decides it, how it is passed, how it is failed and where a failure leads; a
+    # further failure has its text and its return step. A gate or failure that nothing names is checked all the
+    # same, and a return to a step that does not exist is no refusal: the read leaves that gate out.
+    def _check_gates(self, step_set):
+        checks = ({t.object for t in self.triples if t.predicate == LIFECYCLE_CHECK}
+                  | {t.subject for t in self.triples if t.predicate == LIFECYCLE_INVOCATION})
+        named_by: dict = {}   # node -> the first triple that names it as a gate or as a further failure
+        for t in self.triples:
+            if t.predicate in (LIFECYCLE_GATE, LIFECYCLE_OTHER_FAILURE) and not isinstance(t.object, Literal):
+                named_by.setdefault(t.object, t)
+        gates, failures = {}, {}
+        for t in self.triples:
+            if t.predicate not in _GATE_PROPERTIES:
+                continue
+            if t.subject in step_set or t.subject in checks:
+                owner = 'a step' if t.subject in step_set else 'a check'
+                self._lifecycle_refuse(t, 'p', 'R8', f'{short(t.predicate)} is a property of a gate or of a further '
+                                       f'failure, not of {owner}; a step names its gates with aig:gate')
+            elif t.predicate in (LIFECYCLE_DECIDED_BY, LIFECYCLE_PASSED_WHEN, LIFECYCLE_OTHER_FAILURE):
+                gates.setdefault(t.subject, None)
+            else:
+                failures.setdefault(t.subject, None)
+        for t in self.triples:
+            if isinstance(t.object, Literal) or t.object in step_set or t.object in checks:
+                continue
+            if t.predicate == LIFECYCLE_GATE:
+                gates.setdefault(t.object, None)
+            elif t.predicate == LIFECYCLE_OTHER_FAILURE:
+                failures.setdefault(t.object, None)
+        for node in gates:
+            failures.pop(node, None)
+        for node in gates:
+            self._check_gate_node(node, named_by.get(node), gate=True)
+        for node in failures:
+            self._check_gate_node(node, named_by.get(node), gate=False)
+
+    def _check_gate_node(self, node, naming, gate):
+        kind = 'gate' if gate else 'further failure'
+        own = self.by_subject.get(node, ())
+        anchor, focus = (own[0], 's') if own else (naming, 'o')
+        failed, returns = self.values(node, LIFECYCLE_FAILED_WHEN), self.values(node, LIFECYCLE_RETURNS_TO)
+        if not failed and not returns:
+            self.refuse(anchor, focus, 'R8 aig:failedWhen', f'the {kind} has no failure: it needs aig:failedWhen, '
+                        'how it is failed, and aig:returnsTo, the step where the work goes on')
+        else:
+            if not failed:
+                self.refuse(anchor, focus, 'R8 aig:failedWhen', f'the {kind} has no aig:failedWhen: how it is failed')
+            if not returns:
+                self.refuse(anchor, focus, 'R8 aig:returnsTo', f'the {kind} has no aig:returnsTo: the step where the '
+                            'work goes on after the failure')
+        texts = [(LIFECYCLE_FAILED_WHEN, 'aig:failedWhen')]
+        if gate:
+            texts = [(_RDFS_LABEL, 'rdfs:label'), (LIFECYCLE_DECIDED_BY, 'aig:decidedBy'),
+                     (LIFECYCLE_PASSED_WHEN, 'aig:passedWhen')] + texts
+            for predicate, name in texts[:3]:
+                if not self.values(node, predicate):
+                    what = {'rdfs:label': 'its name', 'aig:decidedBy': 'who decides it',
+                            'aig:passedWhen': 'how it is passed'}[name]
+                    self.refuse(anchor, focus, f'R8 {name}', f'the gate has no {name}: {what}')
+        for predicate, name in texts:
+            found = self.values(node, predicate)
+            for t in found:
+                if not self._is_string(t.object):
+                    self._lifecycle_refuse(t, 'p', 'R8', f'{name} of a {kind} takes a string')
+                elif t.object.value == '':
+                    self._lifecycle_refuse(t, 'p', 'R8', f'{name} of a {kind} is an empty string')
+            if len(found) > 1:
+                self._lifecycle_refuse(found[1], 'p', 'R8', f'{name} of a {kind} takes one value; it is given '
+                                       f'{len(found)} times')
+        for t in returns:
+            if isinstance(t.object, Literal):
+                self._lifecycle_refuse(t, 'p', 'R8', 'aig:returnsTo names a step, not a literal')
+        if len(returns) > 1:
+            self._lifecycle_refuse(returns[1], 'p', 'R8', f'aig:returnsTo of a {kind} takes one value; it is given '
+                                   f'{len(returns)} times')
+        for t in self.values(node, LIFECYCLE_OTHER_FAILURE):
+            if isinstance(t.object, Literal):
+                self._lifecycle_refuse(t, 'p', 'R8', 'aig:otherFailure names a further failure, not a literal')
 
     def _check_text_values(self, node, predicate, empty_rule, name, single=True):
         found = self.values(node, predicate)
@@ -348,6 +434,9 @@ class _Checker:
         for t in listed:
             if isinstance(t.object, Literal):
                 self._lifecycle_refuse(t, 'p', 'R6', 'aig:check names a check individual, not a literal')
+        for t in self.values(step, LIFECYCLE_GATE):
+            if isinstance(t.object, Literal):
+                self._lifecycle_refuse(t, 'p', 'R6', 'aig:gate names a gate individual, not a literal')
         if listed and not any(t.object == LIFECYCLE_MECHANICAL_CHECK_WORK for t in work):
             self._lifecycle_refuse(listed[0], 'p', 'R4', 'the step lists aig:check values and no '
                                    'aig:MechanicalCheckWork among its aig:work')
