@@ -166,6 +166,19 @@ def test_two_people_save_the_same_read_the_second_gets_409(lib):
     assert (lib.tree / 'strategy' / 'spec.md').read_bytes() == b'alice\n'
 
 
+def test_a_save_repeated_after_its_answer_was_lost_succeeds(lib):
+    _imported(lib)
+    client = person()
+    token = csrf(client)
+    ref = git_ref('strategy/spec.md')
+    etag = read(client, ref)['ETag']
+    first = save(client, ref, b'mine\n', etag, token=token)
+    again = save(client, ref, b'mine\n', etag, token=token)
+    assert (first.status_code, again.status_code) == (200, 200)
+    assert again['ETag'] == first['ETag'] == read(client, ref)['ETag']
+    assert save(client, ref, b'other\n', etag, token=token).status_code == 409
+
+
 def test_a_save_of_a_gone_file_is_409_and_one_without_if_match_is_428(lib):
     _imported(lib)
     client = person()
