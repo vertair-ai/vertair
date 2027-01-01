@@ -345,7 +345,8 @@ def test_req06_send_back_on_a_closed_review_task_is_409_review_closed(lib, pm_ag
 def test_req06_a_draft_that_is_running_again_is_409_draft_running(lib, pm_agents, action, running):
     ada = person(REQUESTER)
     _, task_id, review_id, _ = draft('needs-clarification')
-    move(task_id, running)
+    # A person moves it: Vertair itself moves no draft back to `proposed`.
+    store.transition_status(task_id, running, actor=REQUESTER, origin=write_gate.Origins.ADMIN_UI)
     before = snapshot()
     refused(post_review(ada, review_id, action), before, 409, 'DRAFT_RUNNING')
     assert status_of(review_id) == 'ready'
