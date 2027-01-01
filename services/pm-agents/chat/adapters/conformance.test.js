@@ -16,12 +16,19 @@
 //   (fixtures/), so the adapter's arguments, its parsing and its process
 //   handling are the production code's. Nothing runs the real tool.
 //
+// - The walk adapter (REQ-17) runs its own tool, which calls Core: a small
+//   HTTP server takes Core's place, and holds a request open so that a turn
+//   is still running when it is interrupted or stopped. Its tool writes no
+//   probe, so its run checks the events, the token Core is sent, and that
+//   no process of the session is left.
+//
 //   node --test services/pm-agents/chat/adapters/
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -144,7 +151,14 @@ function send(chat, text) {
   chat.session.send(text);
 }
 
-for (const name of ['stub', 'claude-code']) {
+// Every configured adapter, each run below.
+const CONTRACT = ['stub', 'claude-code', 'walk'];
+
+test('every configured adapter runs the contract', () => {
+  assert.deepEqual([...adapters.names].sort(), [...CONTRACT].sort());
+});
+
+for (const name of CONTRACT.filter((adapter) => adapter !== 'walk')) {
   test(`${name}: start, send, stream, interrupt, stop`, async (t) => {
     const ws = workspace(t);
     const chat = open(name, ws);
@@ -221,6 +235,103 @@ for (const name of ['stub', 'claude-code']) {
     await chat.session.stop();
   });
 }
+
+// Core's stand-in for the walk adapter: it records each request and answers
+// it, except the read of the item HELD, which it holds open.
+const HELD = '00000000-0000-4000-8000-000000000000';
+async function walkCore(t) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
+    if (req.url === `/api/work-items/${HELD}`) return;
+    res.setHeader('Content-Type', 'application/json');
+    res.end('{"id":"read"}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  return { url: `http://127.0.0.1:${server.address().port}`, requests };
+}
+
+async function until(check, what, ms = 10000) {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+test('walk: start, send, stream, interrupt, stop', async (t) => {
+  const core = await walkCore(t);
+  const ws = workspace(t);
+  const chat = open('walk', ws);
+  // The stand-in's log line, kept off the test's output.
+  const write = process.stdout.write;
+  process.stdout.write = function (chunk, ...rest) {
+    return String(chunk).startsWith('chat-walk-turn ') ? true : write.call(this, chunk, ...rest);
+  };
+  t.after(() => { process.stdout.write = write; });
+  chat.session.start(ws.worktree, { ...ws.env, VERTAIR_CORE_URL: core.url });
+
+  // Send: a turn streams its events and ends.
+  let sent = chat.events.length;
+  chat.session.send('read item 11111111-1111-4111-8111-111111111111');
+  await chat.next((event) => event.type === 'turn_end');
+  const turn = chat.events.slice(sent);
+  assert.deepEqual(turn.map((event) => event.type), ['tool_use', 'text', 'turn_end']);
+  assert.equal(typeof turn[0].name, 'string');
+  assert.equal(typeof turn[0].input, 'object');
+  assert.match(turn[1].text, /: 200\n\{"id":"read"\}$/);
+  assert.equal(turn[2].reason, undefined);
+  // It called Core with the session's token, and left no process behind.
+  assert.deepEqual(core.requests.map((request) => request.authorization), [`Bearer ${TOKEN}`]);
+  assert.ok(await gone(carrying(SESSION_ID)), 'the finished turn left a process behind');
+
+  // Interrupt ends the current turn, and its subprocess.
+  sent = chat.events.length;
+  chat.session.send(`read item ${HELD}`);
+  await until(() => core.requests.length === 2, 'the held request reached Core');
+  assert.ok(carrying(SESSION_ID).length > 0, 'the held turn is not running');
+  chat.session.interrupt();
+  const end = await chat.next((event) => event.type === 'turn_end');
+  assert.equal(end.reason, 'interrupted');
+  assert.ok(await gone(carrying(SESSION_ID)), 'the interrupted turn left a process behind');
+
+  // The session still takes a prompt, and stop ends it mid-turn.
+  chat.session.send('third');
+  const third = await chat.next((event) => event.type === 'text');
+  assert.equal(third.text, 'heard');
+  await chat.next((event) => event.type === 'turn_end');
+  chat.session.send(`read item ${HELD}`);
+  await until(() => core.requests.length === 3, 'the second held request reached Core');
+  const before = chat.events.length;
+  await chat.session.stop();
+  assert.ok(await gone(carrying(SESSION_ID)), 'the stopped session left a process behind');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(chat.events.length, before, 'an event followed the stop');
+  assert.throws(() => chat.session.send('after the stop'), /not running/);
+});
+
+test('walk: a tool that exits non-zero is a fatal error', async (t) => {
+  const ws = workspace(t);
+  const chat = open('walk', ws);
+  const write = process.stdout.write;
+  process.stdout.write = function (chunk, ...rest) {
+    return String(chunk).startsWith('chat-walk-turn ') ? true : write.call(this, chunk, ...rest);
+  };
+  t.after(() => { process.stdout.write = write; });
+  // Without Core's address the tool cannot run.
+  chat.session.start(ws.worktree, ws.env);
+  chat.session.send('hello');
+  const error = await chat.next((event) => event.type === 'error');
+  assert.equal(error.fatal, true);
+  assert.match(error.message, /exited unexpectedly \(status 78\)/);
+  assert.ok(!chat.events.some((event) => event.type === 'turn_end'));
+  assert.ok(await gone(carrying(SESSION_ID)), 'the crashed turn left a process behind');
+  await chat.session.stop();
+});
 
 test('claude-code: the first turn names the session and each later turn resumes it', async (t) => {
   const ws = workspace(t);
