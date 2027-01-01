@@ -7,7 +7,8 @@ refused 403 and each state-changing call carrying Django's CSRF token.
   POST   /api/chat/sessions                 start a session; body ``{"repo"?}``
   GET    /api/chat/sessions                 the person's live sessions and the
                                             library's repositories
-  POST   /api/chat/sessions/<id>/messages   send text; body ``{"text", "id"?}``
+  POST   /api/chat/sessions/<id>/messages   send text; body ``{"text", "id"?,
+                                            "reference"?}``
   POST   /api/chat/sessions/<id>/interrupt  end the current turn
   DELETE /api/chat/sessions/<id>            stop the session
   GET    /api/chat/sessions/<id>/events     the session's events, as
@@ -23,13 +24,14 @@ names):
 - ``vertair:chat:commands`` — the one command stream Core writes and the chat
   process reads. Each entry has ``type`` (``start``, ``message``,
   ``interrupt``, ``stop``) and ``sessionId``; a start adds ``repo``,
-  ``token``, ``idleSeconds`` and ``liveSeconds``, and a message ``text``
-  and ``id``.
+  ``token``, ``idleSeconds`` and ``liveSeconds``, and a message ``text``,
+  ``id`` and, when the message has one, ``reference``.
 - ``vertair:chat:events:<sessionId>`` — one event stream per session, which
   the chat process writes. Core creates it, empty, with the record, and
   deletes it with the record. Core also writes into it each message of the
-  person that it accepts, as an event ``type=user`` with ``id`` and
-  ``text``, before the message's command.
+  person that it accepts, as an event ``type=user`` with ``id``, ``text``
+  and, when the message has one, ``reference``, before the message's
+  command.
 - ``vertair:chat:session:<sessionId>`` — the session's record, a hash:
   ``sessionId``, ``username``, ``userId`` (the text of the account's primary
   key; a record from before it was added has none), ``repo``,
@@ -65,7 +67,12 @@ the start), and is skipped and deleted as an answered record whose live key
 is gone is.
 
 **A message** (REQ-05). Its ``id`` is a UUID the browser makes, kept in lower
-case; Core makes one when the body has none. One Redis script,
+case; Core makes one when the body has none. Its optional ``reference``
+names the page the person has open (REQ-08); ``chat_reference.check``
+checks it, and it is refused 400 before anything is written. The checked
+object goes as JSON text into the event and the command; a message without
+a reference has no such key, and ``"reference": null`` is refused. Core does
+not look up the named thing. One Redis script,
 ``_SEND_MESSAGE``, checks that the record and the live key exist and that the
 id is new, and then writes the ``user`` event, the record's ``message:<id>``
 field and the ``message`` command, in that order. It answers 202 for a new
@@ -89,7 +96,7 @@ from django.utils import timezone
 from artifacts import credentials
 from artifacts.models import CREDENTIAL_CLASS_CHAT
 
-from . import gitrepo
+from . import chat_reference, gitrepo
 from .views import _json_object, library_view
 
 logger = logging.getLogger(__name__)
@@ -118,7 +125,7 @@ EVENTS_POLL_SECONDS = 1.0
 COMMAND_STREAM_MAXLEN = 10000
 
 START_KEYS = {'repo'}
-MESSAGE_KEYS = {'text', 'id'}
+MESSAGE_KEYS = {'text', 'id', 'reference'}
 STREAM_ID = re.compile(r'^\d+-\d+$')
 
 
@@ -174,7 +181,9 @@ return 1
 # starts. The event stream is written without a bound, as the chat process
 # writes it; the command stream with the bound ``_send`` gives it.
 # KEYS: the record, the live key, the event stream, the command stream.
-# ARGV: the id, the text, the session id, COMMAND_STREAM_MAXLEN.
+# ARGV: the id, the text, the session id, COMMAND_STREAM_MAXLEN, and the
+# reference as JSON text, or '' for a message without one (which then gets
+# no ``reference`` field in the event or the command).
 _SEND_MESSAGE = """
 if redis.call('EXISTS', KEYS[1]) == 0 or redis.call('EXISTS', KEYS[2]) == 0 then
   return 'gone'
@@ -183,10 +192,17 @@ local field = 'message:' .. ARGV[1]
 if redis.call('HEXISTS', KEYS[1], field) == 1 then
   return 'repeat'
 end
-redis.call('XADD', KEYS[3], '*', 'type', 'user', 'id', ARGV[1], 'text', ARGV[2])
+local event = {'type', 'user', 'id', ARGV[1], 'text', ARGV[2]}
+local command = {'type', 'message', 'sessionId', ARGV[3], 'text', ARGV[2], 'id', ARGV[1]}
+if ARGV[5] ~= '' then
+  table.insert(event, 'reference')
+  table.insert(event, ARGV[5])
+  table.insert(command, 'reference')
+  table.insert(command, ARGV[5])
+end
+redis.call('XADD', KEYS[3], '*', unpack(event))
 redis.call('HSET', KEYS[1], field, '1')
-redis.call('XADD', KEYS[4], 'MAXLEN', '~', ARGV[4], '*', 'type', 'message', 'sessionId', ARGV[3],
-           'text', ARGV[2], 'id', ARGV[1])
+redis.call('XADD', KEYS[4], 'MAXLEN', '~', ARGV[4], '*', unpack(command))
 return 'sent'
 """
 
@@ -426,13 +442,23 @@ def messages(request, caller, session_id):
             return JsonResponse({'error': 'id must be a UUID'}, status=400)
     else:
         message_id = str(uuid.uuid4())
+    reference = ''
+    if 'reference' in body:
+        # A key with the value null is refused: a message without a
+        # reference has no such key (REQ-08).
+        checked, reason = chat_reference.check(body['reference'])
+        if checked is None:
+            return JsonResponse({'error': f'reference refused: {reason}'}, status=400)
+        # ASCII only: a title that the browser cut can end with half of a
+        # surrogate pair, which UTF-8 cannot carry and a JSON escape can.
+        reference = json.dumps(checked, separators=(',', ':'))
     try:
         client = _client()
         if _owned_live(client, caller.username, session_id) is None:
             return _not_found(session_id)
         result = client.register_script(_SEND_MESSAGE)(
             keys=[record_key(session_id), live_key(session_id), events_key(session_id), COMMAND_STREAM],
-            args=[message_id, text, session_id, COMMAND_STREAM_MAXLEN])
+            args=[message_id, text, session_id, COMMAND_STREAM_MAXLEN, reference])
     except redis.RedisError as err:
         return _unavailable(err)
     if result == 'gone':
