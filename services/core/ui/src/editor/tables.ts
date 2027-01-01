@@ -1,3 +1,4 @@
+import { isolateHistory, redo, undo } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { ChangeSet, type ChangeSpec, type EditorState, type Extension, Prec, type Range, StateField, type Text, Facet } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
@@ -75,7 +76,7 @@ function parseDoc(doc: Text, from: number, to: number): TableModel {
 
 const escapeCell = (s: string) => s.replace(/\r?\n/g, ' ').replace(/\\?\|/g, '\\|').trim();
 
-function tableAt(view: EditorView, pos: number): { from: number; to: number } | undefined {
+export function tableAt(view: EditorView, pos: number): { from: number; to: number } | undefined {
   for (let n = syntaxTree(view.state).resolveInner(pos, 1); n; n = n.parent!) {
     if (n.name === 'Table') return { from: n.from, to: n.to };
     if (!n.parent) return undefined;
@@ -165,6 +166,7 @@ class TableWidget extends WidgetType {
           td.contentEditable = 'plaintext-only';
           td.spellcheck = false;
           td.tabIndex = -1;
+          td.addEventListener('mousedown', (e) => cellPress(view, wrap, td, e));
           td.addEventListener('blur', () => commit(view, wrap, td));
           td.addEventListener('keydown', (e) => cellKey(view, wrap, td, e));
           td.addEventListener('paste', (e) => {
@@ -195,14 +197,102 @@ function cellEdit(doc: Text, t: { from: number; to: number }, td: HTMLElement): 
   return { from: cell.from, to: cell.to, insert: next + guard };
 }
 
+/** The table of a cell's widget and the cell's pending change, or null when there is none or the widget is gone. */
+function pendingEdit(view: EditorView, wrap: HTMLElement, td: HTMLElement): ChangeSpec | null {
+  if (!wrap.isConnected) return null;
+  // A cell being removed by a redraw blurs while the view is mid-update and cannot locate it: its edit was
+  // already written by whatever caused the redraw.
+  let pos: number;
+  try {
+    pos = view.posAtDOM(wrap);
+  } catch {
+    return null;
+  }
+  const t = tableAt(view, pos);
+  return (t && cellEdit(view.state.doc, t, td)) ?? null;
+}
+
+/**
+ * Writes an edited cell back to the source as one change, its own undo step; null (a no-op) when the text is unchanged.
+ * Returns the changes, so positions taken before the write can be mapped through it.
+ */
+function write(view: EditorView, wrap: HTMLElement, td: HTMLElement): ChangeSet | null {
+  const change = pendingEdit(view, wrap, td);
+  if (!change) return null;
+  const tr = view.state.update({ changes: change, userEvent: 'input.type', annotations: isolateHistory.of('full') });
+  view.dispatch(tr);
+  return tr.changes;
+}
+
 /** Writes an edited cell back to the source as one change; a no-op when the text is unchanged. */
 function commit(view: EditorView, wrap: HTMLElement, td: HTMLElement): boolean {
-  if (!wrap.isConnected) return false;
-  const t = tableAt(view, view.posAtDOM(wrap));
-  const change = t && cellEdit(view.state.doc, t, td);
-  if (!change) return false;
-  view.dispatch({ changes: change, userEvent: 'input.type' });
-  return true;
+  return write(view, wrap, td) !== null;
+}
+
+/** The offset within `td`'s text of the character under the point, or null when the browser cannot tell. */
+function offsetAtPoint(td: HTMLElement, x: number, y: number): number | null {
+  const d = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => globalThis.Range | null;
+  };
+  let node: Node | null = null;
+  let offset = 0;
+  if (typeof d.caretPositionFromPoint === 'function') {
+    const p = d.caretPositionFromPoint(x, y);
+    if (p) [node, offset] = [p.offsetNode, p.offset];
+  } else if (typeof d.caretRangeFromPoint === 'function') {
+    const r = d.caretRangeFromPoint(x, y);
+    if (r) [node, offset] = [r.startContainer, r.startOffset];
+  }
+  if (!node || !td.contains(node)) return null;
+  const range = document.createRange();
+  range.setStart(td, 0);
+  range.setEnd(node, offset);
+  return range.toString().length;
+}
+
+/** Puts the DOM caret at `offset` characters into the cell's text (its end when `offset` is null or past it). */
+function placeCaret(td: HTMLElement, offset: number | null) {
+  const text = td.textContent ?? '';
+  const at = offset === null ? text.length : Math.min(offset, text.length);
+  const sel = document.getSelection();
+  if (!sel) return;
+  const node = td.firstChild?.nodeType === Node.TEXT_NODE ? td.firstChild : null;
+  if (node) sel.collapse(node, Math.min(at, node.textContent?.length ?? 0));
+  else sel.collapse(td, 0);
+}
+
+/**
+ * A press in a cell while another cell of the editor holds an unwritten change: the change is written, the table is
+ * drawn again, and the pressed cell (found again by its table, row and column) gets the focus at the pressed character.
+ * Without a pending change the browser places the caret as usual.
+ */
+function cellPress(view: EditorView, wrap: HTMLElement, td: HTMLElement, e: MouseEvent) {
+  if (e.button !== 0) return;
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || active === td || !view.contentDOM.contains(active)) return;
+  const activeWrap = active.closest<HTMLElement>('.cm-table-editable');
+  if (!activeWrap || !active.matches('[data-row]') || !pendingEdit(view, activeWrap, active)) return;
+  let tablePos: number;
+  try {
+    tablePos = view.posAtDOM(wrap);
+  } catch {
+    return;
+  }
+  const r = Number(td.dataset.row);
+  const c = Number(td.dataset.col);
+  const before = td.textContent ?? '';
+  const offset = offsetAtPoint(td, e.clientX, e.clientY);
+  // The focus moves by hand: the browser would blur the first cell and focus one that the redraw then removes.
+  e.preventDefault();
+  const changes = write(view, activeWrap, active);
+  if (!changes) return;
+  const pos = changes.mapPos(tablePos, -1);
+  const next = findCell(view, pos, r, c);
+  if (!next) return;
+  next.focus();
+  // When the redraw changed the pressed cell's text, the pressed character may have moved: the caret goes to the end.
+  placeCaret(next, (next.textContent ?? '') === before ? offset : null);
 }
 
 export type Align = TableModel['align'][number];
@@ -449,14 +539,57 @@ function focusToolbar() {
   document.querySelector<HTMLButtonElement>('[data-table-toolbar] button:not(:disabled)')?.focus();
 }
 
-function focusCell(view: EditorView, tablePos: number, r: number, c: number) {
+/** The cell (r, c) of the table drawn at `tablePos`, if it is on the page. */
+function findCell(view: EditorView, tablePos: number, r: number, c: number): HTMLElement | null {
   for (const w of Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.cm-table-wrap'))) {
     if (view.posAtDOM(w) !== tablePos) continue;
-    w.querySelector<HTMLElement>(`[data-row="${r}"][data-col="${c}"]`)?.focus();
+    return w.querySelector<HTMLElement>(`[data-row="${r}"][data-col="${c}"]`);
   }
+  return null;
+}
+
+function focusCell(view: EditorView, tablePos: number, r: number, c: number) {
+  findCell(view, tablePos, r, c)?.focus();
+}
+
+/** Moves the focus into the table cell the caret lies in (after Raw -> Formatted); false when it is not in a table. */
+export function focusCaretCell(view: EditorView): boolean {
+  const pos = view.state.selection.main.head;
+  const t = tableAt(view, pos);
+  if (!t || pos < t.from || pos > t.to) return false;
+  const [r, c] = cellAtPos(view.state.doc, t, pos);
+  focusCell(view, t.from, r, c);
+  return true;
+}
+
+/**
+ * Undo or redo from inside a cell. The cell is a separate editing surface and the history belongs to the document:
+ * the pending edit is written first, as its own step, then one step of the document is taken back (or redone) and
+ * the focus goes to the place of that step, a cell when it lies in a table. With nothing to do, the focus stays.
+ */
+function cellHistory(view: EditorView, wrap: HTMLElement, td: HTMLElement, back: boolean) {
+  commit(view, wrap, td);
+  let at: number | null = null;
+  const done = (back ? undo : redo)({
+    state: view.state,
+    dispatch: (tr) => {
+      tr.changes.iterChangedRanges((_a, _b, from) => void (at ??= from));
+      view.dispatch(tr);
+    },
+  });
+  if (!done) return;
+  if (at !== null) view.dispatch({ selection: { anchor: Math.min(at, view.state.doc.length) } });
+  if (!focusCaretCell(view)) view.focus();
 }
 
 function cellKey(view: EditorView, wrap: HTMLElement, td: HTMLElement, e: KeyboardEvent) {
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === 'z' || k === 'y')) {
+    e.preventDefault();
+    e.stopPropagation();
+    cellHistory(view, wrap, td, k === 'z' && !e.shiftKey);
+    return;
+  }
   const tablePos = view.posAtDOM(wrap);
   const r = Number(td.dataset.row);
   const c = Number(td.dataset.col);
