@@ -69,7 +69,8 @@ def artifact_metadata(artifact: Artifact) -> dict:
     """The metadata half of the artifact record (REQ-01, REQ-04, REQ-05,
     REQ-08): type, status with its history, the latest-commit field, the
     supersession links in both directions, and the governing PRD with its
-    history (Governing PRD Link REQ-07). A link carries the id of the link
+    history (Governing PRD Link REQ-07), and the stored projects with
+    their history (Shared Library REQ-03). A link carries the id of the link
     record it was read from, so a consumer can cite it (REQ-07)."""
     return {
         'documentType': artifact.document_type_id,
@@ -87,5 +88,13 @@ def artifact_metadata(artifact: Artifact) -> dict:
             {'previousPrd': _id(c.previous_prd_id), 'newPrd': _id(c.new_prd_id), 'actor': c.actor,
              'changedAt': c.changed_at.isoformat()}
             for c in artifact.governing_prd_changes.order_by('id')
+        ],
+        # Shared Library REQ-03: the stored list, not the answer of
+        # ``library.document_projects.of``, with its history.
+        'projects': list(artifact.projects),
+        'projectsHistory': [
+            {'previous': list(c.previous_projects), 'new': list(c.new_projects), 'actor': c.actor,
+             'changedAt': c.changed_at.isoformat()}
+            for c in artifact.projects_changes.order_by('id')
         ],
     }

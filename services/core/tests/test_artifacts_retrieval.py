@@ -76,6 +76,9 @@ def test_record_flag_returns_identity_and_nothing_else(artifact_env):
         # Governing PRD Link REQ-07: only a Feature Specification has one.
         'governingPrd': None,
         'governingPrdHistory': [],
+        # Shared Library REQ-03: no project is stored on a new upload.
+        'projects': [],
+        'projectsHistory': [],
     }
 
 

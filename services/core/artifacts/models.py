@@ -143,6 +143,13 @@ class Artifact(models.Model):
         'self', null=True, blank=True, on_delete=models.PROTECT, related_name='governed_specifications',
         verbose_name='governing PRD',
     )
+    # Shared Library REQ-03: the projects of a PRD, in their order, the first
+    # holding the PRD's tasks; or the one project of a specification under a
+    # shared PRD. Empty for every other record. ``library.document_projects.of``
+    # is the only reader of what it means; ``apply_metadata`` is its only
+    # writer. The database default (``db_default``) keeps an insert of an
+    # older release, which names no such column, valid.
+    projects = ArrayField(models.TextField(), default=list, blank=True, db_default=[])
 
     class Meta:
         db_table = 'artifact'
@@ -240,6 +247,27 @@ class ArtifactGoverningPrdChange(models.Model):
 
     def __str__(self) -> str:
         return f'{self.artifact_id}: {self.previous_prd_id} -> {self.new_prd_id}'
+
+
+class ArtifactProjectsChange(models.Model):
+    """One change of a document's stored projects: who, when, and the list
+    before and after, either of them empty (Shared Library REQ-03), in the
+    form of ``ArtifactGoverningPrdChange``."""
+
+    id = models.BigAutoField(primary_key=True)
+    artifact = models.ForeignKey(Artifact, on_delete=models.PROTECT, related_name='projects_changes')
+    previous_projects = ArrayField(models.TextField(), default=list, blank=True)
+    new_projects = ArrayField(models.TextField(), default=list, blank=True)
+    # A person's name, or an agent as ``<agentId>:<sessionId>``.
+    actor = models.TextField()
+    changed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'artifact_projects_change'
+        ordering = ['id']
+
+    def __str__(self) -> str:
+        return f'{self.artifact_id}: {self.previous_projects} -> {self.new_projects}'
 
 
 class ArtifactSupersession(models.Model):
@@ -450,6 +478,13 @@ def record_governing_prd(artifact: Artifact, *, previous: Artifact | None, new: 
     transaction."""
     ArtifactGoverningPrdChange.objects.create(artifact=artifact, previous_prd=previous, new_prd=new, actor=actor,
                                               changed_at=changed_at)
+
+
+def record_projects(artifact: Artifact, *, previous, new, actor: str, changed_at) -> None:
+    """One history row for a change of the stored projects (Shared Library
+    REQ-03), in the caller's transaction."""
+    ArtifactProjectsChange.objects.create(artifact=artifact, previous_projects=list(previous or ()),
+                                          new_projects=list(new or ()), actor=actor, changed_at=changed_at)
 
 
 def start_as_draft(artifact: Artifact, *, actor: str, changed_at=None) -> bool:
