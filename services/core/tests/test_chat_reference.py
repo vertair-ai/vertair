@@ -245,6 +245,17 @@ def test_a_title_with_quotes_and_brackets_arrives_unchanged(env, redis_client):
         assert json.loads(fields['reference']) == value
 
 
+def test_a_title_cut_inside_a_surrogate_pair_is_accepted(env, redis_client):
+    client, token, session_id = quiet_session(env)
+    value = changed(WORK_ITEM, 'open.title', 'a cut title \ud83d')
+
+    response = post(client, token, session_id, {'text': 'what is this?', 'reference': value})
+
+    assert response.status_code == 202, response.content
+    [event] = user_events(redis_client, session_id)
+    assert json.loads(event['reference']) == value
+
+
 def test_a_repeat_with_a_reference_writes_one_event(env, redis_client):
     client, token, session_id = quiet_session(env)
     message_id = str(uuid.uuid4())

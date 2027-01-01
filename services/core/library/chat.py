@@ -449,7 +449,9 @@ def messages(request, caller, session_id):
         checked, reason = chat_reference.check(body['reference'])
         if checked is None:
             return JsonResponse({'error': f'reference refused: {reason}'}, status=400)
-        reference = json.dumps(checked, ensure_ascii=False, separators=(',', ':'))
+        # ASCII only: a title that the browser cut can end with half of a
+        # surrogate pair, which UTF-8 cannot carry and a JSON escape can.
+        reference = json.dumps(checked, separators=(',', ':'))
     try:
         client = _client()
         if _owned_live(client, caller.username, session_id) is None:
