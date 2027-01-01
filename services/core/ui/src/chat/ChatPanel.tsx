@@ -109,25 +109,30 @@ export function ChatPanel({ chat, onLink }: { chat: Chat; onLink?: () => void })
   // True from a press on a control that can leave the panel ("Open", "All chats", "End chat", "Stop") until the list or the
   // open chat changes.
   const leaving = useRef(false);
-  // The chat whose "Stop" the person pressed, until its turn ends.
+  // The element of the panel that has the focus. An element that is taken off the page with the focus stays here.
+  const focused = useRef<HTMLElement | null>(null);
+  // The chat whose "Stop" the person pressed, until no turn runs.
   const [stopPressed, setStopPressed] = useState<string | null>(null);
 
   // After a refused send the text is still there, so the focus goes back to "Send"; after a sent message the field is
   // empty and "Send" is disabled, so it goes to the field.
   useSendFocus(sendOutcome === 'refused' ? sendOutcome : null, sending, sendButton);
   useSendFocus(sendOutcome === 'sent' ? sendOutcome : null, sending, field);
-  // "Stop" leaves once the turn has ended; when the person had pressed it, the focus goes to the field.
+  // "Stop" leaves once no turn runs; when the person had pressed it, the focus goes to the field.
   const stopping = stopPressed !== null && stopPressed === openId ? stopPressed : null;
   useSendFocus(stopping, transcript.running, field);
   useEffect(() => {
     if (stopPressed !== null && (stopPressed !== openId || !transcript.running)) setStopPressed(null);
   }, [stopPressed, openId, transcript.running]);
 
-  // A control that left took the focus with it, to the page's body, where Escape would reach the layer under the chat. The
-  // focus then goes to the message box, or to the list's first control. A focus that the person moved stays.
+  // A control that left, by its press or with its chat when the list was read again, took the focus with it, to the page's
+  // body, where Escape would reach the layer under the chat. The focus then goes to the message box, or to the list's first
+  // control. A focus that the person moved stays.
   useEffect(() => {
-    if (!leaving.current) return;
+    const left = leaving.current || focused.current?.isConnected === false;
     leaving.current = false;
+    if (!left) return;
+    focused.current = null;
     if (document.activeElement === null || document.activeElement === document.body) panel.current?.querySelector<HTMLElement>('[data-chat-focus]')?.focus();
   }, [openId, chat.sessions]);
 
@@ -185,7 +190,13 @@ export function ChatPanel({ chat, onLink }: { chat: Chat; onLink?: () => void })
   // An open chat's conversation, or an ended chat's, which keeps its messages.
   const logShown = open !== null || (chat.endedNote !== null && transcript.entries.length > 0);
   return (
-    <section ref={panel} aria-label="Chat" className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 bg-background p-3">
+    <section
+      ref={panel}
+      aria-label="Chat"
+      onFocus={(e) => (focused.current = e.target)}
+      onBlur={() => (focused.current = null)}
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 bg-background p-3"
+    >
       <div className="flex flex-wrap items-center justify-end gap-2 empty:hidden">
         {open === null && chat.repos.length > 1 && (
           <label className="flex min-w-0 items-center gap-1">

@@ -428,8 +428,11 @@ describe('the Chat panel (REQ-01)', () => {
   it('tells the person when the session list cannot be read (Redis down)', async () => {
     const api = mockApi({});
     const chat = mockChat(api, {});
+    const user = renderApp('#/documents');
+    const button = await screen.findByRole('button', { name: 'Chat' });
+    await waitFor(() => expect(chat.calls).toHaveLength(1));
     chat.refuseNext('list', 503, { error: 'Chat is unavailable.' });
-    await renderOpen('#/documents');
+    await user.click(button);
     expect(await screen.findByText('Chat is unavailable.')).toBeInTheDocument();
     expect(message()).toBeEnabled();
   });
@@ -443,6 +446,8 @@ describe('the Chat panel (REQ-01)', () => {
     await waitFor(() => expect(env.chat.sessions.size).toBe(0));
     const id = session.sessionId;
     expect(env.chat.calls).toEqual([
+      // The page's load and the opening of the panel each read the list.
+      'GET /api/chat/sessions',
       'GET /api/chat/sessions',
       'POST /api/chat/sessions',
       `POST /api/chat/sessions/${id}/messages`,
