@@ -246,3 +246,59 @@ def test_a_form_the_profile_does_not_declare_is_not_derived():
     only_links, _ = candidates('## REQ-01 — S\nFEATURE-X#REQ-03 REQ-04 [x](x.md#a) REQ-05\n',
                                forms=frozenset({'anchor'}))
     assert [r['form'] for _, r in only_links] == ['link'] and 'locals' in only_links[0][1]
+
+
+# --- comment markers in a heading (REQ-13) ----------------------------------------------
+
+OPEN = '[💬](#md-thread-a1b2)'
+RESOLVED = '[✅](#md-thread-c3d4)'
+
+
+def _reading(text):
+    structure = parse(text, PATTERNS)
+    return ([(e.kind, e.local, e.title, e.line, e.parent) for e in structure.entities],
+            structure.anchors, structure.owner)
+
+
+@pytest.mark.parametrize('marker', [OPEN, RESOLVED, ' ' + OPEN, '\t' + RESOLVED])
+def test_a_marked_heading_gives_the_same_title_identifier_anchor_and_owner_as_without(marker):
+    plain = '## Scope\n### REQ-04 — Login\nText.\n### Notes ###\n'
+    marked = f'## Scope{marker}\n### REQ-04 — Login{marker}\nText.\n### Notes{marker} ###\n'
+    assert _reading(marked) == _reading(plain)
+    structure, found = entities(marked)
+    assert found['REQ-04'].title == 'Login'
+    assert [a for _, a, _ in structure.anchors] == ['scope', 'req-04--login', 'notes']
+
+
+def test_the_defining_span_of_a_marked_heading_is_the_identifier_in_the_unchanged_line():
+    for line in (f'### REQ-04 — Login{OPEN}', f'### REQ-04 — Login {RESOLVED}'):
+        structure = parse(line + '\n', PATTERNS)
+        start, end = structure.defining[1]
+        assert line[start:end] == 'REQ-04', line
+
+
+def test_a_marker_before_the_identifier_is_skipped_and_the_span_stays_inside_the_heading():
+    line = f'### {OPEN} REQ-04 — Login'
+    structure, found = entities(line + '\n')
+    assert found['REQ-04'].title == 'Login'
+    start, end = structure.defining[1]
+    assert line[start:end] == 'REQ-04'
+    assert structure.anchors == [(1, 'req-04--login', 0)]
+
+
+def test_a_heading_that_holds_only_a_marker_is_read_as_an_empty_heading():
+    plain = '## REQ-01 — S\n##\ntext\n'
+    marked = f'## REQ-01 — S\n## {OPEN}\ntext\n'
+    assert _reading(marked) == _reading(plain)
+    assert [line for line, _, _ in parse(marked, PATTERNS).anchors] == [1]
+
+
+def test_two_equal_headings_one_of_them_marked_and_the_second_still_gets_its_number():
+    for text in (f'## Notes\n## Notes{OPEN}\n', f'## Notes {RESOLVED}\n## Notes\n'):
+        assert [a for _, a, _ in parse(text, PATTERNS).anchors] == ['notes', 'notes-1'], text
+
+
+def test_the_identifier_of_a_marked_heading_is_not_read_as_a_bare_citation():
+    for line in (f'## REQ-04 — Login{OPEN}', f'## {OPEN} REQ-04 — Login'):
+        citations, _ = candidates(line + '\n', frozenset({'bare'}))
+        assert citations == [], line

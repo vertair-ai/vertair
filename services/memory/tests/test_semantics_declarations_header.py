@@ -111,3 +111,30 @@ def test_only_a_level_one_heading_is_a_title_and_a_closing_run_of_hashes_is_not_
 def test_an_escaped_pipe_stays_in_its_cell():
     declared = header.read('| Document ID | A\\|B |\n')
     assert declared.fields['Document ID'].value == 'A|B'
+
+
+# --- comment markers in a heading (REQ-13) ----------------------------------------------
+
+OPEN = '[💬](#md-thread-a1b2)'
+RESOLVED = '[✅](#md-thread-a1b2)'
+
+
+def test_a_comment_marker_is_not_part_of_the_title():
+    plain = header.read('# Feature X\n')
+    assert plain.heading == header.Declared('Feature X', 1)
+    for line in (f'# Feature X{OPEN}', f'# Feature X{RESOLVED}', f'# Feature X {OPEN}',
+                 f'# Feature X\t{RESOLVED}', f'# Feature X{OPEN} #', f'# Feature X{OPEN}{RESOLVED}'):
+        assert header.read(line + '\n').heading == plain.heading, line
+
+
+def test_a_heading_that_holds_only_a_marker_is_empty_and_the_next_heading_is_the_title():
+    text = f'# {OPEN}\n\n# Real title{RESOLVED}\n'
+    assert header.read(text).heading == header.Declared('Real title', 3)
+
+
+def test_a_marker_on_the_title_changes_no_field_and_a_marked_level_two_heading_still_ends_the_header():
+    text = (f'# T{OPEN}\n\n| Field | Value |\n| --- | --- |\n| Document ID | A |\n\n'
+            f'## {OPEN}\n\n| Target version | 7.0 |\n')
+    declared = header.read(text)
+    assert declared.heading == header.Declared('T', 1)
+    assert declared.fields == {'Field': header.Declared('Value', 3), 'Document ID': header.Declared('A', 5)}
