@@ -211,6 +211,33 @@ describe('merge to main (REQ-12)', () => {
   });
 });
 
+describe('what the Save button says', () => {
+  test('Save, then Saved until the next edit', async () => {
+    const { user } = await openDocument('Mine\n');
+    const button = screen.getByRole('button', { name: 'Save document' });
+    expect(button).toHaveTextContent(/^Save$/);
+    caretAt('Mine');
+    typeText('!');
+    expect(button).toHaveTextContent(/^Save$/);
+    await user.click(button);
+    await vi.waitFor(() => expect(button).toHaveTextContent(/^Saved$/));
+    typeText('?');
+    await vi.waitFor(() => expect(button).toHaveTextContent(/^Save$/));
+  });
+
+  test('a refused save says Save again and keeps the sign for unsaved changes', async () => {
+    const { user, api } = await openDocument('Mine\n');
+    api.on((req) => (req.method === 'PUT' ? { status: 500, body: { error: 'no room' } } : undefined));
+    caretAt('Mine');
+    typeText('!');
+    const button = screen.getByRole('button', { name: 'Save document' });
+    await user.click(button);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(button).toHaveTextContent(/^Save$/);
+    expect(screen.getByLabelText('unsaved changes')).toBeInTheDocument();
+  });
+});
+
 describe('save conflict (REQ-13)', () => {
   test('Cancel keeps the editor text unsaved and the file unchanged', async () => {
     const { user, api, ref } = await openDocument('Mine\n');
