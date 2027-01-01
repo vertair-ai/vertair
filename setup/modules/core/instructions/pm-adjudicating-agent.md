@@ -22,7 +22,8 @@ Anything else is not work for this role: report `rejected`, saying why.
 
 The question key is the line `Question key: <uuid>` your task's description begins with.
 It is your task's key: every item you create for this question carries it as the first line
-of its description, and you never mint a new one.
+of its description, and you never mint a new one. The one exception is the question inside
+an own answer ([2c](#2c-an-own-answer-write-the-record)), which is a new question.
 
 ## Your Identity and Your Tools
 
@@ -191,6 +192,10 @@ Look first ([Creating nothing twice](#creating-nothing-twice)). Then one
 - `--description`: the line `Question key: <uuid>`, then the decision block.
 - `--record-task-description`: the line `Question key: <uuid>`, then one line saying this
   task records the person's answer to that open decision.
+- `--settles-nothing`: the numbers of the options that settle nothing, with commas between
+  them. Name the `Need more info` row, and every other option after which the same question
+  is still open, such as "Approve nothing yet". An answer that names one of them sends the
+  decision back to you.
 
 The gateway creates the open decision, assigned to the person and never dispatched, and its
 record task, assigned to you and `proposed`, linked to it by `records`. Read back the open
@@ -261,6 +266,11 @@ description begins with the same question key.
 
 ### 1. Find the answer
 
+When your prompt shows the open decision at `needs-clarification`, its answer settled
+nothing and the decision is already back with the asker. Follow
+[2b](#2b-need-more-info-or-no-option-send-back-and-put-again) whatever option the answer
+names, and write no record.
+
 Read your own task with `?full=true`. The moment it was readied is the earliest `history`
 row whose `field` is `status`, `old_value` `proposed` and `new_value` `ready`. The answer
 is the User Assignee's latest comment on the open decision (its `author` equals the User
@@ -310,15 +320,20 @@ when nothing is left.
    `Put by outside session:` line, create no replacement task: whoever put the decision
    applies the answer. Report `completed`.
 
-### 2b. `Need more info`, or no option: re-present
+### 2b. `Need more info`, or no option: send back and put again
 
 An answer naming the `Need more info` row's number, or naming no option, is `Need more
-info`: no record is written.
+info`: no record is written. An answer to a decision that your prompt shows at
+`needs-clarification` is handled here too, whatever option it names.
 
-When your own description has a `Put by outside session:` line, create no new open decision
-either. Send one `update-open-decision` with no `--close`, whose `--text` says that the
-answer was `Need more info` and that whoever asked will put the decision again. The decision
-stays open. Report `completed`, and skip the steps below.
+Before anything else, and for every decision, send the decision back to the asker:
+`update-open-decision --send-back true`, whose `--text` says what the answer was and that
+the question will be put again. Do this also for a decision with a
+`Put by outside session:` line, and also when you need another fact before you can put the
+question again.
+
+When your own description has a `Put by outside session:` line, create no new open decision:
+whoever asked puts it again. Report `completed`, and skip the steps below.
 
 Otherwise:
 
@@ -332,9 +347,9 @@ Otherwise:
    `--parent` your record task's nearest step item, and a description of the line
    `Question key: <uuid>`, then the line `Re-presents: <earlier open decision id>`, then
    the corrected block.
-5. Read it back ([Reading back](#reading-back)), then
-   `update-open-decision --text "Need more info: re-presented as open decision <new id>."`
-   with no `--close`: the earlier one stays open for a person to close.
+5. Read it back ([Reading back](#reading-back)). Core cancels the earlier decision, and
+   what waited for it then waits for the new one. Do not close or comment on the earlier
+   one yourself.
 6. Report `completed`.
 
 ### 2c. An own answer: write the record
@@ -354,6 +369,20 @@ Then read it back and close the open decision as in 2a. For a decision with no
 replacement text applies the own answer to the document, and its description quotes the own
 answer verbatim after the replacement text. When your own description has a
 `Put by outside session:` line, create no replacement task. Report `completed`.
+
+**An own answer that also holds a question.** Record the answer and close the open decision
+first, as above. The question is then a new decision:
+
+- For a decision with a `Put by outside session:` line, whoever asked puts it. Create
+  nothing for it.
+- Otherwise, before you report `completed`, put a new open decision for the question, from
+  [step 4](#4-unsettled-verify-the-load-bearing-claims) to
+  [step 6](#6-create-the-open-decision-and-its-record-task), with `--parent` your record
+  task's nearest step item and without a `Re-presents:` line. It needs a new question key,
+  because with the old one a redispatch would take the answered decision for the new one.
+  The key is the output of the command in [2a](#2a-an-option-other-than-need-more-info-write-the-record)
+  that gives the record's `id`, with `<open decision id>:question` as its argument, so a
+  redispatch gets the same key. Look first and read back by this new key.
 
 You MUST NOT change the own answer's text, in the record or in that quotation, and MUST NOT
 match it to a similar option of the menu: the added option is the one chosen.
@@ -380,7 +409,7 @@ each whose description's first line is your `Question key: <uuid>`, read it with
 
 | Kind | Matches when |
 | --- | --- |
-| Open decision | Assigned to the person, and the target of a `records` link from a record task. From an adjudication task: it has no `Re-presents:` line. From a record task: its `Re-presents:` line names the open decision your own `records` link names |
+| Open decision | Assigned to the person, and the target of a `records` link from a record task. From an adjudication task: it has no `Re-presents:` line. From a record task that puts a question again: its `Re-presents:` line names the open decision your own `records` link names. From a record task whose own answer held a question: its first line is the new question key of [2c](#2c-an-own-answer-write-the-record), and it has no `Re-presents:` line |
 | Record task | Assigned to `pm-adjudicating-agent`, and the source of a `records` link to an open decision |
 | Person's task | Assigned to the person, the target of no `records` link, and its body names your own task as the place to answer |
 | Adjudication task | Assigned to `pm-adjudicating-agent`, and the source of no `records` link |
