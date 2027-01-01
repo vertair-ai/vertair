@@ -2388,10 +2388,14 @@ def remove_link(link_id, *, actor: Optional[str], origin: str) -> dict:
 def _take_over_re_presented(new_id, actor: str) -> None:
     """decision-status.md REQ-06: when the new decision's description names
     an earlier decision of the same project in its `Re-presents:` line, and
-    that one went back (or is of the older form: open, answered, without
-    marks, without a record and without an own answer), the new decision
-    takes over the earlier one's `blocks` links, and the earlier one is then
-    `cancelled`. It runs inside the transaction of the new `records` link,
+    that one went back, or is open, answered, without a record and without an
+    own answer in one of two cases (it has no marks, the older form; or it
+    has marks and its answer names no option), the new decision takes over
+    the earlier one's `blocks` links, and the earlier one is then
+    `cancelled`. A record task of the earlier one can still run; its later
+    send-back or close is refused, because the decision is cancelled then.
+    One with marks whose answer names an option keeps its links and its
+    status. It runs inside the transaction of the new `records` link,
     which holds `DECISION_NUMBER_LOCK_KEY`, so the lock order is the one every
     put takes: that lock, the earlier decision's row, its record tasks. Every
     fact is read after the lock. The moves are Vertair's own, so their origin
@@ -2418,13 +2422,15 @@ def _take_over_re_presented(new_id, actor: str) -> None:
     if state != decision_state.OPEN:
         return  # Closed ones keep their status; a gone one has nothing to move.
     if not decision_state.went_back(earlier, tasks):
-        # The older form: its asker says with the put that it is still open.
-        if earlier.settles_nothing is not None:
-            return
+        # Its asker says with the put that it is still open: the older form,
+        # or one with marks whose answer names no option.
         body = _decision_body(earlier_id)
         if body is None or body['answer'] is None or body['record'] is not None:
             return
-        if body['answer']['body'].startswith(decision_state.OWN_ANSWER_START):
+        answer = body['answer']['body']
+        if answer.startswith(decision_state.OWN_ANSWER_START):
+            return
+        if earlier.settles_nothing is not None and decision_state.named_option(answer) is not None:
             return
 
     rollup = write_gate.Origins.ROLLUP
