@@ -1,10 +1,11 @@
 import type { MockApi } from '../../testing/mockApi';
 import type { CustomStatus } from '../../platform/statuses';
 import { LIFECYCLE_STEPS } from './lifecycleFixture';
+import { MOVES } from './movesFixture';
 
 /**
  * A stand-in for Core's workflow routes as Workflow View REQ-01 … REQ-03 state them: `GET /api/semantics/lifecycle`,
- * `GET /api/projects/<project>/statuses`, and `PUT` and `DELETE` on `.../statuses/<status>`, with their status codes,
+ * `GET /api/projects/<project>/statuses`, the read of work-item paths REQ-12 `GET /api/work-item-moves` (movesFixture.ts), and `PUT` and `DELETE` on `.../statuses/<status>`, with their status codes,
  * bodies, refusals and the CSRF header on a write. Work item counts for a removal come from the work items the
  * mockApi was given. The view and its calls run for real; only Core is replaced.
  */
@@ -19,21 +20,37 @@ export interface MockWorkflowOptions {
   mode?: Record<string, string>;
   /** Makes the next writes answer 403, as for a person without the model permission. */
   forbidWrites?: boolean;
+  /** Makes the lifecycle read answer 503 with this error, as when Memory is stopped. */
+  refuseLifecycle?: string;
+  /** Makes the read of the moves answer 503 with this error. */
+  refuseMoves?: string;
 }
 
 const json = (status: number, body?: unknown) => ({ status, body });
 
 export function mockWorkflow(api: MockApi, options: MockWorkflowOptions = {}) {
   const custom = new Map(Object.entries(options.custom ?? {}).map(([p, list]) => [p, list.map((c) => ({ ...c }))]));
-  const state = { forbidWrites: options.forbidWrites ?? false };
+  const state: { forbidWrites: boolean; refuseLifecycle?: string; refuseMoves?: string } = {
+    forbidWrites: options.forbidWrites ?? false,
+    refuseLifecycle: options.refuseLifecycle,
+    refuseMoves: options.refuseMoves,
+  };
   const lifecycleReads: string[] = [];
+  const movesReads: string[] = [];
   const sorted = (project: string) => [...(custom.get(project) ?? [])].sort((a, b) => a.status.localeCompare(b.status));
 
   api.on((req) => {
     const { method, path } = req;
     if (path === '/api/semantics/lifecycle' && method === 'GET') {
       lifecycleReads.push(path);
+      if (state.refuseLifecycle !== undefined) return json(503, { error: state.refuseLifecycle });
       return json(200, { steps: LIFECYCLE_STEPS });
+    }
+    if (path === '/api/work-item-moves') {
+      if (method !== 'GET') return json(405, { error: 'method not allowed' });
+      movesReads.push(path);
+      if (state.refuseMoves !== undefined) return json(503, { error: state.refuseMoves });
+      return json(200, MOVES);
     }
     const m = /^\/api\/projects\/([^/]+)\/statuses(?:\/([^/]+))?$/.exec(path);
     if (m === null) return undefined;
@@ -70,6 +87,7 @@ export function mockWorkflow(api: MockApi, options: MockWorkflowOptions = {}) {
   return {
     state,
     lifecycleReads,
+    movesReads,
     /** The statuses Core would now list for a project. */
     customOf: sorted,
   };
