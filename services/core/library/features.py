@@ -83,6 +83,7 @@ from . import capability_table, feature_start, gitrepo
 from .decision_state import open_decisions
 from .decisions import AFFECTS_LINKS
 from .prd_requests import project_repository
+from .threads import strip_markers
 from .views import library_view
 from .work_items import _document, _governing_documents
 
@@ -149,7 +150,8 @@ def read_main_checked(repo: gitrepo.Repo, paths) -> tuple[dict, bool]:
 
 
 def _first_heading(text: str | None) -> str | None:
-    """The document's first ``#`` heading outside fenced code, or None."""
+    """The document's first ``#`` heading outside fenced code, without its
+    comment markers, or None."""
     if text is None:
         return None
     fence = None
@@ -165,7 +167,7 @@ def _first_heading(text: str | None) -> str | None:
         if fence is None:
             heading = _HEADING.match(line)
             if heading:
-                return heading.group(1).strip() or None
+                return strip_markers(heading.group(1)).strip() or None
     return None
 
 

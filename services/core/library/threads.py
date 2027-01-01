@@ -32,6 +32,17 @@ _HEADER = re.compile(r'\[([^|\]]+) \| ([^\n\r  ]+?)\]')
 
 
 _TRIM = re.compile(rf'^[{_WS}]+|[{_WS}]+$')
+# A comment's marker in a line of text, open or resolved, with the spaces or
+# tabs in front of it (Document UI Improvement REQ-13).
+_THREAD_MARKER = re.compile(r'[ \t]*\[(?:\U0001F4AC|\u2705)\]\(#md-thread-[^)\s]*\)')
+
+
+def strip_markers(text: str) -> str:
+    """``text`` without each comment marker ``[💬](#md-thread-…)`` or
+    ``[✅](#md-thread-…)`` and the spaces or tabs in front of it. Every reader
+    of a heading calls it on the heading's text, so that no title, section
+    name, requirement number or anchor holds a marker. Nothing else changes."""
+    return _THREAD_MARKER.sub('', text)
 
 
 def _trim(text: str) -> str:

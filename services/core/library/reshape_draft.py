@@ -34,6 +34,7 @@ from typing import NamedTuple
 from urllib.parse import unquote
 
 from library.capability_table import _split_row, _tables, _without_fenced_code
+from library.threads import strip_markers
 
 __all__ = ['numbered', 'compare', 'prd_problems', 'Comparison', 'LeftOut', 'SECTION_HEADING', 'TABLE_HEADER']
 
@@ -92,12 +93,13 @@ class Comparison(NamedTuple):
 # --- Requirements --------------------------------------------------------
 
 def _headings(text):
-    """Each heading outside fenced code, as (line index, level, text)."""
+    """Each heading outside fenced code, as (line index, level, text without
+    its comment markers)."""
     out = []
     for index, (_, line) in enumerate(_without_fenced_code(text or '')):
         match = _HEADING.match(line)
         if match:
-            out.append((index, len(match.group(1)), (match.group(2) or '').strip()))
+            out.append((index, len(match.group(1)), strip_markers(match.group(2) or '').strip()))
     return out
 
 

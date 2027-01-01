@@ -48,6 +48,7 @@ from artifacts.models import Artifact
 from workitems.models import WorkItem
 
 from . import documents, memory_reads
+from .threads import strip_markers
 
 HINTED_STATUSES = ('Draft', 'WIP', 'Ready for Audit')
 CLOSED_WORK_STATUSES = ('done', 'cancelled', 'failed')
@@ -70,8 +71,8 @@ def required_sections(steps: list[dict], document_type: str | None) -> list[str]
 
 
 def _headings(lines: list[str]) -> list[tuple[int, int, str]]:
-    """(line index, level, text without its number) of each heading outside a
-    fenced code block."""
+    """(line index, level, text without its comment markers and its number)
+    of each heading outside a fenced code block."""
     found = []
     fence = None
     for index, line in enumerate(lines):
@@ -86,7 +87,7 @@ def _headings(lines: list[str]) -> list[tuple[int, int, str]]:
             continue
         match = _HEADING.match(line)
         if match:
-            found.append((index, len(match.group(1)), _NUMBER.sub('', match.group(2).strip(), count=1).strip()))
+            found.append((index, len(match.group(1)), _NUMBER.sub('', strip_markers(match.group(2)).strip(), count=1).strip()))
     return found
 
 
