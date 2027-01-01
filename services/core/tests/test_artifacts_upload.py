@@ -86,11 +86,14 @@ def test_no_record_field_is_derived_from_content(artifact_env):
         # Governing PRD Link REQ-01, REQ-02: a specification's PRD, the
         # specifications a PRD governs, and the link's history.
         'governing_prd', 'governed_specifications', 'governing_prd_changes',
+        # Shared Library REQ-03: the projects of a document, and their history.
+        'projects', 'projects_changes',
     }
     for artifact in (first, second):
         assert artifact.document_type is None
         assert artifact.status is None
         assert artifact.governing_prd is None
+        assert artifact.projects == []
         assert artifact.source == 'upload'
 
 
