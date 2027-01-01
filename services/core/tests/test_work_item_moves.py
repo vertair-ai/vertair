@@ -17,6 +17,15 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 
 from tests import work_item_move_fingerprints as fingerprints
+from tests import work_item_scenarios
+# The five modules of scenarios, imported as modules and not their test
+# functions, so that pytest runs no scenario twice. Importing them fills
+# `work_item_scenarios.SCENARIOS`.
+from tests import test_work_item_moves_by_core as _scenarios_by_core  # noqa: F401
+from tests import test_work_item_moves_by_core_acts as _scenarios_by_core_acts  # noqa: F401
+from tests import test_work_item_moves_by_dispatcher as _scenarios_by_dispatcher  # noqa: F401
+from tests import test_work_item_moves_by_hand as _scenarios_by_hand  # noqa: F401
+from tests import test_work_item_moves_by_person as _scenarios_by_person  # noqa: F401
 from workitems import acceptance, moves, status_vocabulary, write_gate
 
 KIND_LETTERS = {'S': 'story', 'P': 'part', 'T': 'task', 'R': 'release', 'D': 'decision', 'A': 'approval'}
@@ -471,3 +480,62 @@ def test_the_fingerprint_of_a_missing_function_raises():
         fingerprints.fingerprint('workitems.acceptance.no_such_function')
     with pytest.raises(LookupError):
         fingerprints.fingerprint('workitems.no_such_module.done_refusal')
+
+
+# REQ-11 — no gap
+
+def gaps(table, scenarios) -> tuple:
+    """The gaps between a table of moves and the scenarios: first the pairs
+    (row id, kind) of the table that no scenario shows, then the scenarios
+    whose row does not exist or whose row does not name their kind. Each list
+    keeps the order of its source and names each pair once."""
+    named = {(move.id, kind) for move in table for kind in move.kinds}
+    shown = set(scenarios)
+    missing = list(dict.fromkeys(
+        (move.id, kind) for move in table for kind in move.kinds if (move.id, kind) not in shown))
+    unknown = list(dict.fromkeys(pair for pair in scenarios if tuple(pair) not in named))
+    return missing, unknown
+
+
+def assert_no_gap():
+    """The check of "No gap", on the module's table as it is at the call."""
+    missing, unknown = gaps(moves.MOVES, work_item_scenarios.SCENARIOS)
+    lines = [f'  the row "{row_id}" has no scenario for the kind "{kind}"' for row_id, kind in missing]
+    lines += [f'  a scenario shows the row "{row_id}" for the kind "{kind}", '
+              'and the table has no such row or the row does not name that kind' for row_id, kind in unknown]
+    assert not lines, 'The table of moves and its scenarios do not agree:\n' + '\n'.join(lines)
+
+
+def test_every_row_and_kind_has_a_scenario_and_every_scenario_a_row():
+    assert work_item_scenarios.SCENARIOS, 'no module of scenarios was imported'
+    assert gaps(moves.MOVES, work_item_scenarios.SCENARIOS) == ([], [])
+    assert_no_gap()
+
+
+def test_gaps_finds_a_row_without_a_scenario():
+    added = moves.Move('row-without-scenario', ('task', 'part'), ('ready',), 'done', moves.VERTAIR,
+                       'A row that no scenario shows.')
+    assert gaps(moves.MOVES + (added,), work_item_scenarios.SCENARIOS) == (
+        [('row-without-scenario', 'task'), ('row-without-scenario', 'part')], [])
+
+
+def test_gaps_finds_a_scenario_without_a_row():
+    scenarios = list(work_item_scenarios.SCENARIOS) + [('no-such-row', 'task'), ('work-started', 'release')]
+    assert gaps(moves.MOVES, scenarios) == ([], [('no-such-row', 'task'), ('work-started', 'release')])
+
+
+def test_a_row_added_without_a_scenario_makes_the_run_fail(monkeypatch):
+    added = moves.Move('row-without-scenario', ('task',), ('ready',), 'done', moves.VERTAIR,
+                       'A row that no scenario shows.')
+    monkeypatch.setattr(moves, 'MOVES', moves.MOVES + (added,))
+    with pytest.raises(AssertionError) as raised:
+        assert_no_gap()
+    assert 'the row "row-without-scenario" has no scenario for the kind "task"' in str(raised.value)
+
+
+def test_a_scenario_without_a_row_makes_the_run_fail(monkeypatch):
+    monkeypatch.setattr(work_item_scenarios, 'SCENARIOS',
+                        list(work_item_scenarios.SCENARIOS) + [('no-such-row', 'task')])
+    with pytest.raises(AssertionError) as raised:
+        assert_no_gap()
+    assert 'a scenario shows the row "no-such-row" for the kind "task"' in str(raised.value)
