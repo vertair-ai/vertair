@@ -252,17 +252,17 @@ Nothing else is yours to do, and the **Tasks** view is where you watch it happen
 
 A comment that starts with "Held, not dispatched yet" means that the work item waits for other work: a work item that blocks it, a repair of the project's failed integration build, or work in progress on the same files. You need not do anything, because Vertair starts a held work item by itself once nothing holds it. The page `/django-admin/workitems/workitem/admission/` lists the work in flight and the work held for the project you choose, with the reasons.
 
-### Filing a bug
+### Filing a bug or an improvement
 
-The form **New work item** also files a bug. Choose `bug` under **Type**; the form offers `story`, `task` and `bug`, in this order.
+The form **New work item** also files a bug or an improvement. Choose `bug` or `improvement` under **Type**; the form offers `story`, `task`, `bug` and `improvement`, in this order. A bug is code that does not work as intended. An improvement changes something that works as intended but is poorly designed, or costs too much to keep.
 
-- A bug has no story fields. Write what goes wrong and how to see it under **Description (the agent reads its instructions here)**.
+- Neither has story fields. Under **Description (the agent reads its instructions here)**, write for a bug what goes wrong and how to see it, and for an improvement what should change and why.
 - **Name** is the only field that must hold text.
-- Leave **Agent** at **Nobody** and **Status** at `proposed`, and saving dispatches nothing: the bug waits in the **Tasks** view until a person moves it. The form shows no sentence about an agent.
-- Choose an agent and `ready` only when an agent should start on the bug at once. The form then says "Saving this starts the agent `<agent>`, or queues it when other work holds the item."
-- Vertair gives a bug no number of its own. Its id and its name identify it.
+- Leave **Agent** at **Nobody** and **Status** at `proposed`, and saving dispatches nothing: the item waits in the **Tasks** view until a person moves it. The form shows no sentence about an agent.
+- Choose an agent and `ready` only when an agent should start on the item at once. The form then says "Saving this starts the agent `<agent>`, or queues it when other work holds the item."
+- Vertair gives a bug or an improvement no number of its own. Its id and its name identify it.
 
-The rest works as for a story: a refusal keeps every field, a lost answer can be saved again without creating a second item, and an accepted save opens the bug in its project's **Tasks** view.
+The rest works as for a story: a refusal keeps every field, a lost answer can be saved again without creating a second item, and an accepted save opens the item in its project's **Tasks** view.
 
 ### Changing your mind later
 

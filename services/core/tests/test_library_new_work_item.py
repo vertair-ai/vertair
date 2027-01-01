@@ -141,7 +141,7 @@ def test_req01_the_read_lists_the_three_types_and_each_project_with_its_own_list
 
     answer = offer(alice)
 
-    assert answer['types'] == ['story', 'task', 'bug'] == list(TYPES)
+    assert answer['types'] == ['story', 'task', 'bug', 'improvement'] == list(TYPES)
     assert [row['project'] for row in answer['projects']] == sorted([PROJECT, SECOND_PROJECT])
     for row in answer['projects']:
         assert set(row) == {'project', 'statuses', 'agents', 'people', 'reason'}
@@ -559,21 +559,23 @@ def test_req06_a_proposed_story_with_five_fields_moves_to_ready_without_a_furthe
 # ------------------------------------------------- Complete and File REQ-08
 
 def bug_body(**changes) -> dict:
-    return task_body(type='bug', name='The export drops a row', description='Steps: export twice.', **changes)
+    return task_body(**{
+        'type': 'bug', 'name': 'The export drops a row', 'description': 'Steps: export twice.', **changes})
 
 
-def test_cfw_req08_a_person_files_a_bug_and_nothing_is_dispatched(lib, projects):
-    """A bug is created as a task is: at the status given, with nobody
+@pytest.mark.parametrize('item_type', ['bug', 'improvement'])
+def test_cfw_req08_a_person_files_a_bug_or_an_improvement_and_nothing_is_dispatched(lib, projects, item_type):
+    """Each is created as a task is: at the status given, with nobody
     assigned, so no agent is offered it. Its one event is the creation."""
     alice = creator()
-    body = bug_body(writesFiles=['services/core/'])
+    body = bug_body(type=item_type, writesFiles=['services/core/'])
 
     response = create(alice, body)
 
     assert response.status_code == 201, response.content
     stored = WorkItem.objects.get(id=body['id'])
     assert (stored.type, stored.status, stored.display_name, stored.description) == (
-        'bug', 'proposed', 'The export drops a row', 'Steps: export twice.')
+        item_type, 'proposed', 'The export drops a row', 'Steps: export twice.')
     assert (stored.assignee_agent_id, stored.assignee_user_id, stored.writes_files) == (
         None, None, ['services/core/'])
     assert not WorkItemStoryDetail.objects.filter(work_item_id=body['id']).exists()
@@ -648,8 +650,12 @@ def test_fv_req03_a_story_with_a_null_feature_or_without_the_key_has_no_link(lib
 
 
 @pytest.mark.parametrize('value', ['{id}', None])
-@pytest.mark.parametrize('body', [task_body, lambda **changes: task_body(type='bug', **changes)])
-def test_fv_req03_a_task_or_a_bug_with_the_key_answers_400_invalid_request(lib, projects, value, body):
+@pytest.mark.parametrize('body', [
+    task_body,
+    lambda **changes: task_body(type='bug', **changes),
+    lambda **changes: task_body(type='improvement', **changes),
+])
+def test_fv_req03_an_item_that_is_no_story_with_the_key_answers_400_invalid_request(lib, projects, value, body):
     alice = creator()
     value = str(document().id) if value == '{id}' else value
     before = feature_counts()

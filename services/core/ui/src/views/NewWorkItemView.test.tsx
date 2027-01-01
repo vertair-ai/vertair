@@ -13,7 +13,7 @@ import { FILES_TEXT, LAST_PROJECT_KEY, LOST, NewWorkItemView, NONE_TEXT, SERVICE
  */
 
 const OFFER: NewWorkItemOffer = {
-  types: ['story', 'task', 'bug'],
+  types: ['story', 'task', 'bug', 'improvement'],
   projects: [
     { project: 'alpha', statuses: ['proposed', 'ready', 'in-progress', 'in-review'], agents: ['coder', 'refinement-agent'], people: ['alice', 'bob'], reason: null },
     // A custom status, no `ready`, and one agent and one person of alpha's.
@@ -97,7 +97,7 @@ describe('REQ-04: the form', () => {
     await open();
     for (const label of ['Project', 'Type', 'Status', 'Agent', 'Person', 'Priority']) expect(byLabel(label).tagName).toBe('SELECT');
     expect(optionsOf('Project')).toEqual(['alpha', 'beta', 'gamma']);
-    expect(optionsOf('Type')).toEqual(['story', 'task', 'bug']);
+    expect(optionsOf('Type')).toEqual(['story', 'task', 'bug', 'improvement']);
     expect(optionsOf('Status')).toEqual(['proposed', 'ready', 'in-progress', 'in-review']);
     expect(optionsOf('Agent')).toEqual(['Nobody', 'coder', 'refinement-agent']);
     expect(optionsOf('Person')).toEqual(['Nobody', 'alice', 'bob']);
@@ -214,9 +214,9 @@ describe('REQ-04: the form', () => {
     expect(sent[0]).toEqual({ id: sent[0].id, project: 'alpha', type: 'task', status: 'proposed', name: 'Rename the module' });
   });
 
-  test('a bug shows no story fields and sends no story; at proposed with nobody no agent is started', async () => {
+  test.each(['bug', 'improvement'])('%s: the form shows no story fields and sends no story; at proposed with nobody no agent is started', async (type) => {
     const { user, sent } = await open();
-    await user.selectOptions(byLabel('Type'), 'bug');
+    await user.selectOptions(byLabel('Type'), type);
     for (const label of STORY_LABELS) expect(screen.queryByLabelText(label)).toBeNull();
     expect(document.querySelector('[data-sentence]')).toBeNull();
     await user.type(byLabel('Name'), 'The overview drops the last row');
@@ -226,7 +226,7 @@ describe('REQ-04: the form', () => {
     expect(sent[0]).toEqual({
       id: sent[0].id,
       project: 'alpha',
-      type: 'bug',
+      type,
       status: 'proposed',
       name: 'The overview drops the last row',
       description: 'Open the overview with 21 items: 20 show.',
