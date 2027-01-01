@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { CHAT_SPACE } from '../chat/space';
 import { GateError } from '../platform/api';
 import { readDocument, refusalText } from '../platform/library';
 import { formatRoute } from '../route';
 import { MarkdownView } from './MarkdownView';
-import { button, FOCUSABLE } from './WorkItemModal';
+import { button } from './WorkItemModal';
 
 /** What a document that is not text shows instead of its content. */
 export const NOT_TEXT_TEXT = 'This document is not text, so it is not shown here.';
@@ -139,23 +140,6 @@ export function DocumentModal({ docId, covered, onClose }: { docId: string; cove
     return () => document.removeEventListener('keydown', onKey);
   }, [covered, onClose]);
 
-  // Tab stays inside the dialog.
-  const trap = (e: KeyboardEvent) => {
-    if (e.key !== 'Tab' || dialog.current === null) return;
-    const items = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    if (items.length === 0) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    const at = document.activeElement;
-    if (e.shiftKey && (at === first || at === dialog.current)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && at === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
-
   const title = (read.state === 'ok' ? firstHeading(read.text) : null) ?? 'Document';
 
   return (
@@ -164,11 +148,9 @@ export function DocumentModal({ docId, covered, onClose }: { docId: string; cove
       <div
         ref={dialog}
         role="dialog"
-        aria-modal="true"
         aria-labelledby="document-title"
         tabIndex={-1}
-        onKeyDown={trap}
-        className="flex max-h-full w-full max-w-[860px] flex-col gap-4 overflow-y-auto rounded-container border border-border bg-surface p-4 outline-none [box-shadow:var(--shadow-dialog)] sm:p-5"
+        className={`flex max-h-full w-full max-w-[860px] flex-col gap-4 overflow-y-auto rounded-container border border-border bg-surface px-4 pt-4 outline-none [box-shadow:var(--shadow-dialog)] sm:px-5 sm:pt-5 ${CHAT_SPACE}`}
       >
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <h2 id="document-title" className="score-title m-0 min-w-0 break-words">

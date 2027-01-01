@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { CHAT_SPACE } from '../chat/space';
 import type { FeatureDetail } from '../platform/features';
 import type { WorkItem } from '../platform/workItems';
 import { featureDetail, mockApi, renderApp, SEEDED_FEATURES, SEEDED_PRD, type MockOptions } from '../testing/mockApi';
@@ -57,7 +58,8 @@ describe('opening and reading (REQ-12)', () => {
     expect(window.location.hash).toBe('#/features?prd=prd-ui&doc=prd-ui');
     expect(docReads(api)).toEqual(['/api/documents/prd-ui']);
     expect(screen.getAllByRole('dialog')).toEqual([d]);
-    expect(d).toHaveAttribute('aria-modal', 'true');
+    expect(d).not.toHaveAttribute('aria-modal');
+    expect(d).toHaveClass(CHAT_SPACE, 'overflow-y-auto');
     expect(within(d).getByTestId('markdown-view')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Features' }).closest('[inert]')).not.toBeNull();
     expect(d.closest('[inert]')).toBeNull();
@@ -124,14 +126,19 @@ describe('closing, focus and Back (REQ-12)', () => {
     await waitFor(() => expect(title).toHaveFocus());
   });
 
-  it('keeps Tab inside the dialog', async () => {
-    const { d, user } = await openFromCard();
-    within(d).getByRole('button', { name: 'Close' }).focus();
-    await user.tab();
-    expect(d.contains(document.activeElement)).toBe(true);
-    within(d).getByRole('link', { name: 'Open in Documents' }).focus();
-    await user.tab({ shift: true });
-    expect(d.contains(document.activeElement)).toBe(true);
+  it('does not stop Tab: the browser\'s own order goes on, as the view behind is inert', async () => {
+    const { d } = await openFromCard();
+    expect(screen.getByRole('heading', { level: 1, name: 'Features' }).closest('[inert]')).not.toBeNull();
+    const close = within(d).getByRole('button', { name: 'Close' });
+    close.focus();
+    expect(fireEvent.keyDown(close, { key: 'Tab' })).toBe(true);
+    expect(fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(close).toHaveFocus();
+    const open = within(d).getByRole('link', { name: 'Open in Documents' });
+    open.focus();
+    expect(fireEvent.keyDown(open, { key: 'Tab' })).toBe(true);
+    expect(fireEvent.keyDown(open, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(open).toHaveFocus();
   });
 
   it('closes by Back when it was opened from the page', async () => {

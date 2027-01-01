@@ -1,4 +1,5 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { CHAT_SPACE } from '../chat/space';
 import { vi } from 'vitest';
 import type { FeatureDetail } from '../platform/features';
 import { announceWorkItem, type WorkItem } from '../platform/workItems';
@@ -78,7 +79,8 @@ describe('opening and the parts (REQ-12)', () => {
     const { api, d } = await openFromCard();
     expect(window.location.hash).toBe('#/features?prd=prd-ui&open=row-3');
     expect(singleReads(api)).toEqual(['/api/features/row-3']);
-    expect(d).toHaveAttribute('aria-modal', 'true');
+    expect(d).not.toHaveAttribute('aria-modal');
+    expect(d).toHaveClass(CHAT_SPACE, 'overflow-y-auto');
     expect(d).toHaveFocus();
     expect(screen.getByRole('heading', { level: 1, name: 'Features' }).closest('[inert]')).not.toBeNull();
     expect(d.closest('[inert]')).toBeNull();
@@ -217,15 +219,18 @@ describe('closing, focus and Back (REQ-12)', () => {
     await waitFor(() => expect(name).toHaveFocus());
   });
 
-  it('keeps Tab inside the dialog', async () => {
-    const { d, user } = await openFromCard();
-    within(d).getByRole('button', { name: 'Close' }).focus();
-    await user.tab({ shift: true });
-    expect(d.contains(document.activeElement)).toBe(true);
+  it('does not stop Tab at its ends: the browser\'s own order goes on, as the view behind is inert', async () => {
+    const { d } = await openFromCard();
+    expect(screen.getByRole('heading', { level: 1, name: 'Features' }).closest('[inert]')).not.toBeNull();
+    const close = within(d).getByRole('button', { name: 'Close' });
+    close.focus();
+    expect(fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(close).toHaveFocus();
     const links = within(d).getAllByRole('link');
-    links[links.length - 1].focus();
-    await user.tab();
-    expect(within(d).getByRole('button', { name: 'Close' })).toHaveFocus();
+    const last = links[links.length - 1];
+    last.focus();
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(true);
+    expect(last).toHaveFocus();
   });
 
   it('closes by Back when it was opened from the page', async () => {
