@@ -59,6 +59,7 @@ CHAT_MAY_CALL = {
     'api/documents/by-status': set(),
     'api/documents/<path:ref>': set(),
     'api/merge': {'POST'},  # the scope ``merge``: a chat merges its documents (Chat Panel REQ-05), not a read
+    'api/work-item-moves': set(),
     'api/work-items': {'GET'},
     'api/work-items/new': set(),
     'api/work-items/<uuid:work_item_id>': {'GET'},
