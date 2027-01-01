@@ -1,5 +1,6 @@
 """
-Work-item paths REQ-12, REQ-14 and REQ-16: the layout in
+Work-item paths REQ-12, REQ-14 and REQ-16, and the gates of the lifecycle
+(R19-R22): the layout in
 ``workitems/move_paths.py`` and the read ``GET /api/work-item-moves``
 (``library/moves.py``), through Core's real URL conf and middleware.
 
@@ -29,12 +30,20 @@ def _steps(path: dict) -> list:
     texts = []
     for step in path['steps']:
         if step['type'] == 'status':
-            texts.append('/'.join(step['statuses']) + (' (waits)' if step['waits_for_person'] else ''))
+            texts.append('/'.join(step['statuses']) + (' (waits)' if step['waits_for_person'] else '')
+                         + _gate_text(step['gate']))
         elif step['type'] == 'event':
             texts.append('event: ' + step['name'])
         else:
             texts.append(', '.join(f"{m['id']} {m['from']}>{m['to']}" for m in step['moves']))
     return texts
+
+
+def _gate_text(gate) -> str:
+    if gate is None:
+        return ''
+    ends = [f"{gate[end]['id']} {gate[end]['from']}>{gate[end]['to']}" for end in ('pass', 'fail')]
+    return f" gate: {gate['decides']} | {ends[0]} | {ends[1]} | {gate['words']}"
 
 
 def _exceptions(path: dict) -> list:
@@ -51,7 +60,9 @@ EXPECTED_PATHS = [
         'event: The split into parts', 'event: The work on the parts', 'event: Beta', 'event: The story check',
         'story-check-passed in-progress>in-review, story-parts-finished in-progress>in-review, '
         'work-on-beta in-progress>in-review',
-        'in-review (waits)', 'story-accepted in-review>done', 'done',
+        'in-review (waits) gate: A person | story-accepted in-review>done | story-rejected in-review>in-progress | '
+        'Returns to in-progress.',
+        'story-accepted in-review>done', 'done',
     ], ['story-rejected in-review>in-progress', 'correction-prepared proposed>ready']),
     ('part', 'Part of a story', 'Parts of a story', 'It closes itself when it runs on Beta', None, [
         'proposed/waiting-on-dependency',
@@ -61,12 +72,17 @@ EXPECTED_PATHS = [
     ('task', 'Task or bug', 'Tasks and bugs', 'It waits at "in-review" until a person closes it',
      'Every type without a path of its own moves this way too.', [
          'proposed (waits)', 'hand-task proposed>ready', 'ready', 'work-started ready>in-progress', 'in-progress',
-         *BUILD, 'work-on-beta in-progress>in-review', 'in-review (waits)', 'hand-task in-review>done', 'done',
+         *BUILD, 'work-on-beta in-progress>in-review',
+         'in-review (waits) gate: A person | hand-task in-review>done | hand-task in-review>in-progress | '
+         'Returns to in-progress.',
+         'hand-task in-review>done', 'done',
      ], ['draft-finished any status>done', 'draft-sent-back done>ready', 'draft-answered any open status>done',
          'parts-finished any status>done', 'decision-answer-recorded proposed>ready', 'event: An audit']),
     ('release', 'Release', 'Releases', 'A person approves it, and production follows', None, [
         'proposed (waits)', 'release-requested proposed>in-progress', 'in-progress',
-        'event: The build of the candidate', 'candidate-built in-progress>in-review', 'in-review (waits)',
+        'event: The build of the candidate', 'candidate-built in-progress>in-review',
+        'in-review (waits) gate: A person | release-approved in-review>done | release-cancelled in-review>cancelled | '
+        'Ends at cancelled. A new item starts at proposed.',
         'event: The release check', 'release-approved in-review>done', 'done', 'event: Production',
     ], ['candidate-refused in-progress>proposed', 'release-cancelled any status>cancelled',
         'check-run-again failed>ready']),
@@ -77,7 +93,9 @@ EXPECTED_PATHS = [
      ], ['decision-sent-back any open status>needs-clarification',
          'decision-put-again any open status>cancelled', 'decision-answered needs-clarification>ready']),
     ('approval', 'Approval', 'Approvals', 'The person approves it or sends it back', None, [
-        'ready (waits)', 'approval-given ready>done, approval-sent-back ready>cancelled', 'done/cancelled',
+        'ready (waits) gate: A person | approval-given ready>done | approval-sent-back ready>cancelled | '
+        'Ends at cancelled. A new item starts at ready.',
+        'approval-given ready>done, approval-sent-back ready>cancelled', 'done/cancelled',
     ], []),
 ]
 
@@ -103,6 +121,8 @@ def _every_id(answer: dict) -> set:
                 found.add(part['id'])
             elif part['type'] == 'event':
                 found |= set(part['moves'])
+            elif part['type'] == 'status' and part['gate'] is not None:
+                found |= {part['gate']['pass']['id'], part['gate']['fail']['id']}
     for group in answer['on_the_way']['groups']:
         found |= set(group['moves']) | set(group['way_back'])
     return found
@@ -167,6 +187,104 @@ def test_each_row_carries_its_sentences_for_each_kind():
     assert rows['decision-closed']['conditions']['decision'][-1].startswith('A decision that went back')
     assert rows['draft-answered']['conditions'] == {'task': []}
     assert [k['id'] for k in answer['kinds']] == list(moves.KINDS)
+
+
+# ------------------------------------------------------------------ the gates
+
+# R19-R21, typed again: path, status, pass, fail, returns to, ends at, words.
+EXPECTED_GATES = [
+    ('story', ['in-review'], {'id': 'story-accepted', 'from': 'in-review', 'to': 'done'},
+     {'id': 'story-rejected', 'from': 'in-review', 'to': 'in-progress'},
+     'in-progress', None, 'Returns to in-progress.'),
+    ('task', ['in-review'], {'id': 'hand-task', 'from': 'in-review', 'to': 'done'},
+     {'id': 'hand-task', 'from': 'in-review', 'to': 'in-progress'},
+     'in-progress', None, 'Returns to in-progress.'),
+    ('release', ['in-review'], {'id': 'release-approved', 'from': 'in-review', 'to': 'done'},
+     {'id': 'release-cancelled', 'from': 'in-review', 'to': 'cancelled'},
+     'proposed', 'cancelled', 'Ends at cancelled. A new item starts at proposed.'),
+    ('approval', ['ready'], {'id': 'approval-given', 'from': 'ready', 'to': 'done'},
+     {'id': 'approval-sent-back', 'from': 'ready', 'to': 'cancelled'},
+     'ready', 'cancelled', 'Ends at cancelled. A new item starts at ready.'),
+]
+
+
+def _gates(answer: dict) -> list:
+    """Every status step of the answer that has a gate, with the id of its path."""
+    return [(path['id'], step) for path in answer['paths'] for step in path['steps']
+            if step['type'] == 'status' and step['gate'] is not None]
+
+
+def _gate_of(answer: dict, path_id: str):
+    return next((step['gate'] for pid, step in _gates(answer) if pid == path_id), None)
+
+
+def _with_gate(path_id: str, gate) -> tuple:
+    """``PATHS`` with the gate of one path replaced."""
+    paths = []
+    for path in move_paths.PATHS:
+        if path.id == path_id:
+            steps = tuple(dataclasses.replace(part, gate=gate)
+                          if isinstance(part, move_paths.Status) and part.gate is not None else part
+                          for part in path.steps)
+            path = dataclasses.replace(path, steps=steps)
+        paths.append(path)
+    return tuple(paths)
+
+
+def test_the_four_gates_are_those_of_the_table_and_no_other_status_has_one():
+    gates = _gates(move_paths.drawing())
+    assert [(pid, step['statuses'], step['gate']['pass'], step['gate']['fail'], step['gate']['returns_to'],
+             step['gate']['ends_at'], step['gate']['words']) for pid, step in gates] == EXPECTED_GATES
+    for _, step in gates:
+        assert set(step['gate']) == {'decides', 'pass', 'fail', 'returns_to', 'ends_at', 'words'}
+        assert step['gate']['decides'] == 'A person'
+        assert step['waits_for_person']
+
+
+def test_a_gate_with_an_unknown_id_is_found_by_unknown_ids(monkeypatch):
+    gate = move_paths.Gate(move_paths.Step('story-accepted'), move_paths.Step('no-such-move'))
+    monkeypatch.setattr(move_paths, 'PATHS', _with_gate('story', gate))
+    assert move_paths.unknown_ids() == ['no-such-move']
+    # The read leaves that gate out and still answers.
+    answer = move_paths.drawing()
+    assert _gate_of(answer, 'story') is None
+    assert [pid for pid, _ in _gates(answer)] == ['task', 'release', 'approval']
+
+
+def test_a_gate_whose_fail_row_is_taken_out_is_null_and_the_answer_still_comes(db, monkeypatch):
+    monkeypatch.setattr(moves, 'MOVES', tuple(m for m in moves.MOVES if m.id != 'story-rejected'))
+    response = person().get(URL)
+    assert response.status_code == 200, response.content
+    answer = response.json()
+    review = next(step for step in answer['paths'][0]['steps']
+                  if step['type'] == 'status' and step['statuses'] == ['in-review'])
+    assert review['gate'] is None
+    assert [pid for pid, _ in _gates(answer)] == ['task', 'release', 'approval']
+    assert 'story-rejected' not in _every_id(answer)
+    assert move_paths.unknown_ids() == ['story-rejected']
+
+
+def test_a8_a_changed_sentence_or_next_status_of_a_fail_move_changes_the_answer_and_not_the_layout(monkeypatch):
+    layout = repr(move_paths.PATHS)
+    before = move_paths.drawing()
+
+    def changed(**fields):
+        return tuple(dataclasses.replace(m, **fields) if m.id == 'story-rejected' else m for m in moves.MOVES)
+
+    monkeypatch.setattr(moves, 'MOVES', changed(sentence='A person refuses the story.'))
+    answer = move_paths.drawing()
+    row = next(r for r in answer['moves'] if r['id'] == 'story-rejected')
+    assert row['sentence'] == 'A person refuses the story.'
+    assert answer != before
+    # The gate holds no sentence: the interface finds it by id in ``moves``.
+    assert _gate_of(answer, 'story') == _gate_of(before, 'story')
+
+    monkeypatch.setattr(moves, 'MOVES', changed(to='cancelled'))
+    gate = _gate_of(move_paths.drawing(), 'story')
+    assert gate['fail'] == {'id': 'story-rejected', 'from': 'in-review', 'to': 'cancelled'}
+    assert (gate['returns_to'], gate['ends_at'], gate['words']) == (
+        'proposed', 'cancelled', 'Ends at cancelled. A new item starts at proposed.')
+    assert repr(move_paths.PATHS) == layout
 
 
 # ------------------------------------------------------------------ the table changes

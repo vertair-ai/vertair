@@ -9,7 +9,7 @@ A person route with the same access as the lifecycle read
 (``library.semantics.lifecycle``): a person's session holding
 ``artifacts.change_artifact``, else 401 with ``login``. It names no
 ``read_scope``, so a chat's token and an agent token are refused 403. It
-takes no project: every person who may open the Workflow page gets the same
+takes no project: every person who may open the Lifecycle tab gets the same
 answer. Only ``GET``; every other method is 405. The read writes nothing.
 """
 
