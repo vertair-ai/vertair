@@ -172,8 +172,9 @@ export function LookupPage({ route }: { route: GraphRoute }) {
   const [lifecycle, setLifecycle] = useState<Read<LifecycleStep[]>>({ state: 'loading' });
   const [profile, setProfile] = useState<Read<Profile>>({ state: 'loading' });
 
-  // An address whose text changes without typing (a link, Back) changes the field.
-  useEffect(() => setText(route.q ?? ''), [route.q]);
+  // A new address (a link, Back) sets the field. Typing gives no new route, so the effect depends on the route and not on
+  // its text: the menu link then also clears a text that was typed.
+  useEffect(() => setText(route.q ?? ''), [route]);
 
   useEffect(() => {
     let live = true;

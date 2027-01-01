@@ -186,6 +186,18 @@ describe('the lookup page (REQ-08)', () => {
     expect(entries()).toHaveLength(1);
   });
 
+  it('the menu link clears a text that was typed', async () => {
+    const { user } = await setup();
+    await ready();
+    const all = entries().length;
+    await user.type(box(), 'bug');
+    expect(entries()).toHaveLength(1);
+    await user.click(screen.getByRole('link', { name: 'Ontology' }));
+    await waitFor(() => expect(box()).toHaveValue(''));
+    expect(window.location.hash).toBe('#/graph');
+    expect(entries()).toHaveLength(all);
+  });
+
   it('a field of only spaces filters nothing', async () => {
     const { user } = await setup();
     await ready();
