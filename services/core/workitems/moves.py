@@ -138,7 +138,8 @@ MOVES = (
          ('parts-done', 'audit-verdict'),
          kind_conditions={'decision': ('decision-can-close',)}),
     Move('story-parts-finished', (S,), OPEN, 'in-review', VERTAIR,
-         'Every part of the story is done, and the project has no story check.',
+         'Every part of the story is done. The Quality Engineer holds the story, '
+         'so it gets no story check.',
          ('parts-done',), leaves_out=('in-review',)),
     Move('story-check-passed', (S,), OPEN, 'in-review', VERTAIR,
          'The check of the story on Beta passed.',
@@ -158,12 +159,14 @@ MOVES = (
          'The release candidate is built.'),
     Move('candidate-refused', (R,), ('in-progress',), 'proposed', VERTAIR,
          'The release candidate cannot be made. A comment says why.'),
-    Move('pass-refused', (P,), OPEN, 'cancelled', VERTAIR,
+    # An audit has a type of its own and its passes stand under it, so both
+    # have the kind "task" (`kind_of`).
+    Move('pass-refused', (T,), OPEN, 'cancelled', VERTAIR,
          'An audit pass may not start with this session, and a new pass takes its place.'),
-    Move('audit-passed', (S,), OPEN, 'done', VERTAIR,
+    Move('audit-passed', (T,), OPEN, 'done', VERTAIR,
          'A pass of the audit found nothing that must change.',
-         ('story-fields', 'audit-verdict')),
-    Move('pass-recorded', (P,), OPEN, 'done', VERTAIR,
+         ('audit-verdict',)),
+    Move('pass-recorded', (T,), OPEN, 'done', VERTAIR,
          'The audit pass has its verdict.',
          ('audit-verdict',)),
     Move('split-refused', SPT, ANY_STATUS, 'needs-clarification', VERTAIR,

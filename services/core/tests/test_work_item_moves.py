@@ -58,9 +58,9 @@ EXPECTED = (
     ('work-on-beta', 'ST', OPEN, (), 'in-review', VERTAIR, ('runs-on-beta', 'story-fields'), {}),
     ('candidate-built', 'R', ('in-progress',), (), 'in-review', VERTAIR, (), {}),
     ('candidate-refused', 'R', ('in-progress',), (), 'proposed', VERTAIR, (), {}),
-    ('pass-refused', 'P', OPEN, (), 'cancelled', VERTAIR, (), {}),
-    ('audit-passed', 'S', OPEN, (), 'done', VERTAIR, ('story-fields', 'audit-verdict'), {}),
-    ('pass-recorded', 'P', OPEN, (), 'done', VERTAIR, ('audit-verdict',), {}),
+    ('pass-refused', 'T', OPEN, (), 'cancelled', VERTAIR, (), {}),
+    ('audit-passed', 'T', OPEN, (), 'done', VERTAIR, ('audit-verdict',), {}),
+    ('pass-recorded', 'T', OPEN, (), 'done', VERTAIR, ('audit-verdict',), {}),
     ('split-refused', 'SPT', ANY, (), 'needs-clarification', VERTAIR, ('story-fields',), {}),
     ('split-off', 'PT', ('proposed', 'waiting-on-dependency'), (), 'ready', VERTAIR, ('blockers-done',), {}),
 
@@ -226,7 +226,7 @@ def test_a_removed_status_fits_any_status_and_open():
     ids = {move.id for move in moves.fitting_rows('task', None, 'ready', 'person')}
     assert 'hand-task' in ids
     ids = {move.id for move in moves.fitting_rows('part', None, 'done', 'vertair')}
-    assert {'parts-finished', 'part-on-beta', 'pass-recorded', 'draft-finished'} <= ids
+    assert {'parts-finished', 'part-on-beta', 'draft-finished'} <= ids
     ids = {move.id for move in moves.fitting_rows('story', None, 'in-review', 'vertair')}
     assert {'story-parts-finished', 'story-check-passed', 'work-on-beta'} <= ids
     # A row that names statuses never fits an unknown status.

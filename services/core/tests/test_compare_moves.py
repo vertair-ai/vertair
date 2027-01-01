@@ -139,12 +139,12 @@ def test_a_move_without_an_event_has_an_unknown_maker_and_lists_the_makers_with_
 
 def test_a_move_of_a_deleted_item_counts_with_its_present_kind(seed):
     assert line(1, 'part', 'in-progress', 'done', 'vertair', 'backend-agent', at(4),
-                'parts-finished, part-on-beta, pass-recorded, draft-finished') in run()
+                'parts-finished, part-on-beta, draft-finished') in run()
 
 
 def test_a_move_from_a_removed_own_status_fits_the_groups_of_any_status(seed):
     assert line(1, 'part', 'qa-hold', 'done', 'vertair', 'backend-agent', at(5),
-                'parts-finished, part-on-beta, pass-recorded, draft-finished') in run()
+                'parts-finished, part-on-beta, draft-finished') in run()
 
 
 def test_a_script_without_an_origin_has_an_unknown_maker(seed):
