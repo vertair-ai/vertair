@@ -260,7 +260,7 @@ CONDITIONS = (
     Condition('accepted-by-person', ('workitems.acceptance.done_refusal',),
               'A delivered story is done only when a person accepts it.'),
     Condition('audit-verdict', ('workitems.audit_story.done_refusal',),
-              'An audit needs a recorded verdict. An audit story needs a pass.'),
+              'An audit pass needs a recorded verdict. An audit needs a pass.'),
     Condition('release-state', ('workitems.release_approval.transition_refusal',),
               'A release is done only by its approval. A merged release keeps its status.'),
     Condition('criteria-decided', ('workitems.acceptance.accept_story',),

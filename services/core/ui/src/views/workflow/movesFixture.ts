@@ -45,7 +45,7 @@ export const MOVES: WorkItemMoves = {
       "conditions": {
         "task": [
           "Another item that blocks this one is not done yet.",
-          "An audit needs a recorded verdict. An audit story needs a pass."
+          "An audit pass needs a recorded verdict. An audit needs a pass."
         ]
       },
       "full_sentence": "A person moves a task or a bug from any status to any status. A person can set any status of a task or a bug by hand."
@@ -62,7 +62,7 @@ export const MOVES: WorkItemMoves = {
       "conditions": {
         "part": [
           "Another item that blocks this one is not done yet.",
-          "An audit needs a recorded verdict. An audit story needs a pass."
+          "An audit pass needs a recorded verdict. An audit needs a pass."
         ]
       },
       "full_sentence": "A person moves a part of a story from any status to any status. A person can set any status of a part of a story by hand."
@@ -81,7 +81,7 @@ export const MOVES: WorkItemMoves = {
           "A story that leaves \"proposed\" needs its behavior, acceptance criteria, constraints, edge cases and out of scope.",
           "Another item that blocks this one is not done yet.",
           "A delivered story is done only when a person accepts it.",
-          "An audit needs a recorded verdict. An audit story needs a pass."
+          "An audit pass needs a recorded verdict. An audit needs a pass."
         ]
       },
       "full_sentence": "A person moves a story from any status to any status. A person can set any status of a story by hand. Only the administration form and the outside interface offer \"done\"."
@@ -338,15 +338,15 @@ export const MOVES: WorkItemMoves = {
       "conditions": {
         "part": [
           "A part is not done yet.",
-          "An audit needs a recorded verdict. An audit story needs a pass."
+          "An audit pass needs a recorded verdict. An audit needs a pass."
         ],
         "task": [
           "A part is not done yet.",
-          "An audit needs a recorded verdict. An audit story needs a pass."
+          "An audit pass needs a recorded verdict. An audit needs a pass."
         ],
         "decision": [
           "A part is not done yet.",
-          "An audit needs a recorded verdict. An audit story needs a pass.",
+          "An audit pass needs a recorded verdict. An audit needs a pass.",
           "A decision that went back to the one who asked cannot be closed. Vertair itself also cannot close a decision that has no answer or is cancelled."
         ]
       },
@@ -523,7 +523,7 @@ export const MOVES: WorkItemMoves = {
       "sentence": "A pass of the audit found nothing that must change.",
       "conditions": {
         "task": [
-          "An audit needs a recorded verdict. An audit story needs a pass."
+          "An audit pass needs a recorded verdict. An audit needs a pass."
         ]
       },
       "full_sentence": "Vertair itself moves a task or a bug from any open status to \"done\". A pass of the audit found nothing that must change."
@@ -539,7 +539,7 @@ export const MOVES: WorkItemMoves = {
       "sentence": "The audit pass has its verdict.",
       "conditions": {
         "task": [
-          "An audit needs a recorded verdict. An audit story needs a pass."
+          "An audit pass needs a recorded verdict. An audit needs a pass."
         ]
       },
       "full_sentence": "Vertair itself moves a task or a bug from any open status to \"done\". The audit pass has its verdict."
@@ -815,10 +815,10 @@ export const MOVES: WorkItemMoves = {
       "sentence": "The agent finished work that needs no pull request.",
       "conditions": {
         "part": [
-          "An audit needs a recorded verdict. An audit story needs a pass."
+          "An audit pass needs a recorded verdict. An audit needs a pass."
         ],
         "task": [
-          "An audit needs a recorded verdict. An audit story needs a pass."
+          "An audit pass needs a recorded verdict. An audit needs a pass."
         ]
       },
       "full_sentence": "Vertair itself moves a part of a story, a task or a bug from any status except \"done\" and \"cancelled\" to \"done\". The agent finished work that needs no pull request."
@@ -927,7 +927,7 @@ export const MOVES: WorkItemMoves = {
         "story": [
           "A story that leaves \"proposed\" needs its behavior, acceptance criteria, constraints, edge cases and out of scope.",
           "A delivered story is done only when a person accepts it.",
-          "An audit needs a recorded verdict. An audit story needs a pass."
+          "An audit pass needs a recorded verdict. An audit needs a pass."
         ]
       },
       "full_sentence": "Vertair itself moves a story from any status except \"done\" to \"done\". The Quality Engineer gave a verdict."
