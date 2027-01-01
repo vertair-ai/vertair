@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, GateError } from '../platform/api';
+import { newRequestId } from '../platform/prdRequests';
 import { endSession, eventsUrl, interruptSession, listSessions, sendMessage, startSession, type ChatEvent, type ChatSession, type OutgoingMessage } from './api';
 import { applyEvent, emptyTranscript, type Transcript } from './transcript';
 
@@ -181,7 +182,7 @@ export function useChat(repos?: string[]): Chat {
     setSending(true);
     setSendOutcome(null);
     setRefusal(null);
-    if (pending.current?.text !== message) pending.current = { id: crypto.randomUUID(), text: message };
+    if (pending.current?.text !== message) pending.current = { id: newRequestId(), text: message };
     const outgoing = pending.current;
     try {
       let target = openRef.current;

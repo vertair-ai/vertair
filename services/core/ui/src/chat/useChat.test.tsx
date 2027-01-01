@@ -50,6 +50,17 @@ describe('the first "Send" starts the chat (REQ-05)', () => {
     expect(chat.messages).toEqual(['Summarise the doc']);
   });
 
+  it('sends on a page without a secure context, where the browser has no crypto.randomUUID', async () => {
+    const { api } = setup();
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    const hook = await mounted();
+    await type(hook, 'Hello');
+    await send(hook);
+    expect(messageBodies(api)).toEqual([{ id: expect.stringMatching(UUID_FORM), text: 'Hello' }]);
+    expect(hook.result.current.sending).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
   it('starts nothing on opening, or on a send with an empty box', async () => {
     const { chat } = setup();
     const hook = await mounted();
