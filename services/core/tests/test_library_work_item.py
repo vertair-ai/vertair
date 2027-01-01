@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import json
 import uuid
+from unittest import mock
 
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 
+from library import decision_state
 from tests.test_library_app_support import AGENT, bearer, csrf, issue, lib, person as _person
 from tests.test_v91_published_port import published, refused_by_the_port_gate
 from workitems import assignment, project_config, registry, store
@@ -172,6 +176,82 @@ def test_req03_only_an_incoming_records_link_and_a_user_assignee_make_a_decision
     blocked = new_item(assigneeUser='alice')
     store.create_link(new_item(), blocked, 'blocks', actor='tester')
     assert read_state(alice, blocked) == (None, True)
+
+
+# ------------------------------------------------- BF-126: record tasks in the list
+
+def listed_ids(client: Client, **selection) -> list[str]:
+    response = client.get('/api/work-items', selection)
+    assert response.status_code == 200, response.content
+    return [entry['id'] for entry in response.json()]
+
+
+@pytest.mark.parametrize('status', ['ready', 'done'])
+def test_bf126_the_list_holds_a_decision_and_not_its_record_task_with_or_without_a_filter(lib, status):
+    alice = person()
+    decision, [task] = new_decision(status=status, task_statuses=(status,))
+    assert read_state(alice, decision)[0] == ('open' if status == 'ready' else 'closed')
+    ordinary = new_item(status=status)
+    for selection in ({}, {'project': PROJECT}, {'status': status}):
+        ids = listed_ids(alice, **selection)
+        assert decision in ids and ordinary in ids and task not in ids, selection
+    # The record task's type is ``task``; the decision's is ``decision``.
+    tasks = listed_ids(alice, type='task')
+    assert ordinary in tasks and task not in tasks
+    assert decision in listed_ids(alice, type='decision')
+
+
+def test_bf126_the_single_read_of_a_record_task_still_answers_200(lib):
+    alice = person()
+    _, [task] = new_decision()
+    response = read_item(alice, task)
+    assert response.status_code == 200, response.content
+    assert response.json()['id'] == task
+
+
+def test_bf126_a_task_with_a_link_of_another_type_to_a_decision_stays_in_the_list(lib):
+    alice = person()
+    decision, _ = new_decision()
+    blocking, related = new_item(), new_item()
+    store.create_link(blocking, decision, 'blocks', actor='tester')
+    store.create_link(related, decision, 'relates-to', actor='tester')
+    ids = listed_ids(alice)
+    assert {decision, blocking, related} <= set(ids)
+
+
+def test_bf126_a_records_link_to_an_item_without_a_user_assignee_leaves_the_task_in_the_list(lib):
+    alice = person()
+    unassigned, [task] = new_decision(assignee=None)
+    assert {unassigned, task} <= set(listed_ids(alice))
+
+
+def test_bf126_the_internal_list_still_holds_the_record_task(lib):
+    decision, [task] = new_decision()
+    response = Client().get('/work-items', {'project': PROJECT})
+    assert response.status_code == 200, response.content
+    assert {decision, task} <= {entry['id'] for entry in response.json()}
+
+
+def test_bf126_the_list_takes_as_many_queries_for_five_decisions_as_for_one(lib):
+    alice = person()
+
+    def queries() -> int:
+        with CaptureQueriesContext(connection) as captured:
+            assert alice.get('/api/work-items').status_code == 200
+        return len(captured)
+
+    new_decision()
+    few = queries()
+    for _ in range(4):
+        new_decision()
+    assert queries() == few
+
+
+def test_bf126_an_empty_list_asks_nothing_about_record_tasks(lib):
+    alice = person()
+    refusal = AssertionError('an empty list asked for the record tasks')
+    with mock.patch.object(decision_state, 'all_record_tasks', side_effect=refusal):
+        assert listed_ids(alice, project='no-such-project') == []
 
 
 # ------------------------------------------------------------------ refusals

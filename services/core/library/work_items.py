@@ -23,6 +23,9 @@ person's session holding ``artifacts.change_artifact``, else 401 with
 any other method answers 405.
 
 The list's answer is the array ``GET /work-items`` returns for the same selection,
+without the record tasks (``decision_state.all_record_tasks``, BF-126), so a
+person sees one item for each decision; the single read still opens a record
+task by its id, as the decision's card does. Each entry has
 the same fields in the same order, then ``feature`` and ``prd`` (Work Item
 Modal REQ-06) and ``parked`` (Verdict Check and Rework REQ-09): the read
 store's ``list_work_items`` and the serializer are the same two functions ``workitems.views`` calls. Each read
@@ -149,7 +152,10 @@ def list_work_items(request, caller):
     if 'assignee' in selection:
         keywords['assignee_user'] = caller.username
     rows = readstore.list_work_items(**keywords, actor=caller.username)
-    return JsonResponse(library_work_items(rows), safe=False)
+    # One query for any number of rows, and none for an empty list.
+    hidden = set(decision_state.all_record_tasks().filter(id__in=[row.id for row in rows])
+                 .values_list('id', flat=True)) if rows else set()
+    return JsonResponse(library_work_items([row for row in rows if row.id not in hidden]), safe=False)
 
 
 def _not_found() -> JsonResponse:

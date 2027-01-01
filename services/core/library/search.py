@@ -25,6 +25,11 @@ the column; anything else is no number, and the test finds nothing. Such an
 item has ``matched`` ``id``, as one found by its id or its external key. A
 search of one character is refused, unless it is one digit from 1 to 9.
 
+**Record tasks** (BF-126). A record task
+(``decision_state.all_record_tasks``) is left out of ``workItems``, and out of
+its ``total``, so a person sees one item for each decision. A search for its
+exact id or external key (``matched`` ``id``) still finds it.
+
 **The answer.** Each result of ``decisions`` and ``workItems`` has
 ``decisionNumber``, the item's decision number or ``null``. It is read in the
 same statement, so the number of queries does not grow.
@@ -150,7 +155,7 @@ WITH item_text AS MATERIALIZED (
     WHERE item.deleted_at IS NULL
 ), grouped AS (
     SELECT ranked.*, id IN ({decisions}) AS is_decision, id IN ({open_decisions}) AS is_open
-    FROM ranked WHERE matched IS NOT NULL
+    FROM ranked WHERE matched IS NOT NULL AND (matched = 0 OR id NOT IN ({record_tasks}))
 ), numbered AS (
     SELECT grouped.*,
            count(*) OVER (PARTITION BY is_decision) AS total,
@@ -186,15 +191,16 @@ def _work_item_rows(whole: str, words: list[str], number: int | None, limit: _Li
     total. ``number`` is the decision number searched for, or None."""
     decisions, decisions_values = decision_state.decisions().values('id').query.sql_with_params()
     open_decisions, open_values = decision_state.open_decisions().values('id').query.sql_with_params()
+    record_tasks, record_values = decision_state.all_record_tasks().values('id').query.sql_with_params()
     statement = _WORK_ITEMS.format(
         name_holds_every_word=' AND '.join(['strpos(item_text.name, %s) > 0'] * len(words)),
         body_holds_every_word=' AND '.join(['strpos(item_text.body, %s) > 0'] * len(words)),
-        decisions=decisions, open_decisions=open_decisions)
+        decisions=decisions, open_decisions=open_decisions, record_tasks=record_tasks)
     with transaction.atomic():
         _limit_next_statement(limit)
         with connection.cursor() as cursor:
             cursor.execute(statement, [whole, whole, number, *words, *words, *decisions_values, *open_values,
-                                       RESULT_COUNT])
+                                       *record_values, RESULT_COUNT])
             return cursor.fetchall()
 
 
