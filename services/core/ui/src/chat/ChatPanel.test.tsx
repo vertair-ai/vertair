@@ -1,5 +1,12 @@
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import { mockApi, renderApp } from '../testing/mockApi';
+
+/** The page at `hash`, with the chat panel opened by its button (Chat on every page, REQ-02). */
+async function renderOpen(hash: string) {
+  const user = renderApp(hash);
+  await user.click(await screen.findByRole('button', { name: 'Chat' }));
+  return user;
+}
 import { FakeEventSource, mockChat } from './mockChat';
 
 /** Chat Panel REQ-01, through the whole page against a mock of Core's chat routes (the contract's routes and statuses). */
@@ -9,7 +16,7 @@ async function setup(options: { repos?: string[]; limit?: number; before?: (api:
   // A hook on the requests that runs before the chat mock answers them.
   options.before?.(api);
   const chat = mockChat(api, { repos, limit: options.limit });
-  const user = renderApp('#/documents?list=folders');
+  const user = await renderOpen('#/documents?list=folders');
   const panel = await screen.findByRole('region', { name: 'Chat' });
   return { api, chat, user, panel };
 }
@@ -28,10 +35,11 @@ async function startAndOpen(env: Awaited<ReturnType<typeof setup>>, text = 'Hell
 }
 
 describe('the Chat panel (REQ-01)', () => {
-  it('is visible with the tree, in the left panel', async () => {
+  it('stands in the Chat dock, outside the left panel of Documents', async () => {
     const { panel } = await setup();
+    expect(screen.getByRole('dialog', { name: 'Chat' })).toContainElement(panel);
     const left = screen.getByRole('complementary', { name: 'Library' });
-    expect(left).toContainElement(panel);
+    expect(left).not.toContainElement(panel);
     expect(await within(left).findByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
   });
 
@@ -225,7 +233,7 @@ describe('the Chat panel (REQ-01)', () => {
     // The page reloads: the panel is new, the session is still live in Core.
     cleanup();
     FakeEventSource.instances.length = 0;
-    renderApp('#/documents');
+    await renderOpen('#/documents');
     const item = within(await screen.findByRole('list', { name: 'Live chats' })).getByRole('listitem');
     expect(item).toHaveTextContent('library');
     expect(screen.queryByRole('log', { name: 'Conversation' })).toBeNull();
@@ -241,7 +249,7 @@ describe('the Chat panel (REQ-01)', () => {
     const a = env.chat.seed();
     const b = env.chat.seed();
     cleanup();
-    renderApp('#/documents');
+    await renderOpen('#/documents');
     const items = within(await screen.findByRole('list', { name: 'Live chats' })).getAllByRole('listitem');
     expect(items).toHaveLength(2);
     env.chat.emit(b.sessionId, { type: 'text', text: 'from b' });
@@ -387,7 +395,7 @@ describe('the Chat panel (REQ-01)', () => {
     const env = await setup();
     const session = env.chat.seed();
     cleanup();
-    renderApp('#/documents');
+    await renderOpen('#/documents');
     const item = within(await screen.findByRole('list', { name: 'Live chats' })).getByRole('listitem');
     env.chat.refuseNext('events', 503, { error: 'Chat is unavailable.' });
     await env.user.click(within(item).getByRole('button', { name: /^Open chat/ }));
@@ -420,7 +428,7 @@ describe('the Chat panel (REQ-01)', () => {
     const api = mockApi({});
     const chat = mockChat(api, {});
     chat.refuseNext('list', 503, { error: 'Chat is unavailable.' });
-    renderApp('#/documents');
+    await renderOpen('#/documents');
     expect(await screen.findByText('Chat is unavailable.')).toBeInTheDocument();
     expect(message()).toBeEnabled();
   });
@@ -479,7 +487,7 @@ describe('the repository and the focus mark (REQ-02, REQ-06)', () => {
     env.chat.seed();
     env.chat.seed();
     cleanup();
-    renderApp('#/documents');
+    await renderOpen('#/documents');
     const items = within(await screen.findByRole('list', { name: 'Live chats' })).getAllByRole('listitem');
     const panel = screen.getByRole('region', { name: 'Chat' });
     expect([...panel.querySelectorAll('[data-chat-focus]')]).toEqual([within(items[0]).getByRole('button', { name: /^Open chat/ })]);
@@ -492,7 +500,7 @@ describe('the repository and the focus mark (REQ-02, REQ-06)', () => {
     env.chat.seed();
     env.chat.seed();
     cleanup();
-    renderApp('#/documents');
+    await renderOpen('#/documents');
     await screen.findByRole('list', { name: 'Live chats' });
     await env.user.type(message(), 'A third');
     await env.user.click(screen.getByRole('button', { name: 'Send' }));
@@ -516,10 +524,15 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
   const MESSAGE = /\/messages?$/;
   const INTERRUPT = /\/interrupt$/;
 
-  it('does not take the focus when the panel first shows', async () => {
-    await setup();
-    expect(message()).not.toHaveFocus();
+  it('takes no focus while closed, and gives it to the message box only when the person opens the panel (REQ-02)', async () => {
+    const api = mockApi({});
+    mockChat(api, {});
+    const user = renderApp('#/documents?list=folders');
+    const open = await screen.findByRole('button', { name: 'Chat' });
+    await waitFor(() => expect(api.requests.some((r) => r.path === '/api/chat/sessions')).toBe(true));
     expect(document.activeElement).toBe(document.body);
+    await user.click(open);
+    expect(message()).toHaveFocus();
   });
 
   it('after a refused start of a first message the text is still there and the focus is on "Send"', async () => {
@@ -591,7 +604,7 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
     env.chat.seed();
     env.chat.seed();
     cleanup();
-    renderApp('#/documents');
+    await renderOpen('#/documents');
     const first = async () => within(await screen.findByRole('list', { name: 'Live chats' })).getAllByRole('button', { name: /^Open chat/ })[0];
     await env.user.click(await first());
     await waitFor(() => expect(message()).toHaveFocus());
