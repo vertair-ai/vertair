@@ -23,6 +23,7 @@ from django.test import Client
 
 from artifacts.definition_steps import DRAFTS_LINK_TYPE, PRD_STEP_IRI
 from artifacts.models import PRD_TYPE, apply_metadata
+from library.prd_requests import person_and_project_reason, project_reason
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import (
     AGENT, REPO, bearer, committed_lib, csrf, import_folder, issue, lib, person as library_person, record_for,
@@ -31,7 +32,7 @@ from tests.test_library_decision_put import manager, pm_agents
 from tests.test_library_work_item import PROJECT, set_status
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 from tests.test_v82_audit_story_support import BARE_PROJECT, DRAFTING
-from workitems import assignment, project_config, store
+from workitems import assignment, project_config, store, write_gate
 from workitems.models import OutboxEvent, WorkItem, WorkItemHistory, WorkItemLink
 
 __all__ = ['lib', 'committed_lib', 'permissive_jira', 'pm_agents']
@@ -393,3 +394,28 @@ def test_req02_a_prd_in_a_folder_below_or_another_document_in_the_folder_does_no
     import_folder(library, {'billing/notes.md': b'# Notes\n', 'billing/old/PRD.md': b'# Old\n'}, name='earlier')
     typed_prd('billing/old/PRD.md')
     assert ask(manager(), request_body()).status_code == 201
+
+
+def test_req02_the_sentences_of_a_prd_request_are_those_of_before_the_helper_took_its_words(
+        library, pm_agents, permissive_jira):
+    """Reshape Features REQ-02 gives ``person_and_project_reason`` the words
+    of its caller; a PRD request keeps its sentences to the letter."""
+    session = manager()
+    origin = write_gate.Origins.ADMIN_UI
+    assert refused(ask(session, request_body(project=BARE_PROJECT)), 409, 'AGENT_NOT_ENABLED') == (
+        f'The agent {DRAFTING} is not enabled in the project {BARE_PROJECT}.')
+    project_config.set_mode(PROJECT, 'jira')
+    assert refused(ask(session, request_body()), 409, 'WRITE_GATE_REJECTED') == (
+        f'project is in Jira mode \u2014 requesting a PRD from origin "{origin}" is refused; a person edits a '
+        'Jira-mode work item in Jira, and every machine write is made through Jira and reaches this service by '
+        'its webhook')
+    project_config.set_mode(PROJECT, 'local')
+    Group.objects.get(name=assignment.ASSIGNABLE_USERS_GROUP).user_set.clear()
+    assert refused(ask(session, request_body()), 409, 'REQUESTER_NOT_ASSIGNABLE') == (
+        'You cannot be assigned a work item, so you cannot request a PRD. '
+        f'An administrator can add you to the group {assignment.ASSIGNABLE_USERS_GROUP}.')
+    assert person_and_project_reason(PROJECT, 'manager') == (
+        409, 'REQUESTER_NOT_ASSIGNABLE', 'You cannot be assigned a work item, so you cannot request a PRD. '
+        f'An administrator can add you to the group {assignment.ASSIGNABLE_USERS_GROUP}.')
+    assert project_reason(BARE_PROJECT) == (
+        409, 'AGENT_NOT_ENABLED', f'The agent {DRAFTING} is not enabled in the project {BARE_PROJECT}.')

@@ -1,14 +1,15 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createElement } from 'react';
+import { createElement, useRef, useState } from 'react';
 import { caretAt, docText, type as typeText } from '../testing/editor';
-import { DEFAULT_UPDATED_AT, mockApi, openDocument, renderApp, type MockApi } from '../testing/mockApi';
+import { DEFAULT_UPDATED_AT, mockApi, openDocument, renderApp, SEEDED_FEATURES, type MockApi } from '../testing/mockApi';
 import { mockSemantics } from '../views/ontology/mockSemantics';
 import { FILES, semanticsOptions, SPEC } from '../views/ontology/ontologyFixture';
 import type { WorkItem, WorkItemDetail } from '../platform/workItems';
-import { ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT } from './ItemChange';
+import { FEATURES_UNREAD_TEXT, ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT, LOST_TEXT } from './ItemChange';
 import { EDITOR_NAMES, PRESENT_TEXT } from './ItemEditor';
-import { WorkItemModal, type DecisionCardProps } from './WorkItemModal';
+import { FOCUSABLE, listedOf, WorkItemModal, type DecisionCardProps } from './WorkItemModal';
+import { useSendFocus } from './useSendFocus';
 
 /** Work Item Modal REQ-01, REQ-02, REQ-04 and the UI half of REQ-05, through the whole page against the mocked library API. */
 
@@ -309,6 +310,14 @@ describe('REQ-04: the modal shows the work item', () => {
     expect((comments[0].querySelector('p:last-child') as HTMLElement).textContent).toBe('first\nsecond line');
   });
 
+  it('lets the heading become narrower than its longest word, so Close stays inside a phone window', async () => {
+    setup('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    const heading = d.querySelector('#work-item-title')!;
+    expect(heading).toHaveClass('min-w-0', 'break-words');
+    expect(within(d).getByRole('button', { name: 'Close' })).toHaveClass('shrink-0');
+  });
+
   it('shows an item with no description, person or comments, and says so, with its agent as a value of its own', async () => {
     setup('#/tasks?project=alpha&item=a3');
     const d = await dialog();
@@ -338,6 +347,48 @@ describe('REQ-04: the modal shows the work item', () => {
     expect(region.querySelector('script')).toBeNull();
     expect(region.textContent).toContain('<script>');
     expect((window as unknown as { __ran?: number }).__ran).toBeUndefined();
+  });
+
+  it('shows a link in the description as a real link, which Tab reaches and the Tab trap counts', async () => {
+    const { user } = setup('#/tasks?project=alpha&item=a1', { details: { a1: { description: 'See [the plan](https://plan.example.org/x) here' } } });
+    const d = await dialog();
+    const region = await within(d).findByRole('region', { name: 'Description' });
+    const link = await within(region).findByRole('link', { name: 'the plan' });
+    expect(link).toHaveAttribute('href', 'https://plan.example.org/x');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    const items = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    expect(items).toContain(link);
+    // Tab moves through the dialog's controls in order until it reaches the link.
+    items[0].focus();
+    for (let i = 0; i < items.length && document.activeElement !== link; i++) await user.tab();
+    expect(document.activeElement).toBe(link);
+    await user.tab({ shift: false });
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(link);
+  });
+
+  it('the Tab trap goes round from and to the link when it is the last and the first control', async () => {
+    const { user } = setup('#/tasks?project=alpha&item=a3', { details: { a3: { description: '[the plan](https://plan.example.org/x)' } } });
+    const d = await dialog();
+    const link = await within(d).findByRole('link', { name: 'the plan' });
+    const items = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    // Every control after the link is taken out of the trap's list, so that the link is its last one, and then its first.
+    const after = items.slice(items.indexOf(link) + 1);
+    const before = items.slice(0, items.indexOf(link));
+    for (const el of after) (el.setAttribute('disabled', ''), el.setAttribute('tabindex', '-1'));
+    const last = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    expect(last[last.length - 1]).toBe(link);
+    link.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(last[0]);
+    for (const el of after) (el.removeAttribute('disabled'), el.removeAttribute('tabindex'));
+    for (const el of before) (el.setAttribute('disabled', ''), el.setAttribute('tabindex', '-1'));
+    const first = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    expect(first[0]).toBe(link);
+    link.focus();
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(first[first.length - 1]);
   });
 
   it('shows the card place and no comment form for an open decision', async () => {
@@ -496,6 +547,53 @@ describe('REQ-05 (UI half): the comment form', () => {
     await waitFor(() => expect(api.requests.filter((r) => r.path === '/api/work-items/a1').length).toBe(reads + 1));
     expect(within(d).getByRole('button', { name: 'Send comment' })).toBeEnabled();
   });
+
+  it.each([
+    ['a refusal', () => ({ status: 409, body: { error: 'WRITE_GATE_REJECTED', message: 'The gate refused the comment.' } })],
+    ['a lost answer', () => { throw new TypeError('Failed to fetch'); }],
+  ])('after %s the focus is on "Send comment" again, although a browser takes it from a disabled button', async (_, answer) => {
+    const { api, user } = setup('#/tasks?project=alpha&item=a1');
+    api.on((req) => {
+      if (req.method !== 'POST') return undefined;
+      // jsdom leaves the focus on a disabled button; a browser does not.
+      (document.activeElement as HTMLElement).blur();
+      return answer();
+    });
+    const d = await type(user, 'Keep me');
+    const send = within(d).getByRole('button', { name: 'Send comment' });
+    await user.click(send);
+    await within(d).findByRole('alert');
+    await waitFor(() => expect(send).toHaveFocus());
+  });
+
+  it('a person who moved to another control while the comment was sent keeps the focus there', async () => {
+    const { api, user } = setup('#/tasks?project=alpha&item=a1');
+    const field = () => screen.getByRole('textbox', { name: 'Comment' });
+    api.on((req) => {
+      if (req.method !== 'POST') return undefined;
+      field().focus();
+      return { status: 409, body: { error: 'WRITE_GATE_REJECTED', message: 'The gate refused the comment.' } };
+    });
+    const d = await type(user, 'Keep me');
+    const send = within(d).getByRole('button', { name: 'Send comment' });
+    await user.click(send);
+    await within(d).findByRole('alert');
+    await waitFor(() => expect(send).toBeEnabled());
+    expect(field()).toHaveFocus();
+  });
+
+  it('after a sent comment the focus is in the field, since the button stays disabled', async () => {
+    const { api, user } = setup('#/tasks?project=alpha&item=a1');
+    api.on((req) => {
+      // jsdom leaves the focus on a disabled button; a browser does not.
+      if (req.method === 'POST') (document.activeElement as HTMLElement).blur();
+      return undefined;
+    });
+    const d = await type(user, 'Thanks');
+    await user.click(within(d).getByRole('button', { name: 'Send comment' }));
+    await waitFor(() => expect(d.querySelectorAll('[data-comment]')).toHaveLength(3));
+    await waitFor(() => expect(within(d).getByRole('textbox', { name: 'Comment' })).toHaveFocus());
+  });
 });
 
 // Verdict Check and Rework REQ-10: the person writes with the modal's own comment form, then resumes; the modal keeps the comments.
@@ -576,6 +674,62 @@ describe('New PRD: the review panel in the modal', () => {
     const story = await screen.findByRole('dialog', { name: 'Alpha story' });
     await waitFor(() => expect(story.querySelectorAll('[data-comment]')).toHaveLength(2));
     expect(story.querySelector('[data-draft]')).toBeNull();
+  });
+});
+
+// Decision and Approval Types REQ-12: the modal shows the approval's card where it shows a PRD review, and no description.
+describe('Decision and Approval Types: the approval card in the modal', () => {
+  const approval = {
+    document: { id: 'doc7', path: 'git/library/prds/orders.md' },
+    documentExists: true,
+    version: { commit: 'abcdef0123456789abcdef0123456789abcdef01', sha256: '0'.repeat(64) },
+    allows: 'Building it.',
+    doesNotAllow: 'Billing.',
+    requestedBy: 'pm-agent',
+    requestedAt: '2026-12-30T09:00:00Z',
+    state: 'open' as const,
+    mayApprove: true,
+    maySendBack: true,
+    answeredBy: null,
+    answeredAt: null,
+    sentence: null,
+  };
+
+  it('shows the card with no description and no change control, and an answer moves the card on the board without the approval in it', async () => {
+    const announced: WorkItem[] = [];
+    const listen = (e: Event) => announced.push((e as CustomEvent<WorkItem>).detail);
+    window.addEventListener('vertair:work-item-changed', listen);
+    const api = mockApi({
+      workItems: [...ITEMS, item('ap', { display_name: 'Approve the PRD', type: 'approval' })],
+      details: { ...DETAILS, ap: { description: 'Not shown.', approval } },
+    });
+    const user = renderApp('#/tasks?project=alpha&item=ap');
+    const d = await screen.findByRole('dialog', { name: 'Approve the PRD' });
+    const p = await within(d).findByRole('region', { name: 'Approval' });
+    expect(within(d).queryByRole('region', { name: 'Description' })).toBeNull();
+    expect(d).not.toHaveTextContent('Not shown.');
+    expect(within(d).queryByRole('region', { name: 'The draft is ready to review' })).toBeNull();
+    await user.click(within(p).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(p.querySelector('[data-field="state"]')).toHaveTextContent('Approved by alice'));
+    const board = screen.getByRole('list', { name: 'Board', hidden: true });
+    await waitFor(() => expect(within(within(board).getByRole('listitem', { name: 'Column done', hidden: true })).getByText('Approve the PRD')).toBeInTheDocument());
+    window.removeEventListener('vertair:work-item-changed', listen);
+    expect(announced.map((i) => i.id)).toEqual(['ap']);
+    expect(announced[0]).not.toHaveProperty('approval');
+    expect(api.approvalRequests).toHaveLength(1);
+  });
+
+  it('shows no card for an item that is not an approval', async () => {
+    mockApi({ workItems: ITEMS, details: DETAILS });
+    renderApp('#/tasks?project=alpha&item=a1');
+    const d = await screen.findByRole('dialog', { name: 'Alpha story' });
+    await within(d).findByRole('region', { name: 'Description' });
+    expect(d.querySelector('[data-approval]')).toBeNull();
+  });
+
+  it('listedOf leaves the approval out', () => {
+    const detail = { ...item('ap'), description: null, comments: [], decision: null, commentable: true, prdReview: null, approval, updated_at: DEFAULT_UPDATED_AT, storyDetail: null, links: [], history: [], choices: null } as WorkItemDetail;
+    expect(listedOf(detail)).not.toHaveProperty('approval');
   });
 });
 
@@ -678,7 +832,7 @@ describe('Act on a Work Item REQ-08: the record and its controls in the modal', 
     // Only the changed field, and the read's own text of `updated_at` to the last digit.
     expect(sent).toEqual([{ updatedAt: DEFAULT_UPDATED_AT, status: 'cancelled' }]);
     expect(announced.map((i) => [i.id, i.status])).toEqual([['a1', 'cancelled']]);
-    for (const key of ['updated_at', 'storyDetail', 'links', 'history', 'choices', 'description', 'comments', 'decision', 'commentable', 'prdReview']) expect(announced[0]).not.toHaveProperty(key);
+    for (const key of ['updated_at', 'storyDetail', 'links', 'history', 'choices', 'description', 'comments', 'decision', 'commentable', 'prdReview', 'approval']) expect(announced[0]).not.toHaveProperty(key);
   });
 
   // Build audit F7: the modal gives the control a read again that reads the item, so the second read's values show.
@@ -863,5 +1017,344 @@ describe('Complete and File a Work Item REQ-06, REQ-07: the editor in the modal'
     await user.click(within(form()).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(changes(api)).toHaveLength(2));
     expect(changes(api)[1]).toEqual({ updatedAt: NEWER, story: { constraints: 'Three hosts.' } });
+  });
+});
+
+describe('Build Cost Telemetry REQ-04: the token line in the modal', () => {
+  const total = (input: number, output: number, cacheWrite: number, cacheRead: number, unknownSteps = 0) => ({ input, output, cacheWrite, cacheRead, unknownSteps });
+  const NONE = total(0, 0, 0, 0);
+  const tokens = (item: ReturnType<typeof total>, story: ReturnType<typeof total> | null = null) => ({ sessions: [], item, story });
+
+  /** Opens `id` with `detail` as its single read's own fields, and gives the dialog once its fields show. */
+  async function open(id: string, detail: Partial<WorkItemDetail>) {
+    setup(`#/tasks?project=alpha&item=${id}`, { details: { ...DETAILS, [id]: { ...DETAILS[id], ...detail } } });
+    const d = await dialog();
+    await waitFor(() => expect(d.querySelector('[data-field="type"]')).not.toBeNull());
+    return d;
+  }
+  const line = (d: HTMLElement) => d.querySelector('[data-field="tokens"]');
+
+  it("shows a task's four totals, grouped, below the fields and above the description", async () => {
+    const d = await open('a2', { tokens: tokens(total(1234, 567, 89, 1011)) });
+    expect(line(d)?.textContent).toBe('Tokens: 1,234 input, 567 output, 89 cache write, 1,011 cache read.');
+    const fields = d.querySelector('[data-field="type"]')!.closest('p')!;
+    expect(fields.nextElementSibling).toBe(line(d));
+    expect(line(d)!.nextElementSibling).toBe(within(d).getByRole('region', { name: 'Description' }));
+    expect(line(d)).toHaveClass('text-muted-foreground');
+  });
+
+  it("shows a story's total with the subtasks, and not the story's own item total", async () => {
+    const d = await open('a1', { tokens: tokens(total(1, 2, 3, 4), total(1234, 567, 89, 1011)) });
+    expect(line(d)?.textContent).toBe('Tokens, with the subtasks: 1,234 input, 567 output, 89 cache write, 1,011 cache read.');
+  });
+
+  it('says that one step did not report its counts', async () => {
+    const d = await open('a2', { tokens: tokens(total(1234, 567, 89, 1011, 1)) });
+    expect(line(d)?.textContent).toBe('Tokens: 1,234 input, 567 output, 89 cache write, 1,011 cache read. 1 step did not report its counts.');
+  });
+
+  it('says that two steps did not report their counts', async () => {
+    const d = await open('a2', { tokens: tokens(total(1234, 567, 89, 1011, 2)) });
+    expect(line(d)?.textContent).toBe('Tokens: 1,234 input, 567 output, 89 cache write, 1,011 cache read. 2 steps did not report their counts.');
+  });
+
+  it('shows the zeros and the sentence about the steps when only unknown steps are recorded', async () => {
+    const d = await open('a2', { tokens: tokens(total(0, 0, 0, 0, 2)) });
+    expect(line(d)?.textContent).toBe('Tokens: 0 input, 0 output, 0 cache write, 0 cache read. 2 steps did not report their counts.');
+  });
+
+  it('says that no tokens are recorded for an item with no step', async () => {
+    const d = await open('a2', { tokens: tokens(NONE) });
+    expect(line(d)?.textContent).toBe('No tokens are recorded.');
+  });
+
+  it('says that no tokens are recorded for a story with no step', async () => {
+    const d = await open('a1', { tokens: tokens(NONE, NONE) });
+    expect(line(d)?.textContent).toBe('No tokens are recorded.');
+  });
+
+  it('shows no line for an open decision whose answer holds tokens', async () => {
+    const d = await open('d1', { tokens: tokens(total(1234, 567, 89, 1011)) });
+    await waitFor(() => expect(d.querySelector('[data-slot="decision-card"]')).not.toBeNull());
+    expect(line(d)).toBeNull();
+  });
+
+  it('shows no line for a closed decision whose answer holds tokens', async () => {
+    const d = await open('d2', { tokens: tokens(total(1234, 567, 89, 1011)) });
+    await waitFor(() => expect(d.querySelector('[data-slot="decision-card"]')).not.toBeNull());
+    expect(line(d)).toBeNull();
+  });
+
+  it('shows no line for an answer without the field', async () => {
+    const d = await open('a2', {});
+    expect(within(d).getByRole('region', { name: 'Description' })).toBeInTheDocument();
+    expect(line(d)).toBeNull();
+  });
+
+  it('listedOf leaves tokens out, as it does the single read\'s other fields', () => {
+    const detail = {
+      ...ITEMS[1],
+      ...READ_KEYS,
+      description: null,
+      comments: [],
+      decision: null,
+      commentable: true,
+      tokens: tokens(total(1, 2, 3, 4)),
+    } as WorkItemDetail;
+    const listed = listedOf(detail);
+    expect(listed).not.toHaveProperty('tokens');
+    expect(listed).toEqual(ITEMS[1]);
+  });
+});
+
+describe('Features View REQ-03: the row "Feature" in the modal', () => {
+  const CHOICES = { statuses: ['proposed', 'ready'], agents: ['coder'], people: ['alice'], linkTypes: ['blocks'] };
+  const FEATURE = { id: 'doc-row-3', name: 'vertair-source/prds/work-in-the-ui/features/row-3.md' };
+  const REPLACED = { id: 'doc-replaced-1', name: 'vertair-source/prds/old/features/replaced-1.md' };
+  const STORIES: WorkItem[] = [
+    item('s1', { display_name: 'Story with a feature', feature: FEATURE }),
+    item('s2', { display_name: 'Story without a feature', feature: null }),
+    item('s3', { display_name: 'Story with a replaced feature', feature: REPLACED }),
+    item('t1', { display_name: 'Subtask of s1', type: 'subtask', feature: FEATURE }),
+    item('k1', { display_name: 'A task', type: 'task', feature: null }),
+  ];
+  const DETAILED: Record<string, Partial<WorkItemDetail>> = { s1: { choices: CHOICES }, s2: { choices: CHOICES }, s3: { choices: CHOICES }, t1: { choices: CHOICES }, k1: { choices: CHOICES } };
+  // Every project gets the seeded features, so that the choices of `alpha` are the seeded ones.
+  const open = (id: string, options: Parameters<typeof mockApi>[0] = {}) => {
+    const api = mockApi({ workItems: STORIES, details: DETAILED, features: () => SEEDED_FEATURES, ...options });
+    const user = renderApp(`#/tasks?project=alpha&item=${id}`);
+    return { api, user };
+  };
+  const row = (d: HTMLElement) => d.querySelector('[data-field="feature"]') as HTMLElement;
+  const changes = (api: MockApi, id: string) => api.requests.filter((r) => r.path === `/api/work-items/${id}/change`).map((r) => JSON.parse(String(r.body)) as unknown);
+  const featureForm = (d: HTMLElement) => within(within(d).getByRole('form', { name: 'Change the feature' }));
+  const select = (d: HTMLElement) => featureForm(d).getByRole('combobox', { name: 'Feature' });
+  const groupsOf = (box: HTMLElement) => [...box.querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]);
+  const answerOf = (id: string, feature: WorkItem['feature'], updated_at = '2026-12-30T10:00:00.000002+00:00'): WorkItemDetail =>
+    ({ ...STORIES.find((s) => s.id === id)!, ...READ_KEYS, choices: CHOICES, description: null, comments: [], decision: null, commentable: true, feature, updated_at }) as WorkItemDetail;
+
+  it("shows a story's feature as a link to the feature's modal in the Features view, without item, so the modal closes", async () => {
+    const { user } = open('s1');
+    const d = await dialog();
+    const link = await within(d).findByRole('link', { name: FEATURE.name });
+    expect(link).toHaveAttribute('href', '#/features?project=alpha&open=doc-row-3');
+    expect(row(d).closest('p')).toHaveTextContent(`Feature: ${FEATURE.name}`);
+    await user.click(link);
+    // The work item modal closes, and the feature modal (Features View REQ-12) opens over the Features view in its place.
+    expect(await screen.findByRole('dialog', { name: 'Features View' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Story with a feature' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(window.location.hash).toBe('#/features?project=alpha&open=doc-row-3');
+  });
+
+  it('shows "No feature", without a link, for a story without one', async () => {
+    open('s2');
+    const d = await dialog();
+    await waitFor(() => expect(row(d)).toHaveTextContent('No feature'));
+    expect(within(row(d)).queryByRole('link')).toBeNull();
+  });
+
+  it('shows "Change feature" only where the other edit controls show: when choices is not null', async () => {
+    open('s1', { details: { s1: { choices: null } } });
+    const d = await dialog();
+    await within(d).findByRole('link', { name: FEATURE.name });
+    expect(within(d).queryByRole('button', { name: 'Change feature' })).toBeNull();
+  });
+
+  it('opens a select of "No feature" and the features grouped by PRD, without replaced ones and planned rows; Cancel sends nothing', async () => {
+    const { api, user } = open('s1');
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    const box = select(d);
+    expect(box).toHaveValue('doc-row-3');
+    await waitFor(() => expect(groupsOf(box).length).toBe(3));
+    expect(within(box).getAllByRole('option')[0]).toHaveTextContent('No feature');
+    expect(groupsOf(box)).toEqual([
+      ['Core Platform', ['Delivered Document', 'Document In Progress', 'Audited Document']],
+      ['Work in the UI', ['All Stories Done', 'One Story Done', 'Features View', 'One Story Started', 'Nothing Started', 'No Status']],
+      ['No PRD', ['Without A PRD']],
+    ]);
+    expect(featureForm(d).getByRole('button', { name: 'Save' })).toBeDisabled();
+    await user.selectOptions(box, 'doc-row-1');
+    await user.click(featureForm(d).getByRole('button', { name: 'Cancel' }));
+    expect(within(d).queryByRole('form', { name: 'Change the feature' })).toBeNull();
+    expect(within(d).getByRole('link', { name: FEATURE.name })).toBeInTheDocument();
+    expect(changes(api, 's1')).toEqual([]);
+  });
+
+  it("sends only the feature with the read's updatedAt, and shows Core's answer", async () => {
+    const { api, user } = open('s2');
+    const chosen = { id: 'doc-row-1', name: 'vertair-source/prds/work-in-the-ui/features/row-1.md' };
+    api.on((req) => (req.path === '/api/work-items/s2/change' ? { status: 200, body: answerOf('s2', chosen) } : undefined));
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    await waitFor(() => expect(groupsOf(select(d)).length).toBe(3));
+    await user.selectOptions(select(d), 'doc-row-1');
+    await user.click(featureForm(d).getByRole('button', { name: 'Save' }));
+    expect(await within(d).findByRole('link', { name: chosen.name })).toHaveAttribute('href', '#/features?project=alpha&open=doc-row-1');
+    expect(within(d).queryByRole('form', { name: 'Change the feature' })).toBeNull();
+    expect(changes(api, 's2')).toEqual([{ updatedAt: DEFAULT_UPDATED_AT, feature: 'doc-row-1' }]);
+  });
+
+  it('"No feature" removes the link with null', async () => {
+    const { api, user } = open('s1');
+    api.on((req) => (req.path === '/api/work-items/s1/change' ? { status: 200, body: answerOf('s1', null) } : undefined));
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    await user.selectOptions(select(d), '');
+    await user.click(featureForm(d).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(row(d)).toHaveTextContent('No feature'));
+    expect(changes(api, 's1')).toEqual([{ updatedAt: DEFAULT_UPDATED_AT, feature: null }]);
+  });
+
+  it('shows a present feature that is not among the choices as the chosen entry, and saving without a change sends nothing', async () => {
+    const { api, user } = open('s3');
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    const box = select(d);
+    await waitFor(() => expect(groupsOf(box).length).toBe(3));
+    expect(box).toHaveValue('doc-replaced-1');
+    expect((box as HTMLSelectElement).selectedOptions[0]).toHaveTextContent(REPLACED.name);
+    expect(groupsOf(box).flatMap(([, names]) => names)).not.toContain('Replaced Plan');
+    const save = featureForm(d).getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled();
+    await user.click(save);
+    expect(changes(api, 's3')).toEqual([]);
+  });
+
+  it("keeps the choice and shows Core's message on a refusal", async () => {
+    const { api, user } = open('s2');
+    api.on((req) => (req.path === '/api/work-items/s2/change' ? { status: 409, body: { error: 'FEATURE_NOT_OFFERED', message: 'The document is replaced.' } } : undefined));
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    await waitFor(() => expect(groupsOf(select(d)).length).toBe(3));
+    await user.selectOptions(select(d), 'doc-row-1');
+    await user.click(featureForm(d).getByRole('button', { name: 'Save' }));
+    expect(await featureForm(d).findByRole('alert')).toHaveTextContent('The document is replaced.');
+    expect(select(d)).toHaveValue('doc-row-1');
+    expect(row(d)).toHaveTextContent('No feature');
+  });
+
+  it('reads the item again after ITEM_CHANGED, says so, and keeps the choice', async () => {
+    const { api, user } = open('s2');
+    api.on((req) => (req.path === '/api/work-items/s2/change' ? { status: 409, body: { error: 'ITEM_CHANGED', message: 'Changed.' } } : undefined));
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    await waitFor(() => expect(groupsOf(select(d)).length).toBe(3));
+    const reads = api.requests.filter((r) => r.path === '/api/work-items/s2').length;
+    await user.selectOptions(select(d), 'doc-row-1');
+    await user.click(featureForm(d).getByRole('button', { name: 'Save' }));
+    expect(await featureForm(d).findByRole('alert')).toHaveTextContent(ITEM_CHANGED_TEXT);
+    expect(api.requests.filter((r) => r.path === '/api/work-items/s2').length).toBe(reads + 1);
+    expect(select(d)).toHaveValue('doc-row-1');
+    expect(ITEM_CHANGED_UNREAD_TEXT).not.toBe(ITEM_CHANGED_TEXT);
+  });
+
+  it('reads the item again when no answer arrives, says the change may or may not be saved, and keeps the choice', async () => {
+    const { api, user } = open('s2');
+    api.on((req) => {
+      if (req.path === '/api/work-items/s2/change') throw new TypeError('Failed to fetch');
+      return undefined;
+    });
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    await waitFor(() => expect(groupsOf(select(d)).length).toBe(3));
+    await user.selectOptions(select(d), 'doc-row-1');
+    await user.click(featureForm(d).getByRole('button', { name: 'Save' }));
+    expect(await featureForm(d).findByRole('alert')).toHaveTextContent(LOST_TEXT);
+    expect(select(d)).toHaveValue('doc-row-1');
+  });
+
+  it('offers only "No feature" and says so when the features cannot be loaded', async () => {
+    const { user } = open('s1', { features: () => undefined });
+    const d = await dialog();
+    await user.click(await within(d).findByRole('button', { name: 'Change feature' }));
+    expect(await within(d).findByText(FEATURES_UNREAD_TEXT)).toBeInTheDocument();
+    expect(within(select(d)).getAllByRole('option').map((o) => o.textContent)).toEqual(['No feature', FEATURE.name]);
+  });
+
+  it("shows a subtask's parent feature as text, without a link and without the button", async () => {
+    open('t1');
+    const d = await dialog();
+    await waitFor(() => expect(row(d)).toHaveTextContent(FEATURE.name));
+    expect(within(d).queryByRole('link', { name: FEATURE.name })).toBeNull();
+    expect(within(d).queryByRole('button', { name: 'Change feature' })).toBeNull();
+  });
+
+  it('shows no row for an item that is neither a story nor a subtask', async () => {
+    open('k1');
+    const d = await dialog();
+    await within(d).findByRole('combobox', { name: 'Agent' });
+    expect(row(d)).toBeNull();
+  });
+});
+
+describe('Focus: the modal keeps the keyboard focus after a request', () => {
+  /** A dialog with a send button that a refusal removes, or leaves disabled, through `useSendFocus`. */
+  function Probe({ after }: { after: 'gone' | 'disabled' | 'outside' }) {
+    const [sending, setSending] = useState(false);
+    const [notice, setNotice] = useState<string | null>(null);
+    const button = useRef<HTMLButtonElement>(null);
+    useSendFocus(notice, sending, button);
+    const send = () => {
+      setSending(true);
+      (document.activeElement as HTMLElement).blur();
+      setTimeout(() => {
+        setSending(false);
+        setNotice('Refused');
+      }, 0);
+    };
+    const control =
+      after === 'gone' && notice !== null ? null : (
+        <button ref={button} type="button" disabled={sending || (after === 'disabled' && notice !== null)} onClick={send}>
+          Send
+        </button>
+      );
+    if (after === 'outside') return <div>{notice === null && control}</div>;
+    return (
+      <div role="dialog" aria-label="Probe" tabIndex={-1}>
+        {control}
+        {notice !== null && <p role="alert">{notice}</p>}
+      </div>
+    );
+  }
+
+  it.each([['gone'], ['disabled']] as const)('when the button is %s after a refusal, the dialog that was around it has the focus', async (after) => {
+    const user = userEvent.setup();
+    render(<Probe after={after} />);
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByRole('alert');
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Probe' })).toHaveFocus());
+  });
+
+  it('outside a dialog, a button that is gone leaves the focus where it is', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Probe after="outside" />);
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(container.querySelector('button')).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.body).toHaveFocus();
+  });
+
+  it.each([
+    ['Tab', 'first', '{Tab}'],
+    ['Shift+Tab', 'last', '{Shift>}{Tab}{/Shift}'],
+  ])('%s with the focus on the page\'s body goes to the %s control of the dialog, never to the page behind', async (_, end, keys) => {
+    const { user } = setup('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await within(d).findByRole('textbox', { name: 'Comment' });
+    (document.activeElement as HTMLElement).blur();
+    expect(document.body).toHaveFocus();
+    await user.keyboard(keys);
+    const items = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    expect(items[end === 'first' ? 0 : items.length - 1]).toHaveFocus();
+  });
+
+  it('Escape still closes the modal after the focus fell to the body', async () => {
+    const { user } = setup('#/tasks?project=alpha&item=a1');
+    await dialog();
+    (document.activeElement as HTMLElement).blur();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });

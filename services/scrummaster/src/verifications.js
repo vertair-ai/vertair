@@ -463,6 +463,15 @@ async function closeAtTurnEnd(taskId) {
   }
 }
 
+// Quota-Aware Dispatch REQ-04: the verdict of an open verification, or null for
+// any other item and for a verification with no verdict. Unlike closeAtTurnEnd
+// it raises when Core cannot be read, so that the section of a limit report
+// that calls it changes nothing and the report is handled again. It reads only.
+async function readVerdict(full) {
+  if (!full || !verificationOf(full) || !isOpen(full)) return null;
+  return verdictOf(full, await canonicalWorkItems.getA2ATask(String(full.id)));
+}
+
 // The rest of a verdict, without waiting for the next check, which does the same
 // after an error.
 async function startRework(full) {
@@ -615,6 +624,7 @@ module.exports = {
   readByAddress,
   verifyReported,
   closeAtTurnEnd,
+  readVerdict,
   checkVerifications,
   // What storyChecks.js and releaseChecks.js share with this module.
   ACTOR,

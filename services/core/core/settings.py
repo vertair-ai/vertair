@@ -360,3 +360,13 @@ ASSERTION_RELAY_SECRET = os.environ.get('ASSERTION_RELAY_SECRET', '')
 # gunicorn's --timeout in docker-compose.yml's core-api command, which a test
 # checks.
 ASSERTION_RELAY_TIMEOUT_SECONDS = float(os.environ.get('ASSERTION_RELAY_TIMEOUT_SECONDS', '3600'))
+
+# --- This install's version (Feature View REQ-10) ---
+# The newest version tag the running checkout contains, which
+# scripts/startup/derive-env.sh writes into this service's .env at every
+# start. Empty when the checkout has no such tag or Core cannot tell.
+VERTAIR_RELEASE = os.environ.get('VERTAIR_RELEASE', '')
+# The project whose releases this install runs: the operator's setting of the
+# same name in the platform .env, copied here by derive-env.sh. Empty by
+# default, and then no project's version is compared with VERTAIR_RELEASE.
+VERTAIR_RELEASES_PROJECT = os.environ.get('VERTAIR_RELEASES_PROJECT', '')

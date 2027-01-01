@@ -664,3 +664,120 @@ test('REQ-10: an item that a person moved back after a block keeps the prompt wi
   await w.settle();
   assert.match(w.sentTo('A').at(-1).prompt, /BLOCKED marker/);
 });
+
+// ---------------------------------------------------------------------------
+// Quota-Aware Dispatch REQ-04 — a stopped Resume, a resume's check, and a held
+// `failed-verification` dispatch after a limit stop
+// ---------------------------------------------------------------------------
+
+const pause = require('./pause');
+const { resumedBy } = require('./rework');
+const RESET = '2999-01-01T00:00:00.000Z';
+
+// A limit report as track S4 handles it: one queue section, with the pause, the
+// hold and its comment, then the move to `ready`.
+const limitStop = (id, reportId = 'limit-1') => admission.inProjectQueue(PROJECT, async () => {
+  const { pause: present } = await pause.reportLimit(PROJECT, { reportId, resetAt: RESET }, new Date().toISOString());
+  const full = structuredClone(w.items[id]);
+  const held = await admission.holdLimitStop(full, present, reportId);
+  await admission.publishLimitMove(full);
+  return held;
+});
+async function endPause() {
+  await admission.inProjectQueue(PROJECT, () => pause.endPause(PROJECT, new Date().toISOString()));
+  await offerHeldWork(PROJECT);
+  await w.settle();
+}
+// Whether the item's newest sent message is this dispatch's: the dispatch's
+// publish record names its envelope.
+const newestIs = (id, dispatchId) => w.redis.get(admission.publishClaim(dispatchId)) === w.sentTo(id).at(-1).envelopeId;
+// The newest dispatch's turn, whose last step ends `limited`.
+function limitedTurn(id) {
+  w.startTurn(id);
+  w.steps[id].at(-1).outcome = 'limited';
+  w.endTurn(id);
+}
+
+test('Quota-Aware Dispatch REQ-04: a stopped Resume of a person gets the prompt of that Resume again', async t => {
+  await exhausted(t);
+  w.resume('A', 'Use the second reading.');
+  await w.settle();
+  const resumed = w.sentTo('A').at(-1);
+  assert.match(resumed.prompt, /a person resumed it/);
+  limitedTurn('A');
+  await limitStop('A');
+  await w.settle();
+  assert.equal(w.items.A.status, 'ready');
+  await endPause();
+  const resume = w.sentTo('A').at(-1);
+  assert.ok(newestIs('A', 'usage-limit:limit-1'));
+  assert.match(resume.prompt, /a person resumed it/);
+  assert.ok(resume.prompt.includes('Use the second reading.'));
+  assert.ok(!resume.prompt.includes('BLOCKED marker'));
+  assert.equal(w.items.A.status, 'in-progress');
+});
+
+test('Quota-Aware Dispatch REQ-04: resumedBy reads the move to ready that it is given, not the newest', async t => {
+  await exhausted(t);
+  w.resume('A');
+  const row = w.items.A.history.filter(h => h.field === 'status').at(-1);
+  w.move('A', 'in-progress', 'system');
+  w.move('A', 'ready', 'system');
+  const full = structuredClone(w.items.A);
+  assert.equal(await resumedBy(full), null, 'the newest move to ready is the limit\'s');
+  assert.equal(await resumedBy(full, row.id), 'a-person');
+  assert.equal(await resumedBy(full, 'no-such-row'), null);
+});
+
+test('Quota-Aware Dispatch REQ-04: a stopped failed-verification dispatch goes out again under its own id, and counts no new round', async t => {
+  const id = await failed(t);
+  assert.equal(reworks().length, 1);
+  const record = () => JSON.parse(w.redis.get(recordKey)).A.verdicts[0];
+  const { roundAt } = record();
+  limitedTurn('A');
+  await limitStop('A');
+  await w.settle();
+  await w.checks(2);
+  assert.equal(reworks().length, 1, 'nothing goes out during the pause');
+  await endPause();
+  assert.ok(newestIs('A', 'usage-limit:limit-1'));
+  assert.equal(reworks().length, 2);
+  assert.equal(reworkKeyOf(reworks()[1].prompt), reworkKeyOf(reworks()[0].prompt));
+  assert.equal(record().roundAt, roundAt, 'no new round of rework');
+  assert.equal(w.items.A.status, 'in-progress');
+  assert.equal((await admission.readHolds(PROJECT)).A, undefined);
+  assert.ok(id);
+});
+
+test('Quota-Aware Dispatch REQ-04: a held failed-verification dispatch that has not run goes out after the pause, with the real check for an open turn and the stopped turn limited', async t => {
+  const id = await verifying(t);
+  // The item was done, another writer got its files, and a person took it back.
+  w.move('A', 'done');
+  await w.settle();
+  w.add('B', { status: 'ready', writes_files: ['src/A/'] });
+  await w.settle();
+  w.move('A', 'in-progress');
+  await w.settle();
+  await turn(id, 'fail', failing());
+  await w.checks(2);
+  const heldBefore = (await admission.readHolds(PROJECT)).A;
+  assert.equal(heldBefore.path, 'failed-verification');
+  // The builder's newest turn stops at the limit.
+  limitedTurn('A');
+  await limitStop('A');
+  await w.settle();
+  const held = (await admission.readHolds(PROJECT)).A;
+  assert.deepEqual([held.dispatchId, held.path, held.resumes], [heldBefore.dispatchId, 'failed-verification', undefined]);
+  assert.ok(held.limitedDispatch);
+  assert.equal(w.items.A.status, 'ready');
+  w.move('B', 'done');
+  await w.settle();
+  await endPause();
+  assert.equal(reworks().length, 1);
+  assert.ok(newestIs('A', heldBefore.dispatchId));
+  assert.equal(JSON.parse(w.redis.get(recordKey)).A.verdicts[0].state, 'round');
+  assert.equal(w.items.A.status, 'in-progress');
+  assert.equal((await admission.readHolds(PROJECT)).A, undefined);
+  await w.checks(2);
+  assert.equal(reworks().length, 1);
+});

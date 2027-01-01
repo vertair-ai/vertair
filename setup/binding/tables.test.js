@@ -196,3 +196,48 @@ test('the searches are not vacuous: a quoted harness tool name is found', () => 
   assert.ok(quoted(tool).test(`tools: ['${tool}']`));
   assert.ok(!quoted(tool).test(`${tool} your full agent definition`), 'prose using the same word is outside the search');
 });
+
+// The output entry (Quota-Aware Dispatch REQ-01): the flags that select the
+// line-delimited format, and where each part of a turn's output is, which
+// setup/runtime/output.ts applies. Each place is a path of field names.
+test('the output entry declares the format\'s flags and a path for each part of the output (Quota-Aware Dispatch REQ-01)', () => {
+  const output = TABLES.output;
+  assert.ok(output && typeof output === 'object', 'the tables hold an output entry beside tools and models');
+  assert.deepStrictEqual(Object.keys(TABLES), ['about', 'tools', 'models', 'output']);
+  assert.match(TABLES.about, /tables/);
+  assert.doesNotMatch(TABLES.about, /two tables/, 'the about text counts the tables no longer');
+  assert.deepStrictEqual(output.flags, ['--output-format', 'stream-json', '--verbose']);
+  const isPath = value => Array.isArray(value) && value.length > 0 && value.every(key => typeof key === 'string' && key);
+  const paths = {
+    'event.kind': output.event.kind,
+    version: output.version,
+    'closing.text': output.closing.text,
+    'closing.isError': output.closing.isError,
+    'closing.answer': output.closing.answer,
+    'message.parent': output.message.parent,
+    'message.error': output.message.error,
+    'message.content': output.message.content,
+    'message.part.kind': output.message.part.kind,
+    'message.part.text': output.message.part.text,
+    // Build Cost Telemetry REQ-01: the closing event's totals for each model,
+    // and the path in each model's totals to each of the four counts.
+    'tokens.models': output.tokens.models,
+    'tokens.input': output.tokens.input,
+    'tokens.output': output.tokens.output,
+    'tokens.cacheWrite': output.tokens.cacheWrite,
+    'tokens.cacheRead': output.tokens.cacheRead,
+  };
+  assert.deepStrictEqual(Object.keys(output.tokens).sort(), ['cacheRead', 'cacheWrite', 'input', 'models', 'output']);
+  const counts = ['input', 'output', 'cacheWrite', 'cacheRead'].map(count => output.tokens[count].join('.'));
+  assert.strictEqual(new Set(counts).size, 4, 'each of the four counts has a field of its own');
+  for (const [name, value] of Object.entries(paths)) assert.ok(isPath(value), `${name} is a path of field names`);
+  for (const kind of [output.closing.kind, output.message.kind, output.message.part.value]) {
+    assert.ok(typeof kind === 'string' && kind, 'each kind is a value the harness writes');
+  }
+  assert.notStrictEqual(output.closing.kind, output.message.kind, 'the closing event is no message');
+});
+
+test('the output entry has no field about a usage limit or a reset time yet (Quota-Aware Dispatch R1; R5 adds them)', () => {
+  assert.deepStrictEqual(Object.keys(TABLES.output).sort(), ['about', 'closing', 'event', 'flags', 'message', 'tokens', 'version']);
+  assert.doesNotMatch(JSON.stringify(TABLES.output), /\blimit|\breset/i);
+});

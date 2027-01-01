@@ -523,6 +523,27 @@ test('REQ-06: two work items with different subjects send different questions an
   assert.match(b, /Refresh tokens are single use/); assert.equal(b.includes('exported as CSV'), false);
 });
 
+// Features View REQ-02: an empty requirement is read as the whole
+// specification, so the question names the specification alone, with no
+// trailing space. A link with a requirement asks as before.
+test('Features View REQ-02: the question names the specification alone when the requirement is empty, and is unchanged with one', async (t) => {
+  const withRequirement = CASES[0];
+  const whole = { ...CASES[0], full: { ...CASES[0].full, specification_link: { artifact_id: 'spec-billing', requirement_id: '' } } };
+  const memory = await startMemory(t, () => answer([]));
+
+  standIn(t, withRequirement);
+  await drive(withRequirement);
+  t.mock.restoreAll();
+  taskStore._reset();
+  standIn(t, whole);
+  await drive(whole, 'env-2');
+
+  assert.equal(memory.requests.length, 2);
+  const lineOf = (q) => q.split('\n').find(line => line.startsWith('specification '));
+  assert.equal(lineOf(memory.requests[0].body.question), 'specification spec-billing REQ-03');
+  assert.equal(lineOf(memory.requests[1].body.question), 'specification spec-billing');
+});
+
 // ---------------------------------------------------------------------------
 // REQ-08 and I-13: the archived message names the transmitted query, also
 // through a from-scratch retry of the handler.

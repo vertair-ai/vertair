@@ -10,10 +10,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { extractPrompt, launchWithSkills, readToolTable, removeHomeSkills, sessionCommand, sessionLaunch } from '../launch.ts';
+import {
+  BINDING_TABLES, extractPrompt, launchWithSkills, readOutputEntry, readToolTable, removeHomeSkills, sessionCommand, sessionLaunch, structuredLaunch,
+} from '../launch.ts';
 import { verifierPrefix } from '../verifier-user.ts';
 
 const TABLE = readToolTable();
+const OUTPUT = JSON.parse(fs.readFileSync(BINDING_TABLES, 'utf8')).output;
 const TOOLS = Object.keys(TABLE);
 
 function block(extra = [], { tools = TOOLS, skills = ['a2a-submit'] } = {}) {
@@ -66,11 +69,55 @@ test('REQ-06: every block the subscriber read launches the same session here, an
       assert.deepEqual(ours, theirs, prompt);
       continue;
     }
-    const { maxSessionTurns, pin, ...shared } = ours.ok;
-    assert.deepEqual(shared, theirs.ok, prompt);
+    const { maxSessionTurns, pin, output, ...shared } = ours.ok;
+    // Quota-Aware Dispatch REQ-01: the one difference is the binding's
+    // output entry, whose flags select the format, after the subscriber's
+    // first two arguments.
+    const args = [...theirs.ok.args.slice(0, 2), ...OUTPUT.flags, ...theirs.ok.args.slice(2)];
+    assert.deepEqual(shared, { ...theirs.ok, args }, prompt);
+    assert.deepEqual(output, OUTPUT);
     assert.equal(maxSessionTurns, null);
     assert.equal(pin, null);
   }
+});
+
+// Quota-Aware Dispatch REQ-01: every turn is launched in the format the
+// binding's output entry selects, and the runtime writes no flag of its own.
+const INVENTED = { ...OUTPUT, flags: ['--invented-format', 'lines'] };
+
+test('Quota-Aware Dispatch REQ-01: a session launch carries the output entry and its flags, read from the binding by default', () => {
+  assert.deepEqual(readOutputEntry(), OUTPUT);
+  const read = sessionLaunch(block(), TABLE);
+  assert.deepEqual(read.output, OUTPUT);
+  const given = sessionLaunch(block(), TABLE, INVENTED);
+  assert.deepEqual(given.output, INVENTED);
+  assert.deepEqual(given.args.slice(2, 4), INVENTED.flags);
+  for (const flag of OUTPUT.flags) assert.ok(!given.args.includes(flag), `${flag} comes only from the entry`);
+  assert.equal(given.args.at(-1), '-');
+});
+
+test('Quota-Aware Dispatch REQ-01: the decision turn keeps its base\'s entry, reads the binding\'s when the base has none, and has no format of its own', () => {
+  const schema = { type: 'object' };
+  const kept = structuredLaunch(sessionLaunch(block(), TABLE, INVENTED), schema);
+  assert.deepEqual(kept.output, INVENTED);
+  const at = kept.args.indexOf(INVENTED.flags[0]);
+  assert.notEqual(at, -1, kept.args.join(' '));
+  assert.deepEqual(kept.args.slice(at, at + INVENTED.flags.length), INVENTED.flags);
+  for (const flag of OUTPUT.flags) assert.ok(!kept.args.includes(flag), `${flag} comes only from the entry`);
+  assert.ok(!kept.args.includes('json'), 'the one-object format is gone');
+  assert.equal(kept.args.at(-1), '-');
+
+  // A launch built without an entry, as a decision builds its own.
+  const { output: _none, ...bare } = sessionLaunch(block(), TABLE);
+  const read = structuredLaunch(bare, schema);
+  assert.deepEqual(read.output, OUTPUT);
+  const from = read.args.indexOf(OUTPUT.flags[0]);
+  assert.deepEqual(read.args.slice(from, from + OUTPUT.flags.length), OUTPUT.flags);
+});
+
+test('Quota-Aware Dispatch REQ-01: no flag of the format is written in the runtime\'s launch', () => {
+  const source = fs.readFileSync(new URL('../launch.ts', import.meta.url), 'utf8');
+  for (const flag of OUTPUT.flags) assert.ok(!source.includes(`'${flag}'`), flag);
 });
 
 test('REQ-08: Max session turns and Pin are read from the block and become no harness argument', () => {

@@ -337,3 +337,82 @@ describe('REQ-07: a refusal keeps what the person typed', () => {
     expect(saveButton()).toBeDisabled();
   });
 });
+
+describe('the keyboard focus of Edit', () => {
+  const edit = () => screen.getByRole('button', { name: EDITOR_NAMES.story });
+
+  it('gives the focus to the first text area when the editor opens', async () => {
+    const { user } = setup(item());
+    await open(user);
+    expect(area('Behavior')).toHaveFocus();
+  });
+
+  it('gives the focus back to Edit after Cancel', async () => {
+    const { user } = setup(item());
+    await open(user);
+    await user.click(within(form()).getByRole('button', { name: 'Cancel' }));
+    expect(edit()).toHaveFocus();
+  });
+
+  it('gives the focus back to Edit after a successful save', async () => {
+    const { user } = setup(item());
+    await open(user);
+    await user.type(area('Constraints'), ' Two disks.');
+    await user.click(saveButton());
+    await waitFor(() => expect(edit()).toHaveFocus());
+  });
+
+  it('does not take the focus from a place the person chose while the save ran', async () => {
+    let answer: (a: Answer) => void = () => {};
+    const { user } = setup(item(), 'story', () => new Promise<Answer>((r) => (answer = r)));
+    await open(user);
+    await user.type(area('Constraints'), ' Two disks.');
+    await user.click(saveButton());
+    const elsewhere = screen.getByRole('button', { name: 'Read the item' });
+    elsewhere.focus();
+    answer({ status: 200, body: item() });
+    await waitFor(() => expect(edit()).toBeInTheDocument());
+    expect(elsewhere).toHaveFocus();
+  });
+});
+
+// Save is disabled, with the fieldset, while the save runs, and a browser then gives the focus to the page's body.
+describe('the keyboard focus after a refused or lost save', () => {
+  const refusal = (): Answer => ({ status: 409, body: { error: 'VALIDATION_ERROR', message: 'A story at in-review must keep its Constraints.' } });
+  const lost = (): Answer => {
+    throw new TypeError('Failed to fetch');
+  };
+  const blurred = (answer: () => Answer) => () => {
+    // jsdom leaves the focus on a disabled button; a browser does not.
+    (document.activeElement as HTMLElement).blur();
+    return answer();
+  };
+
+  it.each([
+    ['story', 'a refusal', refusal, 'Edge Cases'],
+    ['story', 'a lost answer', lost, 'Edge Cases'],
+    ['lists', 'a refusal', refusal, FILES_LABEL],
+    ['lists', 'a lost answer', lost, FILES_LABEL],
+  ] as const)('in the %s editor, after %s the focus is on Save again', async (kind, _, answer, label) => {
+    const { user } = setup(item(), kind, blurred(answer));
+    await open(user, kind);
+    await user.type(area(label, kind), 'x');
+    await user.click(saveButton(kind));
+    await within(form(kind)).findByRole('alert');
+    await waitFor(() => expect(saveButton(kind)).toHaveFocus());
+  });
+
+  it('a person who moved to another control while the save was sent keeps the focus there', async () => {
+    const elsewhere = () => screen.getByRole('button', { name: 'Read the item' });
+    const { user } = setup(item(), 'story', () => {
+      elsewhere().focus();
+      return refusal();
+    });
+    await open(user);
+    await user.type(area('Edge Cases'), 'A restart during a write.');
+    await user.click(saveButton());
+    await within(form()).findByRole('alert');
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    expect(elsewhere()).toHaveFocus();
+  });
+});

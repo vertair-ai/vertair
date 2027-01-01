@@ -9,7 +9,8 @@ const ID = '6f1d2c3b-4a59-4e68-8f70-1b2c3d4e5f60';
 const SHARED = {
   id: ID,
   external_key: null,
-  type: 'task',
+  // A decision has its own type (Decision and Approval Types REQ-01).
+  type: 'decision',
   display_name: 'Decision 1: Which database?',
   description: `Question key: ${ID}\n${MENU}`,
   status: 'ready',
@@ -66,6 +67,7 @@ export const CORE_WORK_ITEM = {
   decision: 'open' as const,
   commentable: false,
   prdReview: null,
+  approval: null,
   storyDetail: null,
   links: [{ id: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', linkType: 'blocks', direction: 'from' as const, item: { id: '8b9c0d1e-2f3a-4b4c-9d5e-6f7a8b9c0d1e', display_name: 'Orders survive a restart', status: 'blocked' } }],
   history: [HISTORY_ROW],
@@ -86,6 +88,7 @@ export const CORE_STORY = {
   decision: null,
   commentable: true,
   prdReview: null,
+  approval: null,
   storyDetail: {
     work_item_id: STORY_ID,
     behavior: 'An order placed before a restart is there after it.',
@@ -116,6 +119,7 @@ export const CORE_STORY = {
 export const CORE_REVIEW_TASK = {
   ...SHARED,
   id: '9c8b7a6f-5e4d-4c3b-8a29-1f0e9d8c7b6a',
+  type: 'task',
   display_name: 'Review the PRD: orders',
   description: null,
   prd: null,
@@ -128,6 +132,7 @@ export const CORE_REVIEW_TASK = {
     documents: [{ id: '5d6e7f80-91a2-4b3c-8d4e-5f60718293a4', title: 'PRD: Orders', path: 'git/library/prds/orders.md', status: 'Draft' }],
     mayAct: true,
   },
+  approval: null,
   storyDetail: null,
   links: [],
   history: [],

@@ -47,6 +47,9 @@ KINDS = (KIND_SCOPE, KIND_MECHANICAL, KIND_CODE_CLAIMS, KIND_PASS, KIND_FACT, KI
 KIND_SEPARATOR = ': '
 
 TASK_TYPE = 'task'
+# decision-and-approval-types.md REQ-14: a decision is counted as a task of
+# the story, so an open decision still holds the next pass task.
+STORY_TASK_TYPES = (TASK_TYPE, 'decision')
 # Every PM Agent task of the audit story is `pm-drafting-agent`'s (REQ-01).
 RESPONSIBLE_AGENT = 'pm-drafting-agent'
 # The actor of every write Core makes on its own account here.
@@ -94,8 +97,9 @@ def is_pass_task(item: Optional[WorkItem]) -> bool:
 
 
 def story_tasks(story: WorkItem) -> list[WorkItem]:
-    """Every task of the audit story: each work item of type ``task`` whose
-    parent chain reaches it, at any depth."""
+    """Every task of the audit story: each work item of type ``task`` or
+    ``decision`` whose parent chain reaches it, at any depth (REQ-14 of
+    decision-and-approval-types.md counts a decision as a task)."""
     found, frontier, seen = [], [story.id], {story.id}
     while frontier:
         children = list(WorkItem.objects.filter(parent_id__in=frontier).order_by('created_at', 'id'))
@@ -105,7 +109,7 @@ def story_tasks(story: WorkItem) -> list[WorkItem]:
                 continue
             seen.add(child.id)
             frontier.append(child.id)
-            if child.type == TASK_TYPE:
+            if child.type in STORY_TASK_TYPES:
                 found.append(child)
     return found
 

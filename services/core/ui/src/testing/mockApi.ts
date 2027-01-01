@@ -5,9 +5,11 @@ import { vi } from 'vitest';
 import App from '../App';
 import type { Acceptance, AcceptanceRecord, AcceptanceWrite } from '../platform/acceptance';
 import type { Release, ReleaseApprovalWrite } from '../platform/releases';
+import type { Feature, FeatureDetail, Features, FeatureStart, ReshapeRequest } from '../platform/features';
+import type { PrdRequestProject } from '../platform/prdRequests';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
 import type { SearchAnswer } from '../platform/search';
-import type { PrdReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
+import type { Approval, PrdReview, ReshapeReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
 
 /**
  * An in-memory stand-in for Core's library API, installed as `fetch`. It answers the calls the UI makes with
@@ -35,7 +37,7 @@ export interface MockOptions {
    * is a plain item, commentable, with no comments, the null that Core sends for no description, `DEFAULT_UPDATED_AT`, no story
    * detail, no links, no history and `choices` null, so that no change control shows unless a test gives its own lists.
    */
-  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview' | 'updated_at' | 'storyDetail' | 'links' | 'history' | 'choices'>>>;
+  details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview' | 'approval' | 'tokens' | 'updated_at' | 'storyDetail' | 'links' | 'history' | 'choices'>>>;
   unmerged?: Record<string, number>;
   /**
    * What `GET /api/work-items/<id>/acceptance` answers (Story Acceptance REQ-07), by id; an item with none answers 404, as one that
@@ -49,7 +51,51 @@ export interface MockOptions {
   releases?: Record<string, Release>;
   /** The answer to `GET /api/search` (Universal Search), or a function of the searched text that gives it; three empty groups when none is given. */
   search?: SearchAnswer | ((q: string) => SearchAnswer);
+  /**
+   * What `GET /api/features` answers (Features View REQ-08), as a function of its `project` parameter, which is undefined
+   * when the read names none; undefined from the function answers 404. `featuresFor(SEEDED_FEATURES)` when none is given.
+   */
+  features?: (project: string | undefined) => Features | undefined;
+  /**
+   * What `GET /api/features/<key>` answers (Features View REQ-08's single read), as a function of the key; undefined answers
+   * 404. When none is given, a feature of the seeded list answers with `featureDetail`'s empty parts, and any other key 404.
+   */
+  feature?: (key: string) => FeatureDetail | undefined;
+  /**
+   * What `GET /api/prd-requests/projects` answers (New PRD REQ-01), which also says for which project a person may request a
+   * merge (Reshape Features REQ-16). None when no list is given, so that no request control shows unless a test asks.
+   */
+  prdRequestProjects?: PrdRequestProject[];
+  /**
+   * What `POST /api/feature-requests` answers (Reshape Features REQ-01), as a function of the body; undefined passes to the
+   * default, which accepts a new id with 201, a repeat of the same body with 200 and the same items, and the same id with
+   * other values with 409 `ID_IN_USE`. The drafting task's id is the request's id.
+   */
+  reshape?: (body: ReshapeRequest) => Answer | undefined;
+  /**
+   * What `POST /api/features/<key>/start` answers (Reshape Features REQ-15), as a function of the key and the body; undefined
+   * passes to the default, which answers 201 with a new task the first time for a brief, and 200 with the same task afterwards.
+   * The task's id is `task-<brief>`.
+   */
+  start?: (key: string, body: { brief: string }) => Answer | undefined;
+  /**
+   * What `POST /api/work-items/<id>/approval` answers (Decision and Approval Types REQ-08) before the default, as a function of
+   * the id and the body; undefined passes to the default. A test gives a refusal with it, such as a 409 the default would not give.
+   * The default refuses in the order of REQ-08's table and otherwise records the answer as Core does.
+   */
+  approvalAnswer?: (id: string, body: { action?: unknown; text?: unknown }) => Answer | undefined;
 }
+
+/** The `start` of a single read whose test gives none: not offered, with a sentence, empty lists and nulls (Reshape Features REQ-14). */
+export const START_NOT_OFFERED: FeatureStart = {
+  offered: false,
+  missing: 'This feature has no approved build brief.',
+  links: [],
+  brief: null,
+  approval: null,
+  covers: [],
+  task: null,
+};
 
 /** The `updated_at` of a single read whose test gives none, in the form Core sends it. */
 export const DEFAULT_UPDATED_AT = '2026-12-24T10:00:00.123456+00:00';
@@ -62,6 +108,86 @@ export const EMPTY_SEARCH: SearchAnswer = {
   decisions: { total: 0, results: [] },
   workItems: { total: 0, results: [] },
   documents: { total: 0, results: [] },
+};
+
+/** The ids of the seeded answer's PRDs. */
+export const SEEDED_PRD = { ui: 'prd-ui', core: 'prd-core', old: 'prd-old' };
+
+const seededFeature = (f: Partial<Feature> & Pick<Feature, 'key' | 'name' | 'state' | 'stories'>): Feature => ({
+  document: { id: `doc-${f.key}`, name: `vertair-source/prds/work-in-the-ui/features/${f.key}.md` },
+  prd: SEEDED_PRD.ui,
+  needsAttention: false,
+  shippedIn: null,
+  replaced: false,
+  ...f,
+});
+
+/**
+ * The seeded answer of `GET /api/features` (Features View REQ-08): a card for each row of REQ-09's table, in the table's
+ * order (keys `row-1` to `row-10`), and beside them a replaced feature in each kind of group, a feature without a PRD, a
+ * PRD whose table cannot be read and 9 stories without a feature. Marks: row 3 needs attention, rows 1, 2 and 6 shipped,
+ * running here, not yet running here and with no word on it.
+ */
+export const SEEDED_FEATURES: Features = {
+  projects: ['vertair-source', 'alpha'],
+  project: 'vertair-source',
+  prds: [
+    { id: SEEDED_PRD.core, name: 'vertair-source/prds/core/PRD.md', title: 'Core Platform' },
+    { id: SEEDED_PRD.ui, name: 'vertair-source/prds/work-in-the-ui/PRD.md', title: 'Work in the UI' },
+    { id: SEEDED_PRD.old, name: 'vertair-source/prds/old/PRD.md', title: 'Old Plans' },
+  ],
+  features: [
+    // REQ-09's table, row by row: the stories, the document's status, and whether there is a document.
+    // 1. All stories done: Delivered.
+    seededFeature({ key: 'row-1', name: 'All Stories Done', state: 'delivered', stories: { done: 5, total: 5 }, shippedIn: { version: 'v10.10.0', releaseId: 'rel-1', runsHere: true } }),
+    // 2. The 1 story done: Delivered.
+    seededFeature({ key: 'row-2', name: 'One Story Done', state: 'delivered', stories: { done: 1, total: 1 }, shippedIn: { version: 'v10.9.0', releaseId: 'rel-2', runsHere: false } }),
+    // 3. Some stories started, not all done: In progress.
+    seededFeature({ key: 'row-3', name: 'Features View', state: 'in-progress', stories: { done: 3, total: 5 }, needsAttention: true }),
+    // 4. One story started, none done: In progress.
+    seededFeature({ key: 'row-4', name: 'One Story Started', state: 'in-progress', stories: { done: 0, total: 1 } }),
+    // 5. No story started: Planned.
+    seededFeature({ key: 'row-5', name: 'Nothing Started', state: 'planned', stories: { done: 0, total: 5 } }),
+    // 6. No stories, the document Delivered: Delivered.
+    seededFeature({ key: 'row-6', name: 'Delivered Document', prd: SEEDED_PRD.core, state: 'delivered', stories: { done: 0, total: 0 }, shippedIn: { version: 'v10.8.0', releaseId: 'rel-3', runsHere: null } }),
+    // 7. No stories, the document In Progress: In progress.
+    seededFeature({ key: 'row-7', name: 'Document In Progress', prd: SEEDED_PRD.core, state: 'in-progress', stories: { done: 0, total: 0 } }),
+    // 8. No stories, the document at another status: Planned.
+    seededFeature({ key: 'row-8', name: 'Audited Document', prd: SEEDED_PRD.core, state: 'planned', stories: { done: 0, total: 0 } }),
+    // 9. No stories and no status: in no group.
+    seededFeature({ key: 'row-9', name: 'No Status', state: null, stories: { done: 0, total: 0 } }),
+    // 10. A planned row of a capability table, without a document: Planned.
+    seededFeature({ key: 'row-10', name: 'Planned Row', document: null, state: 'planned', stories: { done: 0, total: 0 } }),
+    // Beside the table.
+    seededFeature({ key: 'no-prd', name: 'Without A PRD', prd: null, state: 'planned', stories: { done: 0, total: 2 } }),
+    seededFeature({ key: 'replaced-1', name: 'Replaced Plan', prd: SEEDED_PRD.old, state: 'in-progress', stories: { done: 1, total: 2 }, replaced: true }),
+    seededFeature({ key: 'replaced-2', name: 'Replaced Without Status', prd: SEEDED_PRD.old, state: null, stories: { done: 0, total: 0 }, replaced: true }),
+  ],
+  unreadable: [{ prd: SEEDED_PRD.core, reason: 'it has no column "Specification"' }],
+  storiesWithoutFeature: 9,
+};
+
+/**
+ * The answer of `GET /api/features` for a seeded body: the body for no project or for its own, the same lists empty for its
+ * other projects, and 404 for a name that is not in `projects`.
+ */
+export function featuresFor(body: Features): (project: string | undefined) => Features | undefined {
+  return (project) => {
+    if (project === undefined || project === body.project) return body;
+    if (!body.projects.includes(project)) return undefined;
+    return { ...body, project, prds: [], features: [], unreadable: [], storiesWithoutFeature: 0 };
+  };
+}
+
+/** The single read of a listed feature: the feature, and what the single read adds, empty unless `patch` gives it. */
+export function featureDetail(feature: Feature, patch: Partial<FeatureDetail> = {}): FeatureDetail {
+  return { ...feature, stateReason: 'The stories say so.', causes: [], storyList: [], tokens: feature.document === null ? null : { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, unknownSteps: 0 }, replaces: [], replacedBy: [], start: START_NOT_OFFERED, ...patch };
+}
+
+/** The default answer of the single read: the seeded list's features by key, or by document id, which is Core's key for a document. */
+const seededFeatureDetail = (key: string) => {
+  const feature = SEEDED_FEATURES.features.find((f) => f.key === key || f.document?.id === key);
+  return feature === undefined ? undefined : featureDetail(feature);
 };
 
 export interface Recorded {
@@ -79,6 +205,30 @@ const dec = new TextDecoder();
 
 let etagSeq = 0;
 const nextEtag = () => `"e${++etagSeq}"`;
+
+/**
+ * An example of `reshape` in a review (Reshape Features REQ-07), as Core gives it: a merge of two features into one, with a
+ * requirement left out and an old specification without numbers. A test puts it into `details[id].prdReview.reshape`; no
+ * review has one by default.
+ */
+export const RESHAPE_MERGE: ReshapeReview = {
+  action: 'merge',
+  features: [
+    { key: '6a1f0c3e-2b4d-4e5f-8a9b-0c1d2e3f4a5b', name: 'Order history', document: { id: '6a1f0c3e-2b4d-4e5f-8a9b-0c1d2e3f4a5b', path: 'vertair-source/strategy/prds/orders/features/order-history.md' } },
+    { key: 'row:order-export', name: 'Order export', document: null },
+  ],
+  unnumbered: [{ id: '7b2e1d4f-3c5e-4f6a-9b0c-1d2e3f4a5b6c', path: 'vertair-source/strategy/prds/orders/features/order-notes.md' }],
+  leftOut: [
+    {
+      specification: 'vertair-source/strategy/prds/orders/features/order-history.md',
+      requirement: 'REQ-03',
+      reason: 'The export covers it.',
+      passage: 'The history MUST offer a download of the shown orders.',
+    },
+  ],
+  mayAccept: true,
+  problem: null,
+};
 
 export function mockApi(options: MockOptions = {}) {
   const username = options.username ?? 'alice';
@@ -113,8 +263,21 @@ export function mockApi(options: MockOptions = {}) {
   /** Each review task's `prdReview` (New PRD REQ-05), copied so that a review changes this mock's answer and never the test's own. */
   const reviews: Record<string, PrdReview> = {};
   for (const [id, d] of Object.entries(options.details ?? {})) if (d.prdReview) reviews[id] = d.prdReview;
+  /** Each approval's `approval` (Decision and Approval Types REQ-11), copied so that an answer changes this mock's read and never the test's own. */
+  const approvals: Record<string, Approval> = {};
+  for (const [id, d] of Object.entries(options.details ?? {})) if (d.approval) approvals[id] = d.approval;
+  /** Every body sent to `POST /api/work-items/<id>/approval`, in order, with the id, whatever the answer. */
+  const approvalRequests: { id: string; body: { action?: unknown; text?: unknown } }[] = [];
   /** The review writes that Core accepted and that wrote something, in order, with the comment a send-back left on the drafting task. */
   const reviewWrites: { id: string; body: { action: string; text?: string }; comment: string | null }[] = [];
+  /** Every body sent to `POST /api/feature-requests`, in order, whatever the answer. */
+  const reshapeRequests: ReshapeRequest[] = [];
+  /** The requests that the default answer accepted, by id. */
+  const reshapes = new Map<string, ReshapeRequest>();
+  /** Every body sent to `POST /api/features/<key>/start`, in order, with its key, whatever the answer. */
+  const startRequests: { key: string; body: { brief: string } }[] = [];
+  /** The tasks that the default answer of a start made, by brief. */
+  const starts = new Map<string, string>();
 
   function tree(repo: string): TreeEntry[] {
     const root: TreeEntry[] = [];
@@ -166,6 +329,44 @@ export function mockApi(options: MockOptions = {}) {
       const q = new URL(path, 'http://x').searchParams.get('q') ?? '';
       const given = options.search;
       return { status: 200, body: given === undefined ? EMPTY_SEARCH : typeof given === 'function' ? given(q) : given };
+    }
+    if (path.split('?')[0] === '/api/features' && method === 'GET') {
+      const project = new URL(path, 'http://x').searchParams.get('project') ?? undefined;
+      const body = (options.features ?? featuresFor(SEEDED_FEATURES))(project);
+      return body === undefined ? { status: 404, body: { error: 'Unknown project.' } } : { status: 200, body };
+    }
+    if (path === '/api/prd-requests/projects' && method === 'GET') return { status: 200, body: options.prdRequestProjects ?? [] };
+    if (path === '/api/feature-requests' && method === 'POST') {
+      const body = JSON.parse(req.body as string) as ReshapeRequest;
+      reshapeRequests.push(body);
+      const given = options.reshape?.(body);
+      if (given !== undefined) return given;
+      const before = reshapes.get(body.id);
+      const items = { stepItem: `step-${body.id}`, draftingTask: body.id };
+      if (before === undefined) {
+        reshapes.set(body.id, body);
+        return { status: 201, body: items };
+      }
+      const same = (r: ReshapeRequest) => JSON.stringify([r.project, r.action, [...r.features].sort(), r.text]);
+      return same(before) === same(body) ? { status: 200, body: items } : { status: 409, body: { error: 'ID_IN_USE', message: 'This id belongs to another request.' } };
+    }
+    const started = /^\/api\/features\/([^/?]+)\/start$/.exec(path);
+    if (started && method === 'POST') {
+      const key = decodeURIComponent(started[1]);
+      const body = JSON.parse(req.body as string) as { brief: string };
+      startRequests.push({ key, body });
+      const given = options.start?.(key, body);
+      if (given !== undefined) return given;
+      const before = starts.get(body.brief);
+      if (before !== undefined) return { status: 200, body: { task: before } };
+      const task = `task-${body.brief}`;
+      starts.set(body.brief, task);
+      return { status: 201, body: { task } };
+    }
+    const single = /^\/api\/features\/([^/?]+)$/.exec(path);
+    if (single && method === 'GET') {
+      const body = (options.feature ?? seededFeatureDetail)(decodeURIComponent(single[1]));
+      return body === undefined ? { status: 404, body: { error: 'no such feature' } } : { status: 200, body };
     }
     // Resume clears the marker of a parked item, in place, so later reads give the item without it; any other item is refused with 409.
     const resume = /^\/api\/work-items\/([^/?]+)\/resume$/.exec(path);
@@ -337,12 +538,25 @@ export function mockApi(options: MockOptions = {}) {
         return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send a JSON object.' } };
       }
       const sendBack = body.action === 'send-back';
-      if ((body.action !== 'finish' && !sendBack) || (sendBack && (typeof body.text !== 'string' || body.text.trim() === '')))
+      const accept = body.action === 'accept';
+      if ((body.action !== 'finish' && !sendBack && !accept) || (sendBack && (typeof body.text !== 'string' || body.text.trim() === '')))
         return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send {"action": "finish"}, or {"action": "send-back"} with a text that is not blank.' } };
       if (index < 0 || found === undefined) return { status: 404, body: { error: 'NOT_A_REVIEW_TASK', message: 'There is no PRD review task with this id.' } };
+      // Reshape Features REQ-07: only the review of a feature draft can be accepted.
+      if (accept && (found.reshape === undefined || found.reshape === null))
+        return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Only the review of a feature draft can be accepted.' } };
       const listed = workItems[index];
       if (listed.assignee_user !== username) return { status: 403, body: { error: 'NOT_THE_ASSIGNEE', message: `Only ${listed.assignee_user ?? 'its assignee'} can review this draft.` } };
       const detail = () => ({ ...DETAIL_DEFAULTS, ...options.details?.[id], ...workItems[index], comments: comments[id] ?? [], prdReview: reviews[id] }) as WorkItemDetail;
+      if (accept && found.reshape) {
+        if (['done', 'cancelled', 'failed'].includes(listed.status)) return { status: 409, body: { error: 'REVIEW_CLOSED', message: 'This review is closed, so the draft can no longer be accepted.' } };
+        if (!found.reshape.mayAccept)
+          return { status: 409, body: { error: 'DRAFT_REFUSED', message: found.reshape.problem ?? 'The draft cannot be accepted.' } };
+        reviews[id] = { ...found, mayAct: false, reshape: { ...found.reshape, mayAccept: false } };
+        workItems[index] = { ...listed, status: 'done' };
+        reviewWrites.push({ id, body: { action: 'accept' }, comment: null });
+        return { status: 200, body: detail() };
+      }
       if (['done', 'cancelled', 'failed'].includes(listed.status)) {
         if (!sendBack) return { status: 200, body: detail() };
         return { status: 409, body: { error: 'REVIEW_CLOSED', message: 'This review is already closed.' } };
@@ -360,6 +574,43 @@ export function mockApi(options: MockOptions = {}) {
       reviewWrites.push({ id, body: body as { action: string; text?: string }, comment });
       return { status: 200, body: detail() };
     }
+    // An approval's answer (Decision and Approval Types REQ-08), with Core's refusals in the order of its table. Approve moves the
+    // item to `done`, Send back to `cancelled`; the answer is the item's single read.
+    const approval = /^\/api\/work-items\/([^/?]+)\/approval$/.exec(path);
+    if (approval) {
+      const id = decodeURIComponent(approval[1]);
+      if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
+      let body: { action?: unknown; text?: unknown };
+      try {
+        body = JSON.parse(String(req.body)) as typeof body;
+      } catch {
+        return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send a JSON object.' } };
+      }
+      approvalRequests.push({ id, body });
+      const given = options.approvalAnswer?.(id, body);
+      if (given !== undefined) return given;
+      const sendBack = body.action === 'send-back';
+      if (body.action !== 'approve' && !sendBack) return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Send {"action": "approve"} or {"action": "send-back"} with a text.' } };
+      if (sendBack && (typeof body.text !== 'string' || body.text.trim() === '')) return { status: 400, body: { error: 'INVALID_REQUEST', message: 'Write what is wrong.' } };
+      const index = workItems.findIndex((i) => i.id === id);
+      const found = approvals[id];
+      if (index < 0 || found === undefined) return { status: 404, body: { error: 'NOT_AN_APPROVAL', message: 'There is no approval with this id.' } };
+      const listed = workItems[index];
+      if (listed.assignee_user !== username) return { status: 403, body: { error: 'NOT_THE_ASSIGNEE', message: 'Only the person this approval is assigned to can answer it.' } };
+      if (found.state !== 'open' && found.state !== 'changed') return { status: 409, body: { error: 'APPROVAL_CLOSED', message: 'This approval is closed. Nothing was changed.' } };
+      if (!sendBack && found.state === 'changed')
+        return {
+          status: 409,
+          body: { error: 'DOCUMENT_CHANGED', message: 'The document has changed since this approval was requested, so it cannot be approved. Send it back, and ask for a new approval.' },
+        };
+      const answeredAt = '2026-12-31T10:00:00Z';
+      approvals[id] = sendBack
+        ? { ...found, state: 'sent-back', mayApprove: false, maySendBack: false, answeredBy: username, answeredAt, sentence: String(body.text) }
+        : { ...found, state: 'approved', mayApprove: false, maySendBack: false, answeredBy: username, answeredAt, sentence: null };
+      workItems[index] = { ...listed, status: sendBack ? 'cancelled' : 'done' };
+      const detail = { ...DETAIL_DEFAULTS, ...options.details?.[id], ...workItems[index], comments: comments[id] ?? [], prdReview: null, approval: approvals[id] } as WorkItemDetail;
+      return { status: 200, body: detail };
+    }
     const one = /^\/api\/work-items\/([^/?]+)(\/comments)?$/.exec(path);
     if (one) {
       const id = decodeURIComponent(one[1]);
@@ -368,7 +619,7 @@ export function mockApi(options: MockOptions = {}) {
       const extra = (comments[id] ??= [...(options.details?.[id]?.comments ?? [])]);
       if (one[2] === undefined) {
         const d = options.details?.[id] ?? {};
-        const detail: WorkItemDetail = { ...DETAIL_DEFAULTS, ...d, ...listed, comments: extra, prdReview: reviews[id] ?? null } as WorkItemDetail;
+        const detail: WorkItemDetail = { ...DETAIL_DEFAULTS, ...d, ...listed, comments: extra, prdReview: reviews[id] ?? null, approval: approvals[id] ?? null } as WorkItemDetail;
         return { status: 200, body: detail };
       }
       if (method !== 'POST') return { status: 405, body: { error: 'POST only.' } };
@@ -464,9 +715,16 @@ export function mockApi(options: MockOptions = {}) {
     acceptanceWrites,
     releaseWrites,
     reviewWrites,
+    reshapeRequests,
+    startRequests,
     /** Replaces a review task's `prdReview`, as Core's would change behind the page: the next read gives it. */
     setReview(id: string, r: PrdReview) {
       reviews[id] = r;
+    },
+    approvalRequests,
+    /** Replaces an approval's `approval`, as Core's would change behind the page: the next read gives it. */
+    setApproval(id: string, a: Approval) {
+      approvals[id] = a;
     },
     /** Replaces a release, as Core's would change behind the page: the next read gives it. */
     setRelease(id: string, r: Release) {

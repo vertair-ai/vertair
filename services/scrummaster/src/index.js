@@ -8,7 +8,9 @@ const registry = require('./registry');
 const canonicalWorkItems = require('./canonicalWorkItems');
 const { startGatewaySubscriber, stopGatewaySubscriber } = require('./gateway');
 const { createServer } = require('./server');
-const { startDispatchConsumers, stopDispatchConsumers } = require('./dispatchConsumer');
+const { startDispatchConsumers, stopDispatchConsumers, offerHeldWork } = require('./dispatchConsumer');
+const admission = require('./admission');
+const { startPauseTimers, stopPauseTimers } = require('./pause');
 const { startConflictChecks } = require('./conflictRecovery');
 
 const PORT = process.env.PORT || 9000;
@@ -119,6 +121,10 @@ async function main() {
 
   await connect();
   await bootstrapStreams();
+  // A pause whose reset passed while ScrumMaster was down ends here, before
+  // the start-up offer that startDispatchConsumers makes (Quota-Aware
+  // Dispatch REQ-06).
+  await startPauseTimers({ inQueue: admission.inProjectQueue, offer: offerHeldWork });
   await startGatewaySubscriber();
   await startDispatchConsumers();
   conflictChecks = startConflictChecks();
@@ -147,6 +153,7 @@ async function shutdown(signal) {
   try {
     if (conflictChecks) conflictChecks.stop();
     await stopGatewaySubscriber();
+    stopPauseTimers();
     await stopDispatchConsumers();
     console.log('[scrummaster] Shutdown complete.');
     process.exit(0);

@@ -13,8 +13,17 @@ import { protectThreadBlocks, separateThreadBlocks } from './threads';
 
 export const PLACEHOLDER = 'Click here to start writing.';
 
+export interface MarkdownOptions {
+  /**
+   * Whether the Markdown package's own keys (Enter continues a list, Backspace removes its markup) are bound. They are by
+   * default; a read-only view leaves them out, so that Enter on a link is the browser's and never edits the text.
+   */
+  addKeymap?: boolean;
+}
+
 /** CommonMark plus the GFM pieces the editor supports: strikethrough, task lists and tables. */
-export const libraryMarkdown = () => markdown({ base: commonmarkLanguage, extensions: [Strikethrough, TaskList, Table] });
+export const libraryMarkdown = ({ addKeymap = true }: MarkdownOptions = {}) =>
+  markdown({ base: commonmarkLanguage, extensions: [Strikethrough, TaskList, Table], addKeymap });
 
 const LIVE: Extension = [livePreview(openLink), tocWidgets];
 /** Raw: the same editor and document with no live-preview styling, in the monospace face. */
@@ -41,7 +50,7 @@ const listIndent = (command: Command): Command => (view) => {
 };
 
 /** Every text-editing behaviour (typing, history, keys, list continuation) is CodeMirror's or lang-markdown's own. */
-export function editorExtensions(raw: boolean, extra: Extension = []): Extension {
+export function editorExtensions(raw: boolean, extra: Extension = [], options: MarkdownOptions = {}): Extension {
   return [
     history(),
     protectThreadBlocks,
@@ -56,7 +65,7 @@ export function editorExtensions(raw: boolean, extra: Extension = []): Extension
       ...historyKeymap,
     ]),
     search({ top: true }),
-    libraryMarkdown(),
+    libraryMarkdown(options),
     EditorView.lineWrapping,
     placeholder(PLACEHOLDER),
     modeCompartment.of(modeExtension(raw)),
@@ -64,6 +73,6 @@ export function editorExtensions(raw: boolean, extra: Extension = []): Extension
   ];
 }
 
-export function createEditorState(text: string, raw: boolean, extra: Extension = []): EditorState {
-  return EditorState.create({ doc: text, extensions: editorExtensions(raw, extra) });
+export function createEditorState(text: string, raw: boolean, extra: Extension = [], options: MarkdownOptions = {}): EditorState {
+  return EditorState.create({ doc: text, extensions: editorExtensions(raw, extra, options) });
 }

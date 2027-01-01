@@ -12,6 +12,7 @@ and the reconcile pass through their real management commands.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import stat
@@ -24,10 +25,11 @@ from django.test import Client
 
 from artifacts.models import Artifact, LibraryCredential
 from library import announce, gitrepo
+from library.management.commands import library_reconcile
 from tests.artifacts_support import read_events
 from tests.test_library_access_support import new_prd, read_bytes, record
 from tests.test_library_app_support import (
-    AGENT, bearer, committed_lib, csrf, git, git_ref, head, import_folder, issue, lib, merge, outbox_events,
+    AGENT, REPO, bearer, committed_lib, csrf, git, git_ref, head, import_folder, issue, lib, merge, outbox_events,
     person, read, reconcile, record_for, save,
 )
 
@@ -367,6 +369,178 @@ def test_a_failed_database_write_after_the_commit_keeps_the_merge_and_the_next_p
     artifact.refresh_from_db()
     assert artifact.latest_commit == body['commit']
     assert record_for('strategy/added.md') is None  # until an operator re-runs library_import
+
+
+# ------------------------------------------ REQ-19: the pass reads without the lock
+
+def _count_locks(monkeypatch) -> dict:
+    """Replace ``gitrepo.git_lock`` by a wrapper that counts and still takes
+    the real lock; ``held`` says whether the pass is inside it now."""
+    state = {'taken': 0, 'held': False}
+    real = gitrepo.git_lock
+
+    @contextlib.contextmanager
+    def counting():
+        with real():
+            state['taken'] += 1
+            state['held'] = True
+            try:
+                yield
+            finally:
+                state['held'] = False
+
+    monkeypatch.setattr(gitrepo, 'git_lock', counting)
+    return state
+
+
+def _watch_latest_commit(monkeypatch, before=None) -> list[str]:
+    """Wrap ``Repo.latest_commit``: ``before(path)`` runs first, if given,
+    and then the call's path is recorded and the real commit computed."""
+    calls = []
+    real = gitrepo.Repo.latest_commit
+
+    def watched(self, relative):
+        if before is not None:
+            before(relative)
+        calls.append(relative)
+        return real(self, relative)
+
+    monkeypatch.setattr(gitrepo.Repo, 'latest_commit', watched)
+    return calls
+
+
+def test_a_pass_over_unchanged_documents_takes_the_lock_zero_times(lib, monkeypatch):
+    _three(lib)
+    locks = _count_locks(monkeypatch)
+    assert '3 document(s) checked, 0 announced' in reconcile()
+    assert locks['taken'] == 0
+
+
+def test_a_pass_that_finds_one_host_commit_reads_outside_the_lock_and_takes_it_once(lib, monkeypatch):
+    _three(lib)
+    host = _host_commit(lib, 'strategy/b.md', B + b'host\n')
+    locks = _count_locks(monkeypatch)
+    first_reads = {}
+
+    def note(relative):
+        first_reads.setdefault(relative, locks['held'])
+
+    _watch_latest_commit(monkeypatch, before=note)
+    assert '3 document(s) checked, 1 announced' in reconcile()
+    assert first_reads == {'strategy/a.md': False, 'strategy/b.md': False, 'strategy/sub/c.md': False}
+    assert locks['taken'] == 1
+    artifact = record_for('strategy/b.md')
+    assert artifact.latest_commit == host
+    assert [e['action'] for e in outbox_events(artifact.id)] == ['created', 'replaced']
+
+
+def test_a_merge_that_lands_during_the_pass_is_announced_once(lib, monkeypatch):
+    _three(lib)
+    artifact = record_for('strategy/a.md')
+    (lib.tree / 'strategy' / 'a.md').write_bytes(A + b'merged during the pass\n')
+    merged = {}
+
+    def merge_first(relative):
+        # The pass has read the record; the merge lands before it computes
+        # the commit, and so before it takes the lock.
+        if relative == 'strategy/a.md' and not merged:
+            merged['commit'] = None  # set first, so a call the merge itself makes does not merge again
+            merged['commit'] = _merge_as(person('erin')).json()['commit']
+
+    _watch_latest_commit(monkeypatch, before=merge_first)
+    output = reconcile()
+    assert merged['commit']
+    assert '3 document(s) checked, 0 announced' in output
+    artifact.refresh_from_db()
+    assert artifact.latest_commit == merged['commit']
+    assert [e['action'] for e in outbox_events(artifact.id)] == ['created', 'replaced']
+
+
+def test_a_repository_whose_main_has_not_moved_is_not_read_again(lib, monkeypatch):
+    _three(lib)
+    seen = {}
+    assert library_reconcile.reconcile_pass(seen) == (3, 0)
+    assert seen == {REPO: head(lib)}
+    calls = _watch_latest_commit(monkeypatch)
+    assert library_reconcile.reconcile_pass(seen) == (0, 0)
+    assert calls == []
+
+    host = _host_commit(lib, 'strategy/a.md', A + b'host\n')
+    assert library_reconcile.reconcile_pass(seen) == (3, 1)
+    assert seen == {REPO: host}
+    assert record_for('strategy/a.md').latest_commit == host
+
+
+def test_a_pass_that_fails_part_way_leaves_seen_and_the_next_pass_reads_everything(lib, monkeypatch):
+    _three(lib)
+    seen = {}
+    assert library_reconcile.reconcile_pass(seen) == (3, 0)
+    before = dict(seen)
+    hosts = {'strategy/a.md': _host_commit(lib, 'strategy/a.md', A + b'host\n'),
+             'strategy/b.md': _host_commit(lib, 'strategy/b.md', B + b'host\n')}
+
+    def fail_on_b(relative):
+        if relative == 'strategy/b.md':
+            raise gitrepo.GitError(['log'], 128, 'git went away')
+
+    _watch_latest_commit(monkeypatch, before=fail_on_b)
+    with pytest.raises(gitrepo.GitError):
+        library_reconcile.reconcile_pass(seen)
+    assert seen == before
+    missed = sum(record_for(path).latest_commit != commit for path, commit in hosts.items())
+    assert missed >= 1
+
+    monkeypatch.undo()
+    assert library_reconcile.reconcile_pass(seen) == (3, missed)
+    for path, commit in hosts.items():
+        assert record_for(path).latest_commit == commit
+    assert seen == {REPO: head(lib)}
+
+
+def _import_into(env, repo: str, files: dict[str, bytes]) -> None:
+    """``library_import --folder strategy/ --from <dir> --repo <repo>``."""
+    from django.core.management import call_command
+    import io
+    source = env.tmp / f'{repo}-source'
+    for relative, content in files.items():
+        (source / relative).parent.mkdir(parents=True, exist_ok=True)
+        (source / relative).write_bytes(content)
+    call_command('library_import', '--folder', 'strategy/', '--from', str(source), '--repo', repo, stdout=io.StringIO())
+
+
+def test_a_repository_git_cannot_read_fails_the_pass_and_the_others_are_still_read(lib, monkeypatch):
+    _three(lib)
+    _import_into(lib, 'acme', {'d.md': b'# D\n'})
+    acme = lib.root / 'git' / 'acme'
+    (acme / 'strategy' / 'd.md').write_bytes(b'# D\n\nhost\n')
+    git(acme, 'commit', '-q', '-am', 'host edit')
+    acme_head = git(acme, 'rev-parse', 'main')
+    real = gitrepo.Repo.rev
+
+    def damaged(self, ref):
+        if self.name == REPO:
+            raise gitrepo.GitError(['rev-parse'], 128, 'fatal: not a git repository')
+        return real(self, ref)
+
+    monkeypatch.setattr(gitrepo.Repo, 'rev', damaged)
+    seen = {}
+    with pytest.raises(gitrepo.GitError) as raised:
+        library_reconcile.reconcile_pass(seen)
+    assert raised.value.returncode == 128
+    assert Artifact.objects.get(file='git/acme/strategy/d.md').latest_commit == acme_head
+    assert seen == {'acme': acme_head}
+    with pytest.raises(gitrepo.GitError):
+        reconcile()
+
+
+def test_a_repository_whose_main_has_no_commit_fails_nothing_and_counts_no_document(lib):
+    _three(lib)
+    gitrepo.Repo('empty').create()
+    Artifact.objects.create(file='git/empty/strategy/x.md', original_filename='x.md', source='git')
+    seen = {}
+    assert library_reconcile.reconcile_pass(seen) == (3, 0)
+    assert seen == {REPO: head(lib)}
+    assert '3 document(s) checked, 0 announced' in reconcile()
 
 
 # --------------------------------------------------------------- the lock

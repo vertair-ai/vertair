@@ -217,9 +217,12 @@ volume **read-only** at the same path and copies out of it
 v8.0 the PM Agents container (`pm-agents`) mounts it read-write; nothing
 else does. The library's git portion is two more volumes: `library-main`
 (`main`), mounted at the subpath `git/` of the artifact root, read-write in
-`api` and read-only in `librarian`, `pm-agents` and `library-reconcile`; and `library-work` (the
-working tree), at `/var/lib/vertair/library-work`, read-write in `api` and
-`pm-agents`.
+`api` and read-only in `librarian`, `pm-agents`, `library-reconcile` and `consumers`; and
+`library-work` (the working tree), at `/var/lib/vertair/library-work`, read-write in `api` and
+`pm-agents` and read-only in `consumers`. `consumers` reads both for the command
+`createApproval`, which takes the version of a document (Decision and Approval
+Types REQ-06), and writes nothing to the library; it does not mount
+`artifact-data`.
 
 `api` runs `python manage.py prepare_library_volumes` as it starts, before
 gunicorn: it creates `_incoming/` and gives the artifact volume's
@@ -283,7 +286,7 @@ Which status each caller may set (Definition Work Tracking REQ-10):
 | --- | --- |
 | A person (admin login, `artifacts.change_artifact`) | Draft, WIP, Ready for Audit |
 | An agent (bearer token, `status` scope) | Draft, WIP, Ready for Audit, Delivered (with `taskId` and `basis`) |
-| Core itself (the In Progress pass and registration trigger, and the audit record) | In Progress, Audited, Ready for Audit |
+| Core itself (a person's start of a feature, through `in_progress.set_in_progress`, and the audit record) | In Progress, Audited, Ready for Audit |
 
 These rows are `SETTABLE_BY_CALLER` in `artifacts/models.py`. Audited is reachable only through `artifacts.audited`: no HTTP route passes the Core caller class. A person's call never sets Delivered. A status refusal answers
 `{"error": "<code>", "message": "<reason>"}`, the code being one of these,

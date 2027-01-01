@@ -22,10 +22,6 @@ back together (the outbox, ``artifacts.events.record_upload``).
 it records a different commit (Definition Work Tracking REQ-15,
 ``artifacts.audited.revert_if_audited``); a record ``register_git_file``
 creates has no status to return.
-
-Each of the two then runs the In Progress trigger (Definition Work Tracking
-REQ-14, ``artifacts.in_progress``): when the document is a Build Brief that a
-step item links, the specifications that step item links are set In Progress.
 """
 
 from __future__ import annotations
@@ -35,7 +31,7 @@ import uuid
 
 from django.utils import timezone
 
-from artifacts import audited, events, in_progress
+from artifacts import audited, events
 from artifacts.models import SOURCE_GIT, Artifact, DocumentType, record_governing_prd
 
 
@@ -53,7 +49,6 @@ def register_git_file(record_path: str, *, commit: str, actor: str, document_typ
     if governing_prd is not None:
         record_governing_prd(artifact, previous=None, new=governing_prd, actor=actor, changed_at=now)
     events.record_upload(artifact, created=True)
-    in_progress.trigger(artifact)
     return artifact
 
 
@@ -72,7 +67,6 @@ def announce_change(artifact: Artifact, *, commit: str | None = None) -> None:
         # reaches here.
         audited.revert_if_audited(artifact, previous_commit=previous_commit)
     events.record_upload(artifact, created=False)
-    in_progress.trigger(artifact)
 
 
 def records_by_path(record_paths) -> dict[str, Artifact]:

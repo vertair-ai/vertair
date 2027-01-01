@@ -41,7 +41,8 @@ test('REQ-09: the block is removed, its agent id becomes VERTAIR_AGENT_ID, and i
   const { ok } = launch(`${block()}\n\nYou are working on a task.\nLine two.`);
   assert.equal(ok.prompt, 'You are working on a task.\nLine two.');
   assert.deepEqual(ok.env, { VERTAIR_AGENT_ID: 'backend-agent' });
-  assert.deepEqual(ok.args, ['--print', '--dangerously-skip-permissions', '--model', 'model-one', '-'],
+  // Quota-Aware Dispatch REQ-01: the binding's output entry selects the format.
+  assert.deepEqual(ok.args, ['--print', '--dangerously-skip-permissions', ...TABLES.output.flags, '--model', 'model-one', '-'],
     'every tool granted: nothing removed, and no step limit');
   assert.equal(ok.model, 'model-one');
   assert.deepEqual(ok.skills, ['a2a-submit']);

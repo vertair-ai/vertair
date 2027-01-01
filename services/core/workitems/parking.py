@@ -86,8 +86,8 @@ def _clear(marker: WorkItemParking, how: str, actor: Optional[str], message_id: 
 
 @transaction.atomic
 def park(args: dict, *, actor: Optional[str] = None) -> Optional[WorkItemParking]:
-    """The ``park`` command: the marker, its one comment and its status, in
-    one transaction. Returns None when it changes nothing: the item has had a
+    """The ``park`` command: its one comment, its status and the marker, in
+    that order and in one transaction. Returns None when it changes nothing: the item has had a
     marker with this cause key before, open or cleared, or it is already
     ``done`` or ``cancelled``. An open marker with another key is replaced."""
     from . import store
@@ -117,6 +117,10 @@ def park(args: dict, *, actor: Optional[str] = None) -> Optional[WorkItemParking
     if replaced is not None:
         moved_to = replaced.moved_to if replaced.moved_to == item.status else None
         _clear(replaced, REPLACED, actor)
+    # The comment comes before the status, so a run report that the status
+    # change writes (Build Cost Telemetry REQ-05) finds it as the reason. A
+    # park that changes no status still writes it.
+    store.append_comment(item.id, actor or ACTOR, comment)
     if new_status is not None and new_status != item.status:
         store.transition_status(item.id, new_status, actor=actor)
         moved_to = new_status
@@ -124,7 +128,6 @@ def park(args: dict, *, actor: Optional[str] = None) -> Optional[WorkItemParking
         work_item=item, cause=cause, cause_key=cause_key, reason=reason, verification_id=verification_id,
         pull_request=store.normalize_reference(pull_request), moved_to=moved_to,
     )
-    store.append_comment(item.id, actor or ACTOR, comment)
     return marker
 
 

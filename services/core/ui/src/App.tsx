@@ -5,6 +5,7 @@ import { readMe, refusalText } from './platform/library';
 import { formatRoute, parseHash, useRoute, type ViewName } from './route';
 import { Overview } from './views/Overview';
 import { TaskView } from './views/TaskView';
+import { FeaturesView } from './views/FeaturesView';
 import { DocumentView } from './views/DocumentView';
 import { DecisionCard } from './views/decisions/DecisionCard';
 import { DecisionsView } from './views/decisions/DecisionsView';
@@ -15,6 +16,8 @@ import { NewPrdView } from './views/NewPrdView';
 import { NewWorkItemView } from './views/NewWorkItemView';
 import { WorkItemModal } from './components/WorkItemModal';
 import { SearchPanel } from './components/SearchPanel';
+import { FeatureModal } from './components/FeatureModal';
+import { DocumentModal } from './components/DocumentModal';
 import { sidewaysScroll } from './components/ui/sidewaysScroll';
 
 /** Django's admin, one click from every view (UI Core Views REQ-03). */
@@ -24,6 +27,7 @@ const LOGOUT_HREF = '/accounts/logout/';
 
 const VIEWS: { view: ViewName; label: string }[] = [
   { view: 'overview', label: 'Overview' },
+  { view: 'features', label: 'Features' },
   { view: 'tasks', label: 'Tasks' },
   { view: 'decisions', label: 'Decisions' },
   { view: 'documents', label: 'Documents' },
@@ -120,9 +124,15 @@ export default function App() {
   // The view behind the work item modal and the search panel is out of reach of keyboard and pointer while either is open (Work Item Modal REQ-01).
   const shell = useRef<HTMLDivElement>(null);
   const modalOpen = route.item !== undefined && username !== null && gate === null;
+  // The feature modal over the Features view (Features View REQ-12), below the search panel and the work item modal.
+  const openFeature = route.view === 'features' && username !== null && gate === null ? route.open : undefined;
+  const featureOpen = openFeature !== undefined;
+  // The document modal (REQ-12) above the feature modal and below the search panel; it can be open without a feature modal.
+  const openDoc = route.view === 'features' && username !== null && gate === null ? route.doc : undefined;
+  const docOpen = openDoc !== undefined;
   useLayoutEffect(() => {
-    shell.current?.toggleAttribute('inert', modalOpen || panelOpen);
-  }, [modalOpen, panelOpen]);
+    shell.current?.toggleAttribute('inert', modalOpen || panelOpen || featureOpen || docOpen);
+  }, [modalOpen, panelOpen, featureOpen, docOpen]);
   const { item: openItem } = route;
   // When the panel closes, focus goes to the header's Search button, except after a document result, when it goes nowhere (R-3).
   // This passive effect runs after the layout effect above has taken `inert` off the shell.
@@ -131,11 +141,12 @@ export default function App() {
   const panelWasOpen = useRef(panelOpen);
   useEffect(() => {
     if (panelWasOpen.current && !panelOpen) {
-      if (!followedDocument.current && !modalOpen) searchButton.current?.focus();
+      // Over the feature modal or the document modal the header is inert, and that modal takes the focus itself.
+      if (!followedDocument.current && !modalOpen && !featureOpen && !docOpen) searchButton.current?.focus();
       followedDocument.current = false;
     }
     panelWasOpen.current = panelOpen;
-  }, [panelOpen, modalOpen]);
+  }, [panelOpen, modalOpen, featureOpen, docOpen]);
   // Each document result followed from the panel closes the document view's library tray (REQ-04).
   const [trayCloses, setTrayCloses] = useState(0);
   const onDocumentResult = useCallback(() => {
@@ -159,6 +170,15 @@ export default function App() {
     list.scrollTo({ left: link.offsetLeft - (list.clientWidth - link.offsetWidth) / 2, behavior: 'smooth' });
   }, [route.view, username]);
   const closeItem = useCallback(() => go({ ...parseHash(window.location.hash), item: undefined }), [go]);
+  // As for the work item modal, Close writes the address without `open`, so it never leaves the page; Back closes a modal opened from the page.
+  const closeFeature = useCallback(() => {
+    const current = parseHash(window.location.hash);
+    if (current.view === 'features') go({ ...current, open: undefined });
+  }, [go]);
+  const closeDoc = useCallback(() => {
+    const current = parseHash(window.location.hash);
+    if (current.view === 'features') go({ ...current, doc: undefined });
+  }, [go]);
 
   if (gate !== null) return <GatePage gate={gate} />;
   if (username === null) {
@@ -224,6 +244,7 @@ export default function App() {
         <main className="min-h-0 flex-1 overflow-auto">
           {route.view === 'overview' && <Overview username={username} />}
           {route.view === 'tasks' && <TaskView route={route} go={go} />}
+          {route.view === 'features' && <FeaturesView route={route} go={go} />}
           {route.view === 'decisions' && <DecisionsView route={route} go={go} answers={answers} username={username} onClosed={onAnswered} />}
           {route.view === 'graph' && <OntologyView route={route} go={go} />}
           {route.view === 'workflow' && <WorkflowView route={route} go={go} />}
@@ -243,8 +264,11 @@ export default function App() {
           )}
         </main>
       </div>
-      {/* The modal comes first, so that its layout effect reads the result that opened it before the panel below it turns inert. */}
+      {/* The work item modal comes first, so that its layout effect reads the link that opened it before the layers below it turn inert.
+          For the same reason the document modal comes before the feature modal, whose links open it. */}
       {openItem !== undefined && <WorkItemModal key={openItem} itemId={openItem} username={username} onClose={closeItem} onAnswered={onAnswered} card={DecisionCard} />}
+      {docOpen && <DocumentModal docId={openDoc} covered={modalOpen || panelOpen} onClose={closeDoc} />}
+      {featureOpen && route.view === 'features' && <FeatureModal featureKey={openFeature} route={route} covered={modalOpen || panelOpen || docOpen} onClose={closeFeature} />}
       {panelOpen && <SearchPanel search={route.search} covered={modalOpen} onSubmit={submitSearch} onClose={closeSearch} onDocument={onDocumentResult} />}
     </>
   );

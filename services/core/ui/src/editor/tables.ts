@@ -1,6 +1,7 @@
 import { syntaxTree } from '@codemirror/language';
 import { ChangeSet, type ChangeSpec, type EditorState, type Extension, Prec, type Range, StateField, type Text, Facet } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
+import { linkAttributes, realLinks } from './livePreview';
 
 /**
  * GFM tables shown as real tables. The whole table block is replaced by a widget whose cells
@@ -82,12 +83,55 @@ function tableAt(view: EditorView, pos: number): { from: number; to: number } | 
   return undefined;
 }
 
+/** A piece of a read-only cell: its text as drawn today, or a real link with its label. */
+type CellPart = string | { label: string; attrs: Record<string, string> };
+
+/**
+ * The pieces of each cell of the table at `from`..`to`, with each `[label](address)` that `linkAttributes` accepts as a
+ * real link. The links come from the syntax tree, so one inside inline code stays text.
+ */
+function cellParts(state: EditorState, model: TableModel, from: number, to: number): CellPart[][][] {
+  const links: { from: number; to: number; label: string; attrs: Record<string, string> }[] = [];
+  syntaxTree(state).iterate({
+    from,
+    to,
+    enter(n) {
+      if (n.name === 'InlineCode') return false;
+      if (n.name !== 'Link') return;
+      const url = n.node.getChild('URL');
+      const lm = n.node.getChildren('LinkMark');
+      const attrs = url && lm.length >= 2 ? linkAttributes(state.sliceDoc(url.from, url.to)) : null;
+      if (attrs) links.push({ from: n.from, to: n.to, label: state.sliceDoc(lm[0].to, lm[1].from), attrs });
+      return false;
+    },
+  });
+  const unescape = (s: string) => s.replace(/\\\|/g, '|');
+  return model.rows.map((row) =>
+    row.map((cell) => {
+      const parts: CellPart[] = [];
+      let at = cell.from;
+      for (const l of links) {
+        if (l.from < cell.from || l.to > cell.to) continue;
+        if (l.from > at) parts.push(unescape(state.sliceDoc(at, l.from)));
+        parts.push({ label: unescape(l.label), attrs: l.attrs });
+        at = l.to;
+      }
+      if (at < cell.to) parts.push(unescape(state.sliceDoc(at, cell.to)));
+      return parts;
+    }),
+  );
+}
+
 class TableWidget extends WidgetType {
-  constructor(readonly model: TableModel, readonly canEdit: boolean) {
+  /** The cells with their real links, when the table is read-only and draws real links; null otherwise. */
+  readonly parts: CellPart[][][] | null;
+  constructor(readonly model: TableModel, readonly canEdit: boolean, readonly real = false, parts: CellPart[][][] | null = null) {
     super();
+    this.parts = real && !canEdit ? parts : null;
   }
   eq(o: TableWidget) {
-    return o.canEdit === this.canEdit && JSON.stringify(o.model.align) === JSON.stringify(this.model.align) && o.model.rows.length === this.model.rows.length &&
+    return o.canEdit === this.canEdit && o.real === this.real && JSON.stringify(o.parts) === JSON.stringify(this.parts) &&
+      JSON.stringify(o.model.align) === JSON.stringify(this.model.align) && o.model.rows.length === this.model.rows.length &&
       o.model.rows.every((r, i) => r.length === this.model.rows[i].length && r.every((c, j) => c.text === this.model.rows[i][j].text));
   }
   toDOM(view: EditorView) {
@@ -103,7 +147,18 @@ class TableWidget extends WidgetType {
         const cell = row[c];
         const a = this.model.align[c];
         if (a) td.style.textAlign = a;
-        td.textContent = cell?.text ?? '';
+        const parts = this.parts?.[r]?.[c];
+        if (parts?.some((p) => typeof p !== 'string')) {
+          for (const p of parts) {
+            if (typeof p === 'string') td.append(p);
+            else {
+              const a = td.appendChild(document.createElement('a'));
+              a.className = 'cm-link';
+              for (const [k, v] of Object.entries(p.attrs)) a.setAttribute(k, v);
+              a.textContent = p.label;
+            }
+          }
+        } else td.textContent = cell?.text ?? '';
         td.dataset.row = String(r);
         td.dataset.col = String(c);
         if (cell && this.canEdit) {
@@ -457,11 +512,13 @@ function cellKey(view: EditorView, wrap: HTMLElement, td: HTMLElement, e: Keyboa
 function build(state: EditorState): DecorationSet {
   const out: Range<Decoration>[] = [];
   const editable = state.facet(EditorView.editable);
+  const real = state.facet(realLinks);
   syntaxTree(state).iterate({
     enter(n) {
       if (n.name !== 'Table') return;
       const model = parseTable(state, n.from, n.to);
-      if (model.rows.length > 0) out.push(Decoration.replace({ widget: new TableWidget(model, editable), block: true }).range(n.from, n.to));
+      const parts = real && !editable ? cellParts(state, model, n.from, n.to) : null;
+      if (model.rows.length > 0) out.push(Decoration.replace({ widget: new TableWidget(model, editable, real, parts), block: true }).range(n.from, n.to));
       return false;
     },
   });
@@ -503,7 +560,8 @@ function enterTable(down: boolean) {
 const tableField = StateField.define<DecorationSet>({
   create: build,
   update(value, tr) {
-    return tr.docChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state) || tr.startState.facet(EditorView.editable) !== tr.state.facet(EditorView.editable)
+    return tr.docChanged || syntaxTree(tr.startState) !== syntaxTree(tr.state) || tr.startState.facet(EditorView.editable) !== tr.state.facet(EditorView.editable) ||
+      tr.startState.facet(realLinks) !== tr.state.facet(realLinks)
       ? build(tr.state)
       : value;
   },

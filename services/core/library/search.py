@@ -17,6 +17,18 @@ and after ``lower()`` under the ``C`` collation in the database, which both
 change those 26 letters and no other. ``strpos`` gives no character a meaning,
 as ``LIKE`` would.
 
+**Decision numbers** (REQ-06). A decision is also found by its number, when
+the number is the whole search ("14") or the second of exactly two words whose
+first is "decision" in either case ("decision 14"). The number is ASCII digits
+that do not start with 0, and at most ``LARGEST_NUMBER``, the largest value of
+the column; anything else is no number, and the test finds nothing. Such an
+item has ``matched`` ``id``, as one found by its id or its external key. A
+search of one character is refused, unless it is one digit from 1 to 9.
+
+**The answer.** Each result of ``decisions`` and ``workItems`` has
+``decisionNumber``, the item's decision number or ``null``. It is read in the
+same statement, so the number of queries does not grow.
+
 **No index.** Both searches read the live records and the files of the working
 tree, so a search is never behind them.
 
@@ -56,6 +68,10 @@ from .views import _is_storable, library_view
 logger = logging.getLogger(__name__)
 
 SHORTEST, LONGEST = 2, 200
+# The one-character searches that are allowed: a decision's number.
+ONE_DIGIT_NUMBERS = '123456789'
+# The largest value of ``work_item.decision_number``, a PostgreSQL integer.
+LARGEST_NUMBER = 2147483647
 RESULT_COUNT = 20
 LIMIT_SECONDS = 5
 BLOCK_BYTES = 1 << 20
@@ -125,7 +141,9 @@ WITH item_text AS MATERIALIZED (
     WHERE item.deleted_at IS NULL
 ), ranked AS (
     SELECT item.id, item.external_key, item.display_name, item.type, item.status, item.project, item.updated_at,
-           CASE WHEN item.id::text = %s OR lower(item.external_key COLLATE "C") = %s THEN 0
+           item.decision_number,
+           CASE WHEN item.id::text = %s OR lower(item.external_key COLLATE "C") = %s
+                     OR %s::integer = item.decision_number THEN 0
                 WHEN {name_holds_every_word} THEN 1
                 WHEN {body_holds_every_word} THEN 2 END AS matched
     FROM work_item item JOIN item_text ON item_text.id = item.id
@@ -140,14 +158,32 @@ WITH item_text AS MATERIALIZED (
                               ORDER BY matched, is_open DESC, updated_at DESC, id) AS position
     FROM grouped
 )
-SELECT is_decision, total, id, external_key, display_name, type, status, project, matched
+SELECT is_decision, total, id, external_key, display_name, type, status, project, matched, decision_number
 FROM numbered WHERE position <= %s ORDER BY is_decision, position
 """
 
 
-def _work_item_rows(whole: str, words: list[str], limit: _Limit) -> list[tuple]:
+def _decision_number(words: list[bytes]) -> int | None:
+    """The decision number the search names, or None. It is the only word, or
+    the second of two whose first is "decision". The length is checked before
+    the digits are converted, so a long run of them costs nothing."""
+    if len(words) == 1:
+        candidate = words[0]
+    elif len(words) == 2 and words[0] == b'decision':
+        candidate = words[1]
+    else:
+        return None
+    if not candidate or len(candidate) > len(str(LARGEST_NUMBER)) or candidate.startswith(b'0'):
+        return None
+    if not all(48 <= byte <= 57 for byte in candidate):
+        return None
+    number = int(candidate)
+    return number if number <= LARGEST_NUMBER else None
+
+
+def _work_item_rows(whole: str, words: list[str], number: int | None, limit: _Limit) -> list[tuple]:
     """The first ``RESULT_COUNT`` matches of each group, each with its group's
-    total."""
+    total. ``number`` is the decision number searched for, or None."""
     decisions, decisions_values = decision_state.decisions().values('id').query.sql_with_params()
     open_decisions, open_values = decision_state.open_decisions().values('id').query.sql_with_params()
     statement = _WORK_ITEMS.format(
@@ -157,20 +193,23 @@ def _work_item_rows(whole: str, words: list[str], limit: _Limit) -> list[tuple]:
     with transaction.atomic():
         _limit_next_statement(limit)
         with connection.cursor() as cursor:
-            cursor.execute(statement, [whole, whole, *words, *words, *decisions_values, *open_values, RESULT_COUNT])
+            cursor.execute(statement, [whole, whole, number, *words, *words, *decisions_values, *open_values,
+                                       RESULT_COUNT])
             return cursor.fetchall()
 
 
 def _search_work_items(whole: bytes, words: list[bytes]) -> dict:
     """The ``decisions`` and ``workItems`` groups."""
     groups = {'decisions': {'total': 0, 'results': []}, 'workItems': {'total': 0, 'results': []}}
-    rows = _work_item_rows(whole.decode(), [word.decode() for word in words], _Limit())
-    for is_decision, total, item_id, external_key, display_name, item_type, status, project, matched in rows:
+    rows = _work_item_rows(whole.decode(), [word.decode() for word in words], _decision_number(words), _Limit())
+    for (is_decision, total, item_id, external_key, display_name, item_type, status, project, matched,
+         decision_number) in rows:
         group = groups['decisions' if is_decision else 'workItems']
         group['total'] = total
         group['results'].append({
             'id': str(item_id), 'external_key': external_key, 'display_name': display_name, 'type': item_type,
-            'status': status, 'project': project, 'matched': MATCHED[matched]})
+            'status': status, 'project': project, 'matched': MATCHED[matched],
+            'decisionNumber': decision_number})
     return groups
 
 
@@ -327,8 +366,9 @@ def search(request, caller):
     if len(values) != 1:
         return JsonResponse({'error': 'q (the text to search for) is required, once'}, status=400)
     text = values[0].strip()
-    if not SHORTEST <= len(text) <= LONGEST:
-        return JsonResponse({'error': f'a search is {SHORTEST} to {LONGEST} characters long'}, status=400)
+    if not (SHORTEST <= len(text) <= LONGEST or (len(text) == 1 and text in ONE_DIGIT_NUMBERS)):
+        return JsonResponse({'error': f'a search is {SHORTEST} to {LONGEST} characters long, '
+                                      f'or one digit from 1 to 9 that is the number of a decision'}, status=400)
     if not _is_storable(text):
         return JsonResponse({'error': 'q holds a character that cannot be stored'}, status=400)
     whole, words = _fold(text), [_fold(word) for word in text.split()]

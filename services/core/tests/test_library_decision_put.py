@@ -110,7 +110,7 @@ def test_req09_a_put_creates_the_decision_its_record_task_and_one_link(lib, pm_a
     decision = WorkItem.objects.get(pk=body['id'])
     assert (decision.type, decision.status, decision.display_name, decision.project, decision.parent_id,
             decision.assignee_agent_id, decision.assignee_user.username, decision.description) == (
-        'task', 'ready', 'Which store?', PROJECT, None, None, 'alice', f'Question key: {body["id"]}\n{BLOCK}')
+        'decision', 'ready', 'Which store?', PROJECT, None, None, 'alice', f'Question key: {body["id"]}\n{BLOCK}')
     [link] = WorkItemLink.objects.all()
     task = link.from_work_item
     assert (link.link_type, link.to_work_item_id) == ('records', decision.id)

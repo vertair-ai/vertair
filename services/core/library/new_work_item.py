@@ -18,7 +18,8 @@ sentence for the person (``library.decisions.Refused``).
 
 The refusals of the create come in the order of REQ-02's table: the session
 (``library_view``), the permission, the body's form, the repeat (REQ-03),
-the project, the type, the status that stands for ``done``, then the store.
+the project, the type, the status that stands for ``done``, the feature
+(Features View REQ-03, ``FEATURE_NOT_OFFERED``), then the store.
 The repeat comes before the project, the type and the status, so a repeat
 answers 200 also when its project or its status is no longer offered.
 
@@ -26,13 +27,15 @@ The store checks the status, the story fields and the assignees before it
 writes a row, and writes the item, its story detail, its history and its
 creation event in one transaction. The route does not check the story
 fields for content, so a ``proposed`` story with an empty field is accepted,
-as the store accepts it. The store's refusal leaves the
+as the store accepts it. A story with a ``feature`` is created and then
+given its feature with ``store.set_story_feature`` in the same transaction,
+and the answer is read after both. The store's refusal leaves the
 ``transaction.atomic()`` block as an error and becomes an answer outside it.
 
 The request names its own ``id``. When an item with that id exists, nothing
 is written: the same person with the same project, type, name, description
 and story fields answers 200 with the item, whatever its status, assignees,
-priority and declared lists are now; anything else, a deleted item included,
+priority, declared lists and feature are now; anything else, a deleted item included,
 answers 409 ``ID_IN_USE``. Two equal requests at once create one item: the
 primary key lets one through, and the other answers as a repeat.
 
@@ -54,7 +57,8 @@ from .decisions import Refused, _body, _malformed
 from .prd_requests import _id_in_use, _requested_by
 from .views import library_view
 from .work_item_changes import (
-    AGENT, STATUS, STORE_REFUSALS, STORY_FIELDS, STORY_KEY, USER, WRITES_FILES, WRITES_SERVICES, _declared, _text,
+    AGENT, FEATURE, STATUS, STORE_REFUSALS, STORY_FIELDS, STORY_KEY, USER, WRITES_FILES, WRITES_SERVICES, _declared,
+    _feature, _text, feature_refusal,
 )
 from .work_item_choices import DONE, STORY, work_item_choices
 from .work_items import work_item_body
@@ -75,7 +79,7 @@ NAME = 'name'
 DESCRIPTION = 'description'
 PRIORITY = 'priority'
 REQUIRED_KEYS = {ID, PROJECT, TYPE, STATUS, NAME}
-CREATE_KEYS = {*REQUIRED_KEYS, DESCRIPTION, STORY_KEY, AGENT, USER, PRIORITY, WRITES_FILES, WRITES_SERVICES}
+CREATE_KEYS = {*REQUIRED_KEYS, DESCRIPTION, STORY_KEY, AGENT, USER, PRIORITY, WRITES_FILES, WRITES_SERVICES, FEATURE}
 PRIORITIES = range(0, 5)
 
 
@@ -137,6 +141,17 @@ def _story(body: dict, item_type: str) -> dict | None:
     return {key: _text(story, key) for key in STORY_FIELDS}
 
 
+def _story_feature(body: dict, item_type: str) -> str | None:
+    """A story's optional ``feature``: the id of a document, or None for no
+    feature, by the change route's rule for its value. Any other type takes
+    no key ``feature``. Whether the document may be chosen is checked last."""
+    if FEATURE not in body:
+        return None
+    if item_type != STORY:
+        raise _malformed(f'The key {FEATURE} is for a story only.')
+    return _feature(body)
+
+
 def _assignee(body: dict, key: str) -> str | None:
     """An absent key or null means nobody. An empty text is a wrong form."""
     if body.get(key) is None:
@@ -173,6 +188,7 @@ def _create_body(request) -> dict:
         raise _malformed(f'The key {NAME} must be one line.')
     asked[DESCRIPTION] = _text(body, DESCRIPTION) if DESCRIPTION in body else None
     asked[STORY_KEY] = _story(body, asked[TYPE])
+    asked[FEATURE] = _story_feature(body, asked[TYPE])
     asked[AGENT] = _assignee(body, AGENT)
     asked[USER] = _assignee(body, USER)
     asked[PRIORITY] = _priority(body)
@@ -214,7 +230,8 @@ def _repeated(asked: dict, caller) -> JsonResponse | None:
 
 def _check(asked: dict) -> None:
     """REQ-02's refusals of the project, the type and the status, in the
-    order of its table. Every other check of the status is the store's."""
+    order of its table, then the feature's (Features View REQ-03). Every
+    other check of the status is the store's."""
     project = asked[PROJECT]
     if registry.get_project(project) is None:
         raise Refused(400, 'UNKNOWN_PROJECT', f'There is no project named {project}.')
@@ -224,10 +241,16 @@ def _check(asked: dict) -> None:
     if validity['ok'] and validity['baseline'] == DONE:
         raise Refused(409, 'STATUS_NOT_OFFERED',
                       f'The status {asked[STATUS]!r} stands for {DONE}, so a new work item cannot start at it.')
+    if asked[FEATURE] is not None:
+        reason = feature_refusal(project, asked[FEATURE])
+        if reason is not None:
+            raise Refused(409, 'FEATURE_NOT_OFFERED', reason)
 
 
 def _create(asked: dict, caller) -> WorkItem:
-    """The one call of the store, as the session's person."""
+    """The store's create, as the session's person, then for a story with a
+    feature its link. The item is read after both, so that its
+    ``updated_at`` is current."""
     fields = {
         'id': asked[ID], 'project': asked[PROJECT], 'type': asked[TYPE], 'status': asked[STATUS],
         'displayName': asked[NAME], 'assigneeAgentId': asked[AGENT], 'assigneeUser': asked[USER],
@@ -237,7 +260,10 @@ def _create(asked: dict, caller) -> WorkItem:
         fields['description'] = asked[DESCRIPTION]
     if asked[STORY_KEY] is not None:
         fields['storyDetail'] = asked[STORY_KEY]
-    return store.create_work_item(fields, actor=caller.username, origin=write_gate.Origins.ADMIN_UI)
+    item = store.create_work_item(fields, actor=caller.username, origin=write_gate.Origins.ADMIN_UI)
+    if asked[FEATURE] is not None:
+        store.set_story_feature(item.id, asked[FEATURE], actor=caller.username, origin=write_gate.Origins.ADMIN_UI)
+    return WorkItem.objects.get(id=item.id)
 
 
 def _request(request, caller) -> JsonResponse:

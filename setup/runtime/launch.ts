@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SKILLS_PATH, skillsArgument } from '../binding/session-skills.ts';
+import type { OutputEntry } from './output.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -63,6 +64,16 @@ export function readToolTable(file: string = BINDING_TABLES): Record<string, str
   return tables.tools;
 }
 
+// The binding's entry that says how a turn's output is read
+// (setup/runtime/output.ts), and which flags select its format (Quota-Aware
+// Dispatch REQ-01). It is read at every launch, as the tool table is.
+export function readOutputEntry(file: string = BINDING_TABLES): OutputEntry {
+  const tables = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const entry = tables.output;
+  if (!entry || typeof entry !== 'object' || !Array.isArray(entry.flags)) throw new Error(`${file} has no output entry`);
+  return entry;
+}
+
 // The harness tools a session runs without: every harness tool the tool table
 // maps to a Vertair name the grant does not hold. A harness tool the table
 // does not map stays.
@@ -86,6 +97,9 @@ export interface Launch {
   maxSteps: number | null;
   maxSessionTurns: number | null;
   pin: string | null;
+  // The binding's output entry: the flags that select the turn's format, and
+  // how its output is read. A launch built elsewhere may have none.
+  output?: OutputEntry;
 }
 
 // The binding's launch (Agent Definitions REQ-09; Agent Migration REQ-12):
@@ -97,9 +111,12 @@ export interface Launch {
 // limit becomes the harness's turn flag. `Max session turns` counts the
 // runtime's own turns across a session, so it becomes no harness argument
 // (REQ-08); `Pin` is read by the runtime's verifier snapshot (REQ-12) and is
-// no harness argument either. Throws, and nothing is launched, when the
-// prompt has no block or the block is malformed.
-export function sessionLaunch(prompt: string, toolTable: Record<string, string[]> = readToolTable()): Launch {
+// no harness argument either. The output entry's flags select the turn's
+// format (Quota-Aware Dispatch REQ-01). Throws, and nothing is launched, when
+// the prompt has no block or the block is malformed.
+export function sessionLaunch(
+  prompt: string, toolTable: Record<string, string[]> = readToolTable(), output: OutputEntry = readOutputEntry(),
+): Launch {
   const lines = prompt.split('\n');
   if (lines[0] !== DISPATCH_HEADING) {
     throw new Error(`the prompt does not open with a ${DISPATCH_HEADING} block, so its session has no definition to run`);
@@ -136,6 +153,7 @@ export function sessionLaunch(prompt: string, toolTable: Record<string, string[]
     args: [
       '--print',
       '--dangerously-skip-permissions',
+      ...output.flags,
       '--model', fields.model,
       ...(removed.length ? [`--disallowedTools=${removed.join(',')}`] : []),
       ...(maxSteps ? ['--max-turns', String(maxSteps)] : []),
@@ -149,16 +167,22 @@ export function sessionLaunch(prompt: string, toolTable: Record<string, string[]
     maxSteps,
     maxSessionTurns: fields.maxSessionTurns ? Number(fields.maxSessionTurns) : null,
     pin: fields.pin ?? null,
+    output,
   };
 }
 
 // The structured turn's launch: the dispatch's model, every harness tool
-// removed, the answer's schema, and JSON output. The prompt is on standard
-// input (`-`), after every flag that takes a list of values.
+// removed, the answer's schema, and the format the output entry's flags
+// select, as every turn's (Quota-Aware Dispatch REQ-01); its answer is read
+// from the closing event. A base with no entry, as a decision builds its own,
+// has the binding's. The prompt is on standard input (`-`), after every flag
+// that takes a list of values.
 export function structuredLaunch(base: Launch, schema: object): Launch {
+  const output = base.output ?? readOutputEntry();
   return {
     ...base,
-    args: ['--print', '--tools', '', '--output-format', 'json', '--json-schema', JSON.stringify(schema), '--model', base.model, '-'],
+    output,
+    args: ['--print', '--tools', '', ...output.flags, '--json-schema', JSON.stringify(schema), '--model', base.model, '-'],
     tools: [],
     skills: [],
     maxSteps: null,

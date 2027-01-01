@@ -235,20 +235,35 @@ async function clearLeftovers(): Promise<string | null> {
 }
 
 // Removes what an earlier runtime left in the engine, before the first consumer
-// starts. An engine that does not answer yet, or a live verifier's turn, delays
-// it, and then it is tried again beside the consumers.
-export async function clearEngine(): Promise<void> {
-  if (!fs.existsSync(certificates())) {
-    console.error(`[runtime] This project has no container engine (there is no certificate at ${certificates()}): its verifiers report what needs one as unverifiable`);
-    return;
-  }
+// starts. A certificate that is not there yet, an engine that does not answer
+// yet, or a live verifier's turn delays it, and then it is tried again beside
+// the consumers, on timers that do not keep the process alive. A new engine
+// writes its certificate a few seconds after the runtime starts, and may have
+// written only part of it: the next attempt reads it again.
+//
+// `retryMs` is the time between two attempts, and `retries` the number of
+// attempts after the first. Only the tests give them.
+export async function clearEngine({ retryMs = RETRY_MS, retries = RETRIES }: { retryMs?: number; retries?: number } = {}): Promise<void> {
+  let toldMissing = false;
+  let toldReason = false;
   const attempt = async (retriesLeft: number): Promise<void> => {
+    const again = () => { if (retriesLeft) setTimeout(() => attempt(retriesLeft - 1), retryMs).unref(); };
+    if (!fs.existsSync(certificates())) {
+      if (!retriesLeft) {
+        console.error(`[runtime] This project has no container engine (there is no certificate at ${certificates()}): its verifiers report what needs one as unverifiable`);
+      } else if (!toldMissing) {
+        console.error(`[runtime] There is no engine certificate at ${certificates()} yet: the runtime looks for it again`);
+        toldMissing = true;
+      }
+      return again();
+    }
     const reason = await clearLeftovers().catch((err: any) => err.message);
     if (!reason) return;
-    if (retriesLeft === RETRIES || !retriesLeft) {
+    if (!toldReason || !retriesLeft) {
       console.error(`[runtime] What an earlier runtime may have left in the engine is not removed${retriesLeft ? ' yet' : ''}: ${reason}`);
+      toldReason = true;
     }
-    if (retriesLeft) setTimeout(() => attempt(retriesLeft - 1), RETRY_MS).unref();
+    again();
   };
-  await attempt(RETRIES);
+  await attempt(retries);
 }

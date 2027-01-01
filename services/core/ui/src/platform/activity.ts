@@ -46,3 +46,20 @@ export function unattributedDelivery(row: ActivityRow): UnattributedDelivery {
 export function isWebAddress(address: string | null): address is string {
   return address !== null && /^https?:\/\//i.test(address);
 }
+
+/** The kinds Quota-Aware Dispatch writes (REQ-07): a project's dispatch paused for a usage limit, and resumed. */
+export const DISPATCH_PAUSED = 'dispatch-paused';
+export const DISPATCH_RESUMED = 'dispatch-resumed';
+
+/** A `dispatch-paused` or `dispatch-resumed` row's detail, each time a string or null when absent or not a string. */
+export interface DispatchPauseActivity {
+  startedAt: string | null;
+  resetAt: string | null;
+  endedAt: string | null;
+}
+
+/** The detail of a `dispatch-paused` or `dispatch-resumed` row, read defensively. */
+export function dispatchPauseActivity(row: ActivityRow): DispatchPauseActivity {
+  const d = row.detail ?? {};
+  return { startedAt: text(d.startedAt), resetAt: text(d.resetAt), endedAt: text(d.endedAt) };
+}

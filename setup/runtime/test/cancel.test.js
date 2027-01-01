@@ -23,7 +23,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { startFakeCore } from './fake-core.js';
 import {
-  addEntry, alive, cleanupRedis, dispatchPrompt, harnessHome, HARNESS_COMMAND, newProject, redisClient,
+  addEntry, alive, cleanupRedis, dispatchPrompt, eventLines, harnessHome, HARNESS_COMMAND, newProject, redisClient,
   removeScratch, SETUP_DIR, sleep, startRuntime, statuses, taskEnvelope, tempDir, waitFor,
 } from './support.js';
 import { CONTAINERS, removeContainers, startContainer } from './containers.js';
@@ -58,6 +58,7 @@ import { killTree } from '../cancel.ts';
 //                      harness, its parent and a child of a shell it starts
 //   DO allocate        allocate memory until the kernel ends the process
 //   DO kill <which>    SIGKILL a `child` it starts, its `root` or `itself`
+//   DO events <b64>    print the decoded lines to standard output as they are
 const HARNESS = `#!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
@@ -143,6 +144,7 @@ const git = args => spawnSync('git', args, { encoding: 'utf8' });
     if (verb === 'sleep') await new Promise(r => setTimeout(r, Number(arg)));
     if (verb === 'hang') hang = true;
     if (verb === 'say') await new Promise(r => process.stdout.write('-'.repeat(600) + arg, r));
+    if (verb === 'events') await new Promise(r => process.stdout.write(Buffer.from(arg, 'base64'), r));
     if (verb === 'exit') process.exit(Number(arg));
   }
   if (hang) { setInterval(() => {}, 1000); return; }
@@ -277,11 +279,15 @@ test('REQ-13: a writer cancelled while its shell, started in a new session, runs
   const [step] = core.thread(ctx.taskId).steps;
   assert.equal(step.outcome, 'cancelled');
   assert.equal(step.detail.reason, 'cancelled');
-  assert.match(step.messages[0].text, /turn output for/);
+  // Quota-Aware Dispatch REQ-01: the step records the agent's final text,
+  // and a cancelled turn printed none; what it printed before its cancel is
+  // kept in its output file.
+  assert.equal(step.messages[0].text, '');
   assert.doesNotMatch(JSON.stringify(step), /LATE RESULT/, 'the late result is not on the step\'s record');
   const logFile = path.join(ctx.home.dir, 'tmp', 'vertair-threads', ctx.taskId, 'steps', `${step.id}.log`);
   const log = fs.readFileSync(logFile, 'utf8');
   assert.doesNotMatch(log, /LATE RESULT/, 'nor in the step\'s output file');
+  assert.match(log, /turn output for/, 'what the turn printed before its cancel is kept');
   assert.match(log, /output after this point is not kept/);
   assert.equal(fs.readFileSync(path.join(tree, 'edit.txt'), 'utf8'), 'partial edit\n', 'the edit stays in the working tree');
   assert.equal(gitIn(repo.checkout, 'status', '--porcelain'), '', 'and not in the checkout');
@@ -594,6 +600,31 @@ for (const [victim, reason] of [['itself', 'exit_code_137'], ['root', 'exit_code
     assert.deepEqual(reports.map(r => [r.status, r.reason]), [['failed', reason]]);
     assert.match(reports[0].diagnostic, /the session was killed .*exhausted memory is the usual cause/);
     assert.equal(ctx.home.of('start').length, 1, 'the turn is not started again');
+  });
+}
+
+// Quota-Aware Dispatch REQ-01: the words after "It last wrote" follow the
+// diagnostic's order, and hold no structured event, even one the kill cut in
+// two.
+const STARTED = { type: 'system', subtype: 'init', claude_code_version: '9.9.9' };
+const SAID = { type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'EVENT-TEXT working on it' }] } };
+for (const [what, printed] of [
+  ['after it printed structured events', eventLines([STARTED, SAID])],
+  ['in the middle of an event', Buffer.from(`${JSON.stringify(STARTED)}\n${JSON.stringify(SAID).slice(0, 60)}`).toString('base64')],
+]) {
+  test(`Quota-Aware Dispatch REQ-01: a session killed ${what} has a diagnostic that contains none of them`, async () => {
+    const ctx = setup('qadkilled');
+    const runtime = await runtimeFor(ctx);
+    const a = await dispatch(ctx, `DO events ${printed}\nDO kill itself`);
+    const step = await ended(ctx, a, runtime);
+    assert.equal(step.outcome, 'failed');
+    const reports = await reported(ctx, a, runtime);
+    assert.deepEqual(reports.map(r => [r.status, r.reason]), [['failed', 'exit_code_137']]);
+    for (const diagnostic of [reports[0].diagnostic, step.detail.diagnostic]) {
+      assert.match(diagnostic, /the session was killed .*exhausted memory is the usual cause/);
+      assert.doesNotMatch(diagnostic, /\{"|"type"|EVENT-TEXT|claude_code_version/, 'no event, whole or cut');
+    }
+    assert.equal(step.messages[0].text, '');
   });
 }
 

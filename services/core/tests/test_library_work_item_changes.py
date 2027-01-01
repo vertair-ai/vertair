@@ -7,6 +7,10 @@ Complete and File a Work Item REQ-01 to REQ-04 and the Core half of REQ-05:
 the same route writes a story's fields and the declared lists, through
 ``store.edit_work_item_fields``.
 
+Features View REQ-01: the same route sets, changes and removes a story's
+feature, through ``store.set_story_feature``, and refuses a document that
+may not be chosen with ``FEATURE_NOT_OFFERED``.
+
 One test per row of REQ-03's table finds that the refusal writes nothing,
 and one test finds that a refused status takes the assignees back, with
 their history rows and their event. One test makes two real database
@@ -26,12 +30,14 @@ from django.db import transaction
 from django.test import Client
 from django.utils import timezone
 
+from artifacts.models import FEATURE_TYPE, PRD_TYPE, SOURCE_UPLOAD, Artifact
 from library.work_item_changes import CHANGE_PERMISSION
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, read_item, set_status
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 from tests.test_library_work_item_record import STORY_FIELDS
+from tests.test_story_feature import document, feature_rows, linked, recorded_events, replaced
 from workitems import project_config, store, write_gate
 from workitems.models import OutboxEvent, WorkItem, WorkItemHistory, WorkItemStoryDetail
 
@@ -360,7 +366,19 @@ def test_req03_an_open_decision_is_refused_open_decision(lib):
 def test_req03_a_closed_decision_may_be_changed(lib):
     alice = changer()
     decision, _ = new_decision(status='done', task_statuses=('done',))
-    assert change(alice, decision, assigneeAgentId=AGENT_ID).status_code == 200
+    person('bob')
+    response = change(alice, decision, assigneeUser='bob')
+    assert response.status_code == 200, response.content
+    assert row(decision)[2] is not None
+
+
+def test_a_closed_decision_takes_no_agent(lib):
+    """Decision and approval types, REQ-10: a decision is a person's work."""
+    alice = changer()
+    decision, _ = new_decision(status='done', task_statuses=('done',))
+    before = snapshot(decision)
+    body = refused(change(alice, decision, assigneeAgentId=AGENT_ID), before, decision, 409)
+    assert 'takes no agent' in body['message']
 
 
 @pytest.mark.parametrize('item_type, status', [
@@ -749,3 +767,232 @@ def test_cfw_req05_an_edit_leaves_the_status_and_both_assignees(lib):
         'in-progress', AGENT_ID, 'bob')
     assert events(story, ASSIGNED) == [] and events(story, STATUS_CHANGED) == []
     assert len(events(story, UPDATED)) == 1
+
+
+# ------------------------------------------------------ Features View REQ-01
+
+def feature_snapshot(item_id: str) -> tuple:
+    """What a change can write, and the story's feature link."""
+    return edit_snapshot(item_id), linked(item_id)
+
+
+def feature_refused(response, before: tuple, item_id: str, status: int, error: str) -> dict:
+    assert response.status_code == status, response.content
+    assert feature_snapshot(item_id) == before
+    body = response.json()
+    assert body['error'] == error
+    assert body['message']
+    return body
+
+
+def test_fv_req01_set_change_and_remove_each_write_the_link_one_row_and_one_event(lib):
+    alice = changer()
+    story = new_item(type='story')
+    first, second = document('features/one.md'), document('features/two.md')
+    OutboxEvent.objects.all().delete()
+
+    for value, old in ((str(first.id), None), (str(second.id), str(first.id)), (None, str(second.id))):
+        rows, sent = len(feature_rows(story)), len(events(story, UPDATED))
+
+        response = change(alice, story, feature=value)
+
+        assert response.status_code == 200, response.content
+        assert linked(story) == (None if value is None else (value, ''))
+        assert feature_rows(story)[rows:] == [(old, value, 'alice')]
+        [event] = events(story, UPDATED)[sent:]
+        assert event.payload['changed'] == ['feature']
+        assert response.json() == read_item(alice, story).json()
+        assert response.json()['feature'] == (None if value is None else {
+            'id': value, 'name': f'{PROJECT}/features/{"one" if value == str(first.id) else "two"}.md'})
+    assert recorded_events(story) == []
+
+
+@pytest.mark.parametrize('reason', ['missing', 'prd', 'untyped', 'other project', 'not in the library',
+                                    'replaced'])
+def test_fv_req01_each_reason_is_refused_feature_not_offered_and_nothing_is_written(lib, reason):
+    alice = changer()
+    story = new_item(type='story')
+    chosen = {
+        'missing': lambda: str(uuid.uuid4()),
+        'prd': lambda: str(document('PRD.md', PRD_TYPE).id),
+        'untyped': lambda: str(document('notes.md', None).id),
+        'other project': lambda: str(document(repository='other-project').id),
+        'not in the library': lambda: str(Artifact.objects.create(
+            file=f'{uuid.uuid4()}', original_filename='spec.md', uploaded_by='tester',
+            document_type_id=FEATURE_TYPE, source=SOURCE_UPLOAD).id),
+        'replaced': lambda: str(replaced(document()).id),
+    }[reason]()
+    before = feature_snapshot(story)
+
+    feature_refused(change(alice, story, feature=chosen), before, story, 409, 'FEATURE_NOT_OFFERED')
+
+
+def test_fv_req01_the_linked_document_is_never_refused_and_a_repeat_keeps_the_requirement(lib):
+    """A replaced document the story already links, sent again with a
+    status, writes the status only and keeps ``REQ-03``."""
+    alice = changer()
+    story = new_item(type='story', storyDetail=FILLED)
+    spec = replaced(document())
+    store.record_specification_link(story, spec.id, 'REQ-03', actor='tester')
+    rows = WorkItemHistory.objects.filter(work_item_id=story).count()
+
+    response = change(alice, story, feature=str(spec.id).upper(), status='ready')
+
+    assert response.status_code == 200, response.content
+    assert linked(story) == (str(spec.id), 'REQ-03')
+    assert feature_rows(story) == []
+    assert WorkItem.objects.get(id=story).status == 'ready'
+    assert 'feature' not in {r.field for r in history_since(story, rows)}
+
+
+def test_fv_req01_the_same_feature_alone_writes_nothing(lib):
+    alice = changer()
+    story = new_item(type='story')
+    spec = document()
+    store.record_specification_link(story, spec.id, 'REQ-03', actor='tester')
+    before = feature_snapshot(story)
+
+    response = change(alice, story, feature=str(spec.id))
+
+    assert response.status_code == 200, response.content
+    assert feature_snapshot(story) == before
+    assert linked(story) == (str(spec.id), 'REQ-03')
+
+
+def test_fv_req01_a_stale_updated_at_is_refused_item_changed(lib):
+    alice = changer()
+    person('bob')
+    story = new_item(type='story')
+    read = updated_at(alice, story)
+    assert change(alice, story, assigneeUser='bob').status_code == 200
+    before = feature_snapshot(story)
+
+    feature_refused(post_change(alice, story, {'updatedAt': read, 'feature': str(document().id)}), before, story,
+                    409, 'ITEM_CHANGED')
+
+
+def test_fv_req01_a_person_without_the_change_permission_is_refused_403(lib):
+    bob = person('bob')
+    story = new_item(type='story')
+    before = feature_snapshot(story)
+
+    feature_refused(change(bob, story, feature=str(document().id)), before, story, 403, 'MAY_NOT_CHANGE')
+
+
+def test_fv_req01_an_open_decision_is_refused_open_decision(lib):
+    alice = changer()
+    decision, _ = new_decision()
+    before = feature_snapshot(decision)
+
+    feature_refused(change(alice, decision, feature=str(document().id)), before, decision, 409, 'OPEN_DECISION')
+
+
+def test_fv_req01_a_valid_status_with_a_refused_feature_writes_neither(lib):
+    alice = changer()
+    story = new_item(type='story', storyDetail=FILLED)
+    before = feature_snapshot(story)
+
+    feature_refused(change(alice, story, status='ready', assigneeAgentId=AGENT_ID,
+                           feature=str(document(repository='other-project').id)),
+                    before, story, 409, 'FEATURE_NOT_OFFERED')
+    assert WorkItem.objects.get(id=story).status == 'proposed'
+
+
+def test_fv_req01_a_status_not_offered_is_refused_before_the_feature(lib):
+    alice = changer()
+    story = new_item(type='story')
+    before = feature_snapshot(story)
+
+    feature_refused(change(alice, story, status='done', feature=str(uuid.uuid4())), before, story, 409,
+                    'STATUS_NOT_OFFERED')
+
+
+def test_fv_req01_a_refusal_of_the_store_after_the_feature_takes_the_feature_back(lib):
+    """The parts are written in one transaction: the feature, then a move to
+    ``ready`` that the store refuses for a blank field."""
+    alice = changer()
+    story = new_item(type='story', storyDetail={**FILLED, 'edgeCases': ''})
+    before = feature_snapshot(story)
+
+    feature_refused(change(alice, story, feature=str(document().id), status='ready'), before, story, 409,
+                    store.ValidationError.code)
+
+
+@pytest.mark.parametrize('status', ['done', 'cancelled'])
+def test_fv_req01_a_finished_story_takes_a_feature_keeps_its_status_and_creates_no_item(lib, status):
+    alice = changer()
+    story = new_item(type='story', status=status, storyDetail=FILLED)
+    spec = document()
+    items = WorkItem.all_objects.count()
+
+    response = change(alice, story, feature=str(spec.id))
+
+    assert response.status_code == 200, response.content
+    assert linked(story) == (str(spec.id), '')
+    assert WorkItem.objects.get(id=story).status == status
+    assert WorkItem.all_objects.count() == items
+    assert events(story, STATUS_CHANGED) == []
+
+
+@pytest.mark.parametrize('value', ['', 'not-an-id', 3, True, ['a'], {'id': 'x'}])
+def test_fv_req01_a_value_that_is_neither_null_nor_an_id_is_refused_invalid_request(lib, value):
+    alice = changer()
+    story = new_item(type='story')
+    before = feature_snapshot(story)
+
+    feature_refused(change(alice, story, feature=value), before, story, 400, 'INVALID_REQUEST')
+
+
+@pytest.mark.parametrize('value', ['{id}', None])
+def test_fv_req01_a_feature_on_a_task_is_refused_invalid_request_after_item_changed(lib, value):
+    alice = changer()
+    person('bob')
+    task = new_item()
+    value = str(document().id) if value == '{id}' else value
+    read = updated_at(alice, task)
+    assert change(alice, task, assigneeUser='bob').status_code == 200
+    before = feature_snapshot(task)
+
+    feature_refused(post_change(alice, task, {'updatedAt': read, 'feature': value}), before, task, 409,
+                    'ITEM_CHANGED')
+    feature_refused(change(alice, task, feature=value), before, task, 400, 'INVALID_REQUEST')
+
+
+def test_fv_req01_a_request_without_a_change_names_feature_among_the_fields(lib):
+    alice = changer()
+    story = new_item(type='story')
+    before = feature_snapshot(story)
+
+    body = feature_refused(post_change(alice, story, {'updatedAt': updated_at(alice, story)}), before, story, 400,
+                           'INVALID_REQUEST')
+    assert 'feature' in body['message']
+
+
+def test_fv_req01_a_link_to_a_prd_is_replaced_by_a_feature_and_removed_by_null(lib):
+    alice = changer()
+    first, second = new_item(type='story'), new_item(type='story')
+    prd = document('PRD.md', PRD_TYPE)
+    spec = document()
+    for story in (first, second):
+        store.record_specification_link(story, prd.id, 'REQ-01', actor='tester')
+    assert read_item(alice, first).json()['feature'] is None
+
+    assert change(alice, first, feature=str(spec.id)).status_code == 200
+    assert change(alice, second, feature=None).status_code == 200
+
+    assert linked(first) == (str(spec.id), '')
+    assert feature_rows(first) == [(str(prd.id), str(spec.id), 'alice')]
+    assert linked(second) is None
+    assert feature_rows(second) == [(str(prd.id), None, 'alice')]
+
+
+def test_fv_req01_a_project_kept_by_an_outside_tracker_is_refused_by_the_write_gate(lib, permissive_jira):
+    alice = changer()
+    story = new_item(type='story', externalKey='TP-1')
+    spec = document()
+    project_config.set_mode(PROJECT, 'jira')
+    before = feature_snapshot(story)
+
+    feature_refused(change(alice, story, feature=str(spec.id)), before, story, 409,
+                    write_gate.WriteGateRejectedError.code)
+    assert permissive_jira.received == []

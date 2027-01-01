@@ -54,6 +54,8 @@ export interface NewWorkItemRequest {
   priority?: number;
   writesFiles?: string[];
   writesServices?: string[];
+  /** The story's feature (Features View REQ-03): a Feature Specification's id; absent for "No feature" and for any other type. */
+  feature?: string;
 }
 
 /** Reads the types and, for each configured project, its statuses, agents, people and the reason Core would refuse it. */

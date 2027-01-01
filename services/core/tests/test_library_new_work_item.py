@@ -8,6 +8,10 @@ database connections.
 
 Every refusal is checked to leave no row in any table that the create
 writes: the item, its story detail, its history and its events.
+
+Features View REQ-03, Core's part: a story created with a ``feature`` has the
+link, through ``store.set_story_feature``, and a refused feature leaves no
+story.
 """
 
 from __future__ import annotations
@@ -22,14 +26,16 @@ from django.contrib.auth.models import Permission
 from django.test import Client
 from django.utils import timezone
 
+from artifacts.models import PRD_TYPE
 from library.new_work_item import CREATE_PERMISSION, TYPES
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
 from tests.test_library_app_support import person as unassignable_person
 from tests.test_library_work_item import PROJECT, person, read_item
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
+from tests.test_story_feature import document, feature_rows, linked, recorded_events, replaced
 from workitems import audit_story, project_config, registry, store, write_gate
-from workitems.models import OutboxEvent, WorkItem, WorkItemHistory, WorkItemStoryDetail
+from workitems.models import OutboxEvent, WorkItem, WorkItemHistory, WorkItemSpecificationLink, WorkItemStoryDetail
 
 __all__ = ['lib', 'committed_lib', 'permissive_jira']
 
@@ -593,3 +599,124 @@ def test_cfw_req08_story_fields_for_a_bug_are_refused_invalid_request(lib, proje
     before = counts()
     body = refused(create(alice, bug_body(story=dict(STORY))), before, 400, 'INVALID_REQUEST')
     assert 'story' in body['message']
+
+
+# ------------------------------------------------------ Features View REQ-03
+
+def feature_counts() -> tuple:
+    """What a create can write, and the feature links."""
+    return counts(), WorkItemSpecificationLink.objects.count()
+
+
+def feature_refused(response, before: tuple, status: int, error: str) -> dict:
+    assert response.status_code == status, response.content
+    assert feature_counts() == before
+    body = response.json()
+    assert body['error'] == error
+    assert body['message']
+    return body
+
+
+def test_fv_req03_a_story_created_with_a_feature_has_the_link_and_the_list_names_it(lib, projects):
+    alice = creator()
+    spec = document()
+    body = story_body(feature=str(spec.id).upper())
+
+    response = create(alice, body)
+
+    assert response.status_code == 201, response.content
+    answer = response.json()
+    assert linked(body['id']) == (str(spec.id), '')
+    assert feature_rows(body['id']) == [(None, str(spec.id), 'alice')]
+    assert recorded_events(body['id']) == []
+    feature = {'id': str(spec.id), 'name': f'{PROJECT}/features/export.md'}
+    assert answer['feature'] == feature
+    # The answer is read after both writes, so its time is current.
+    assert answer == read_item(alice, body['id']).json()
+    listed = {item['id']: item for item in alice.get('/api/work-items', {'project': PROJECT}).json()}
+    assert listed[body['id']]['feature'] == feature
+
+
+def test_fv_req03_a_story_with_a_null_feature_or_without_the_key_has_no_link(lib, projects):
+    alice = creator()
+    for body in (story_body(feature=None), story_body()):
+        response = create(alice, body)
+        assert response.status_code == 201, response.content
+        assert linked(body['id']) is None
+        assert feature_rows(body['id']) == []
+        assert response.json()['feature'] is None
+
+
+@pytest.mark.parametrize('value', ['{id}', None])
+@pytest.mark.parametrize('body', [task_body, lambda **changes: task_body(type='bug', **changes)])
+def test_fv_req03_a_task_or_a_bug_with_the_key_answers_400_invalid_request(lib, projects, value, body):
+    alice = creator()
+    value = str(document().id) if value == '{id}' else value
+    before = feature_counts()
+    feature_refused(create(alice, body(feature=value)), before, 400, 'INVALID_REQUEST')
+
+
+@pytest.mark.parametrize('value', ['', 'not-an-id', 3, True, ['a']])
+def test_fv_req03_a_value_that_is_neither_null_nor_an_id_answers_400_invalid_request(lib, projects, value):
+    alice = creator()
+    before = feature_counts()
+    feature_refused(create(alice, story_body(feature=value)), before, 400, 'INVALID_REQUEST')
+
+
+@pytest.mark.parametrize('reason', ['missing', 'prd', 'other project', 'replaced'])
+def test_fv_req03_a_refused_feature_answers_409_feature_not_offered_and_leaves_no_story(lib, projects, reason):
+    alice = creator()
+    chosen = {
+        'missing': lambda: str(uuid.uuid4()),
+        'prd': lambda: str(document('PRD.md', PRD_TYPE).id),
+        'other project': lambda: str(document(repository=SECOND_PROJECT).id),
+        'replaced': lambda: str(replaced(document()).id),
+    }[reason]()
+    before = feature_counts()
+
+    feature_refused(create(alice, story_body(feature=chosen)), before, 409, 'FEATURE_NOT_OFFERED')
+
+
+def test_fv_req03_the_feature_is_checked_after_the_status_not_offered(lib, projects):
+    alice = creator()
+    before = feature_counts()
+    feature_refused(create(alice, story_body(status='done', feature=str(uuid.uuid4()))), before, 409,
+                    'STATUS_NOT_OFFERED')
+
+
+def test_fv_req03_a_feature_of_the_other_project_is_offered_there(lib, projects):
+    alice = creator()
+    spec = document(repository=SECOND_PROJECT)
+    body = story_body(project=SECOND_PROJECT, feature=str(spec.id))
+
+    response = create(alice, body)
+
+    assert response.status_code == 201, response.content
+    assert linked(body['id']) == (str(spec.id), '')
+
+
+def test_fv_req03_a_repeat_answers_with_the_existing_story_and_does_not_compare_the_feature(lib, projects):
+    alice = creator()
+    first, second = document('features/one.md'), document('features/two.md')
+    body = story_body(feature=str(first.id))
+    assert create(alice, body).status_code == 201
+    after_first = feature_counts()
+
+    for feature in (str(first.id), str(second.id), None, str(uuid.uuid4())):
+        response = create(alice, {**body, 'feature': feature})
+        assert response.status_code == 200, response.content
+
+    assert feature_counts() == after_first
+    assert linked(body['id']) == (str(first.id), '')
+
+
+def test_fv_req03_a_refusal_of_the_feature_write_leaves_no_story_and_no_link(lib, projects, monkeypatch):
+    alice = creator()
+    spec = document()
+    before = feature_counts()
+
+    def fail(*args, **kwargs):
+        raise store.ValidationError('injected')
+
+    monkeypatch.setattr(store, 'set_story_feature', fail)
+    feature_refused(create(alice, story_body(feature=str(spec.id))), before, 409, store.ValidationError.code)

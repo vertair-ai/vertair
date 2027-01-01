@@ -2,7 +2,9 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { linesOf, type NewWorkItemOffer } from '../platform/newWorkItem';
 import type { Route } from '../route';
-import { mockApi, type Recorded } from '../testing/mockApi';
+import type { Features } from '../platform/features';
+import { FEATURES_UNREAD_TEXT } from '../components/ItemChange';
+import { mockApi, SEEDED_FEATURES, type MockOptions, type Recorded } from '../testing/mockApi';
 import { FILES_TEXT, LAST_PROJECT_KEY, LOST, NewWorkItemView, NONE_TEXT, SERVICES_TEXT } from './NewWorkItemView';
 
 /**
@@ -34,8 +36,8 @@ const created = (req: Recorded): Answer => {
  * Renders the form with `offer`, records each create request sent, and records each view `go` opens. `answer` scripts
  * Core's answer to a create request; it may throw to stand for a lost answer.
  */
-async function open({ project, offer = OFFER, answer = created }: { project?: string; offer?: NewWorkItemOffer; answer?: (req: Recorded) => Answer | Promise<Answer> } = {}) {
-  const api = mockApi();
+async function open({ project, offer = OFFER, answer = created, features }: { project?: string; offer?: NewWorkItemOffer; answer?: (req: Recorded) => Answer | Promise<Answer>; features?: MockOptions['features'] } = {}) {
+  const api = mockApi(features === undefined ? {} : { features });
   const sent: Record<string, unknown>[] = [];
   api.on((req) => {
     if (req.path !== '/api/work-items/new') return undefined;
@@ -398,6 +400,37 @@ describe('REQ-07: after the save', () => {
     expect(sent[1]).toEqual(sent[0]);
   });
 
+  test.each([
+    ['a refusal', (): Answer => ({ status: 409, body: { error: 'ASSIGNMENT_REJECTED', message: 'coder is not enabled for alpha.' } })],
+    ['a lost answer', (): Answer => { throw new TypeError('Failed to fetch'); }],
+  ])('after %s the focus is on Save again, although a browser takes it from a disabled button', async (_, answer) => {
+    const { user } = await open({
+      answer: () => {
+        // jsdom leaves the focus on a disabled button; a browser does not.
+        (document.activeElement as HTMLElement).blur();
+        return answer();
+      },
+    });
+    await fillStory(user);
+    await user.click(save());
+    await screen.findByRole('alert');
+    await waitFor(() => expect(save()).toHaveFocus());
+  });
+
+  test('a person who moved to another control while the request ran keeps the focus there', async () => {
+    const { user } = await open({
+      answer: () => {
+        byLabel('Name').focus();
+        return { status: 409, body: { error: 'ASSIGNMENT_REJECTED', message: 'coder is not enabled for alpha.' } };
+      },
+    });
+    await fillStory(user);
+    await user.click(save());
+    await screen.findByRole('alert');
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(byLabel('Name')).toHaveFocus();
+  });
+
   test('two fast clicks send one request, and Save is disabled while it runs', async () => {
     let release: (a: Answer) => void = () => undefined;
     const { user, sent, opened } = await open({ answer: () => new Promise<Answer>((resolve) => (release = resolve)) });
@@ -468,5 +501,111 @@ describe('the read of what the form offers', () => {
     render(<NewWorkItemView go={() => undefined} />);
     expect(await screen.findByText('There is no project to create a work item in.')).toBeInTheDocument();
     expect(screen.queryByRole('form')).toBeNull();
+  });
+});
+
+describe('Features View REQ-03: the field "Feature"', () => {
+  // alpha has the seeded features; beta has one feature of its own; any other project answers 404.
+  const BETA: Features = {
+    ...SEEDED_FEATURES,
+    project: 'beta',
+    prds: [{ id: 'prd-beta', name: 'beta/PRD.md', title: 'Beta Plans' }],
+    features: [{ ...SEEDED_FEATURES.features[0], key: 'beta-1', name: 'Beta Feature', document: { id: 'doc-beta-1', name: 'beta/features/one.md' }, prd: 'prd-beta' }],
+  };
+  const features = (project: string | undefined) => (project === 'alpha' ? SEEDED_FEATURES : project === 'beta' ? BETA : undefined);
+  const groupsOf = () => [...byLabel('Feature').querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]);
+  const reads = (api: ReturnType<typeof mockApi>) => api.requests.filter((r) => r.path.split('?')[0] === '/api/features').map((r) => r.path);
+
+  test('a story shows the field with "No feature" first and chosen; a task and a bug show no field', async () => {
+    const { user } = await open({ features });
+    expect(byLabel('Feature')).toHaveValue('');
+    expect(optionsOf('Feature')[0]).toBe('No feature');
+    await user.selectOptions(byLabel('Type'), 'task');
+    expect(screen.queryByLabelText('Feature')).toBeNull();
+    await user.selectOptions(byLabel('Type'), 'bug');
+    expect(screen.queryByLabelText('Feature')).toBeNull();
+  });
+
+  test("the choices are the project's features with a document and not replaced, grouped by PRD, under their names in the view", async () => {
+    const { api } = await open({ features });
+    await waitFor(() => expect(groupsOf().length).toBe(3));
+    expect(groupsOf()).toEqual([
+      ['Core Platform', ['Delivered Document', 'Document In Progress', 'Audited Document']],
+      ['Work in the UI', ['All Stories Done', 'One Story Done', 'Features View', 'One Story Started', 'Nothing Started', 'No Status']],
+      ['No PRD', ['Without A PRD']],
+    ]);
+    expect(optionsOf('Feature')).not.toContain('Planned Row');
+    expect(optionsOf('Feature')).not.toContain('Replaced Plan');
+    expect(reads(api)).toEqual(['/api/features?project=alpha']);
+  });
+
+  test('a chosen feature is sent as the key feature; "No feature" sends no key', async () => {
+    const { user, sent } = await open({ features });
+    await waitFor(() => expect(groupsOf().length).toBe(3));
+    await fillStory(user);
+    await user.click(save());
+    expect(sent[0]).not.toHaveProperty('feature');
+    await user.selectOptions(byLabel('Feature'), 'Features View');
+    expect(byLabel('Feature')).toHaveValue('doc-row-3');
+    await user.click(save());
+    expect(sent[1]).toMatchObject({ type: 'story', feature: 'doc-row-3' });
+  });
+
+  test('a story changed to a task sends no feature', async () => {
+    const { user, sent } = await open({ features });
+    await waitFor(() => expect(groupsOf().length).toBe(3));
+    await user.selectOptions(byLabel('Feature'), 'Features View');
+    await user.selectOptions(byLabel('Type'), 'task');
+    await user.type(byLabel('Name'), 'A task');
+    await user.click(save());
+    expect(sent[0]).not.toHaveProperty('feature');
+  });
+
+  test('a change of project clears the chosen feature and reads the choices again', async () => {
+    const { api, user } = await open({ features });
+    await waitFor(() => expect(groupsOf().length).toBe(3));
+    await user.selectOptions(byLabel('Feature'), 'Features View');
+    await user.selectOptions(byLabel('Project'), 'beta');
+    expect(byLabel('Feature')).toHaveValue('');
+    await waitFor(() => expect(groupsOf()).toEqual([['Beta Plans', ['Beta Feature']]]));
+    expect(reads(api)).toEqual(['/api/features?project=alpha', '/api/features?project=beta']);
+    // Back to alpha: the feature chosen there is not chosen again.
+    await user.selectOptions(byLabel('Project'), 'alpha');
+    await waitFor(() => expect(groupsOf().length).toBe(3));
+    expect(byLabel('Feature')).toHaveValue('');
+  });
+
+  test('an answer for an earlier project does not fill the choices of the present one', async () => {
+    let release: () => void = () => undefined;
+    const late = new Promise<void>((resolve) => (release = resolve));
+    const { api, user } = await open({ features });
+    // alpha's read is held back until after the change to beta, then answers.
+    api.on(async (req) => {
+      if (req.path !== '/api/features?project=alpha') return undefined;
+      await late;
+      return { status: 200, body: SEEDED_FEATURES };
+    });
+    // The form read alpha before the override; a change away and back reads alpha again, and that read is held back.
+    await user.selectOptions(byLabel('Project'), 'beta');
+    await user.selectOptions(byLabel('Project'), 'alpha');
+    await user.selectOptions(byLabel('Project'), 'beta');
+    await waitFor(() => expect(groupsOf()).toEqual([['Beta Plans', ['Beta Feature']]]));
+    expect(reads(api).filter((r) => r.endsWith('=alpha'))).toHaveLength(2);
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(groupsOf()).toEqual([['Beta Plans', ['Beta Feature']]]);
+    expect(optionsOf('Feature')).not.toContain('Features View');
+  });
+
+  test('a failed read, or a 404 for a project without a library repository, offers only "No feature", says so, and the story can be saved', async () => {
+    const { user, sent } = await open({ features: () => undefined });
+    expect(await screen.findByText(FEATURES_UNREAD_TEXT)).toBeInTheDocument();
+    expect(optionsOf('Feature')).toEqual(['No feature']);
+    expect(byLabel('Feature')).toHaveAccessibleDescription(FEATURES_UNREAD_TEXT);
+    await fillStory(user);
+    expect(save()).toBeEnabled();
+    await user.click(save());
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toHaveProperty('feature');
   });
 });

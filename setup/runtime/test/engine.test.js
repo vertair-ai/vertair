@@ -16,6 +16,7 @@ import {
   addEntry, cleanupRedis, dispatchPrompt, newProject, redisClient, removeScratch, SETUP_DIR, startRuntime, statuses, taskEnvelope, tempDir, waitFor,
 } from './support.js';
 import { cancelHome, makeCheckout } from './cancel.test.js';
+import { clearEngine } from '../engine.ts';
 
 let core;
 let redis;
@@ -298,6 +299,81 @@ test('REQ-08: an engine that answers only after the runtime has started is clear
   assert.match(runtime.log(), /is not removed yet: the engine answered/);
   engine.answers = true;
   await waitFor(() => !engine.items.length, 30000, 'the leftover to go', runtime.log);
+});
+
+const NOT_YET = /There is no engine certificate at (\S+) yet: the runtime looks for it again/;
+const NO_ENGINE = /This project has no container engine \(there is no certificate at (\S+)\): its verifiers report what needs one as unverifiable/;
+const putCertificate = dir => {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of ['ca.pem', 'cert.pem', 'key.pem']) fs.copyFileSync(path.join(certs, 'client', name), path.join(dir, name));
+};
+
+test('REQ-08: a certificate that appears only after the runtime has started is looked for again, and the engine is cleared then', async () => {
+  const ctx = setup('v12cert');
+  const engine = await startEngine({ items: [{ kind: 'containers', id: 'left' }] });
+  const late = path.join(tempDir('runtime-engine-late-'), 'client');
+  const runtime = await start(ctx, engine, { env: { VERTAIR_ENGINE_CERTS: late } });
+  assert.deepEqual([...runtime.log().matchAll(new RegExp(NOT_YET, 'g'))].map(m => m[1]), [late], runtime.log());
+  assert.doesNotMatch(runtime.log(), NO_ENGINE);
+  assert.doesNotMatch(runtime.log(), /What an earlier runtime may have left in the engine is not removed/);
+  putCertificate(late);
+  await waitFor(() => !engine.items.length, 30000, 'the leftover to go', runtime.log);
+  assert.doesNotMatch(runtime.log(), NO_ENGINE);
+});
+
+// clearEngine called directly, in this process: what it reads of it is put
+// back however the test ends.
+async function direct(env, body) {
+  const names = [...Object.keys(env), 'TMPDIR'];
+  const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  const logError = console.error;
+  const logged = [];
+  try {
+    // No verifier's turn of another test is live here.
+    process.env.TMPDIR = tempDir('runtime-engine-tmp-');
+    Object.assign(process.env, env);
+    console.error = (...args) => { logged.push(args.join(' ')); };
+    await body(logged);
+  } finally {
+    console.error = logError;
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  }
+}
+
+test('REQ-08: with no certificate at any attempt, the runtime says once that it looks again, and once, after the last attempt, that the project has no engine', async () => {
+  const missing = path.join(tempDir('runtime-engine-none-'), 'client');
+  await direct({ VERTAIR_ENGINE_CERTS: missing, VERTAIR_ENGINE_ADDRESS: 'localhost:1' }, async logged => {
+    const started = Date.now();
+    await clearEngine({ retryMs: 30, retries: 3 });
+    assert.deepEqual(logged.map(line => line.replace(missing, '<certs>')), ['[runtime] There is no engine certificate at <certs> yet: the runtime looks for it again'], 'only the first attempt runs before it returns');
+    await waitFor(() => logged.some(line => NO_ENGINE.test(line)), 5000, 'the last attempt', () => logged.join('\n'));
+    // A timer may end a millisecond early.
+    assert.ok(Date.now() - started >= 3 * 30 - 10, 'after the third retry');
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.deepEqual(logged.map(line => line.replace(missing, '<certs>')), [
+      '[runtime] There is no engine certificate at <certs> yet: the runtime looks for it again',
+      '[runtime] This project has no container engine (there is no certificate at <certs>): its verifiers report what needs one as unverifiable',
+    ]);
+  });
+});
+
+test('REQ-08: a certificate whose directory is there before its files is read again at the next attempt, and the engine is cleared then', async () => {
+  const engine = await startEngine({ items: [{ kind: 'containers', id: 'left' }, { kind: 'volumes', id: 'left-volume' }] });
+  const partial = path.join(tempDir('runtime-engine-partial-'), 'client');
+  fs.mkdirSync(partial);
+  await direct({ VERTAIR_ENGINE_CERTS: partial, VERTAIR_ENGINE_ADDRESS: engine.address }, async logged => {
+    await clearEngine({ retryMs: 30, retries: 200 });
+    assert.equal(logged.length, 1, logged.join('\n'));
+    assert.match(logged[0], /is not removed yet: .*ENOENT/);
+    assert.equal(engine.items.length, 2);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    putCertificate(partial);
+    await waitFor(() => !engine.items.length, 5000, 'the leftover to go', () => logged.join('\n'));
+    assert.ok(logged.every(line => !NO_ENGINE.test(line)), logged.join('\n'));
+  });
 });
 
 test('REQ-08: the runtime and the engine\'s disk helper agree on the disk\'s size', () => {

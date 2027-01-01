@@ -28,8 +28,8 @@ from workitems.models import (
 
 from tests.acceptance_support import accept
 from tests.test_subtask_completion import (
-    BETA_URL, OPEN_STATUSES, PR, PROJECT, STORY_DETAIL, awaiting_check, comments, crash, failures, history, in_part,
-    make, make_story, move, refusal, refused_locally, report, status,
+    BETA_URL, OPEN_STATUSES, PR, PROJECT, STORY_DETAIL, awaiting_check, comments, comments_but_the_run_report, crash,
+    failures, history, in_part, make, make_story, move, refusal, refused_locally, report, status,
 )
 
 QE = 'quality-engineer-agent'
@@ -227,7 +227,7 @@ def test_req02_core_stopped_between_the_moves_and_the_record_gives_one_event_on_
         stopped.setattr(store, 'pair_merged_commits', crash)
         with pytest.raises(RuntimeError):
             report(1)
-    assert status(child) == 'done' and events() == [] and comments(story) == []
+    assert status(child) == 'done' and events() == [] and comments_but_the_run_report(story) == []
 
     report(1)
     assert len(events(story)) == 1
@@ -298,7 +298,7 @@ def test_req02_one_child_cancelled_or_failed_gives_no_event(gate, closed):
     make('Closed', parent=story, status=closed)
     make('Code', parent=story, pr=1)
     report(1)
-    assert events() == [] and comments(story) == []
+    assert events() == [] and comments_but_the_run_report(story) == []
 
 
 def test_req02_a_childless_story_gets_its_check_from_the_report_that_names_it(gate):
@@ -362,7 +362,9 @@ def test_req02_two_children_that_finish_together_give_one_event(gate):
 # ---------------------------------------------------------------------------
 
 def gate_comments(story):
-    return [comment.body for comment in comments(story) if comment.author == 'system']
+    """Every comment by `system` but the run report (Build Cost Telemetry
+    REQ-05), which has the same author and is told by its source message id."""
+    return [comment.body for comment in comments_but_the_run_report(story) if comment.author == 'system']
 
 
 def test_req05_a_pass_moves_the_story_with_one_history_row_and_one_comment(gate):

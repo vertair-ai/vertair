@@ -999,6 +999,8 @@ _BACKLOG_CANONICAL = 'proposed'
 # back from Shovel Ready, which "keeps the status its Jira status maps to"
 # (Shovel Ready Pass 6, decision 5.1).
 _DERIVABLE_STATUSES = (_BACKLOG_CANONICAL, 'waiting-on-dependency')
+# The types whose status REQ-11's Backlog rule derives.
+_DERIVED_TYPES = ('task', 'decision')
 
 
 def _canonical_for_key(issue_key: Optional[str]) -> Optional[WorkItem]:
@@ -1301,8 +1303,9 @@ def _rederive_ends(project: str, ends: list, newly_linked_ids: set, issue_key: s
         item = store.get_work_item(item_id)
         # Subtasks only: REQ-11's derivation is a Sub-task rule, and a
         # mirrored Sub-task is a canonical `task`, as `materialize.py`
-        # creates one.
-        if item is None or item.type != 'task' or item.status not in _DERIVABLE_STATUSES:
+        # creates one. A `decision` is derived as a `task` is
+        # (decision-and-approval-types.md REQ-14).
+        if item is None or item.type not in _DERIVED_TYPES or item.status not in _DERIVABLE_STATUSES:
             continue
         if item.status != 'waiting-on-dependency' and str(item_id) not in newly_linked_ids:
             continue

@@ -6,6 +6,7 @@ import { itemHref } from '../route';
 import { isWebAddress } from './ParkedPanel';
 import { ReleaseApproval } from './ReleaseApproval';
 import { button, when } from './WorkItemModal';
+import { useSendFocus } from './useSendFocus';
 
 /** Why the proposed version is what it is, in words. A rule this version does not know shows as itself. */
 export const RULES: Record<string, string> = {
@@ -117,6 +118,19 @@ export function ReleasePanel({ itemId, status, onChanged }: { itemId: string; st
   const keep = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  // The button the person pressed last, which gets the focus back after a refusal or a lost answer. "Yes, cancel it" is gone by
+  // then, so its place goes to "Cancel release", and to the dialog when that is not shown either.
+  const pressed = useRef<HTMLElement | null>(null);
+  const cancelling = useRef(false);
+  const press = useCallback((el: HTMLElement | null, cancel = false) => {
+    pressed.current = el;
+    cancelling.current = cancel;
+  }, []);
+  const [sendTarget] = useState(() => ({
+    get current(): HTMLElement | null {
+      return cancelling.current ? cancelButton.current : pressed.current;
+    },
+  }));
   const shown = useRef(false);
   shown.current = read.state === 'ok';
 
@@ -144,6 +158,7 @@ export function ReleasePanel({ itemId, status, onChanged }: { itemId: string; st
   }, [load, status]);
 
   useEffect(() => () => void (live.current = false), []);
+  useSendFocus(notice, sending, sendTarget);
 
   useEffect(() => {
     if (asking) keep.current?.focus();
@@ -250,12 +265,21 @@ export function ReleasePanel({ itemId, status, onChanged }: { itemId: string; st
           sending={sending}
           onApprove={(body) => void act(() => approveRelease(itemId, body))}
           onCheck={(status) => void act(() => runCheckAgain(itemId, status))}
+          onPress={press}
         />
       )}
       {(r.canRequest || r.canCancel) && !asking && (
         <div className="flex flex-wrap items-center gap-3">
           {r.canRequest && (
-            <button type="button" onClick={() => void act((shown) => requestRelease(itemId, shown.status))} disabled={sending} className={button}>
+            <button
+              type="button"
+              onClick={(e) => {
+                press(e.currentTarget);
+                void act((shown) => requestRelease(itemId, shown.status));
+              }}
+              disabled={sending}
+              className={button}
+            >
               Request release
             </button>
           )}
@@ -270,7 +294,15 @@ export function ReleasePanel({ itemId, status, onChanged }: { itemId: string; st
         <div role="group" aria-label="Cancel the release" className="flex flex-col gap-2 rounded-control border border-caution p-2">
           <p className="m-0 text-[13px]">Cancel this release? It cannot be approved afterwards.</p>
           <div className="flex flex-wrap items-center gap-3">
-            <button type="button" onClick={() => void act((shown) => cancelRelease(itemId, shown.status))} disabled={sending} className={button}>
+            <button
+              type="button"
+              onClick={() => {
+                press(null, true);
+                void act((shown) => cancelRelease(itemId, shown.status));
+              }}
+              disabled={sending}
+              className={button}
+            >
               Yes, cancel it
             </button>
             <button

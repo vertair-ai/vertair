@@ -186,3 +186,35 @@ test("a 409 whose read again finds the marker gone still shows Core's reason, an
   expect(within(dialog()).getByRole('alert')).toHaveTextContent('The item is not parked.');
   expect(within(dialog()).queryByRole('button', { name: 'Resume' })).toBeNull();
 });
+
+test.each([
+  ['a refusal', () => ({ status: 409, body: { error: 'not-parked', message: 'Someone resumed this item already.' } })],
+  ['a lost answer', () => { throw new TypeError('Failed to fetch'); }],
+])('after %s the focus is on "Resume" again, although a browser takes it from a disabled button', async (_, answer) => {
+  const { api, user } = setup('#/tasks?project=alpha&item=s1');
+  api.on((req) => {
+    if (!req.path.endsWith('/resume')) return undefined;
+    // jsdom leaves the focus on a disabled button; a browser does not.
+    (document.activeElement as HTMLElement).blur();
+    return answer();
+  });
+  await within(await screen.findByRole('dialog')).findByRole('region', { name: 'Parked' });
+  await user.click(within(panel()).getByRole('button', { name: 'Resume' }));
+  await within(panel()).findByRole('alert');
+  await vi.waitFor(() => expect(within(panel()).getByRole('button', { name: 'Resume' })).toHaveFocus());
+});
+
+test('a person who moved to another control while "Resume" ran keeps the focus there', async () => {
+  const { api, user } = setup('#/tasks?project=alpha&item=s1');
+  const link = () => within(panel()).getByRole('link', { name: PR });
+  api.on((req) => {
+    if (!req.path.endsWith('/resume')) return undefined;
+    link().focus();
+    return { status: 409, body: { error: 'not-parked', message: 'Someone resumed this item already.' } };
+  });
+  await within(await screen.findByRole('dialog')).findByRole('region', { name: 'Parked' });
+  await user.click(within(panel()).getByRole('button', { name: 'Resume' }));
+  await within(panel()).findByRole('alert');
+  await vi.waitFor(() => expect(within(panel()).getByRole('button', { name: 'Resume' })).toBeEnabled());
+  expect(link()).toHaveFocus();
+});

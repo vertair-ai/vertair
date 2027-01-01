@@ -137,6 +137,35 @@ describe('the New PRD form', () => {
     expect(briefField()).toHaveValue('Brief text.');
   });
 
+  test.each([
+    ['a refusal', (): { status: number; body?: unknown } => ({ status: 400, body: { error: 'BAD_FOLDER', message: 'alpha/strategy/prds/x already holds a PRD.' } })],
+    ['a lost answer', (): { status: number; body?: unknown } => { throw new TypeError('Failed to fetch'); }],
+  ])('after %s the focus is on Save again, although a browser takes it from a disabled button', async (_, answer) => {
+    const { user } = await open('#/new-prd', () => {
+      // jsdom leaves the focus on a disabled button; a browser does not.
+      (document.activeElement as HTMLElement).blur();
+      return answer();
+    });
+    await user.type(titleField(), 'X');
+    await user.type(briefField(), 'Brief text.');
+    await user.click(save());
+    await screen.findByRole('alert');
+    await waitFor(() => expect(save()).toHaveFocus());
+  });
+
+  test('a person who moved to another control while the request ran keeps the focus there', async () => {
+    const { user } = await open('#/new-prd', () => {
+      titleField().focus();
+      return { status: 400, body: { error: 'BAD_FOLDER', message: 'alpha/strategy/prds/x already holds a PRD.' } };
+    });
+    await user.type(titleField(), 'X');
+    await user.type(briefField(), 'Brief text.');
+    await user.click(save());
+    await screen.findByRole('alert');
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(titleField()).toHaveFocus();
+  });
+
   test('at 360 pixels nothing is wider than the form: every field fills its column and may shrink', async () => {
     await open();
     for (const f of [projectField(), titleField(), folderField(), briefField()]) expect(f).toHaveClass('w-full', 'min-w-0');
