@@ -197,6 +197,10 @@ def test_req05_fifty_matches_take_as_many_queries_as_five(library, alice):
             decision, _ = new_decision()
             WorkItem.objects.filter(pk=decision).update(display_name=f'marmots {n}')
             write(library, f'marmots-{n}.md', b'')
+        # Autovacuum can record these tables as empty between two tests. The
+        # planner then expects one row, and the search passes its limit.
+        with connection.cursor() as cursor:
+            cursor.execute('ANALYZE work_item, work_item_link')
 
     def queries(total: int) -> int:
         with CaptureQueriesContext(connection) as captured:
