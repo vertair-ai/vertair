@@ -57,7 +57,7 @@ describe('the lookup page (REQ-08)', () => {
   it('ends with free space under the Chat button, because it scrolls by itself', async () => {
     await setup();
     await ready();
-    const area = screen.getByRole('heading', { name: 'Ontology' }).closest('.overflow-y-auto');
+    const area = box().closest('.overflow-y-auto');
     expect(area).toHaveClass('pt-4', CHAT_SPACE);
     expect(area).not.toHaveClass('py-4');
   });
@@ -116,8 +116,9 @@ describe('the lookup page (REQ-08)', () => {
     expect(field(prd, 'sections')).toHaveTextContent('Product Contract');
     expect(field(prd, 'work')).toHaveTextContent('DraftWork');
     expect(field(prd, 'checks')).toHaveTextContent('vendor-terms');
-    const link = within(prd).getByRole('link');
-    expect(parseHash(link.getAttribute('href')!)).toMatchObject({ view: 'workflow', tab: 'lifecycle' });
+    const link = within(prd).getByRole('link', { name: 'See it in the Lifecycle tab' });
+    expect(parseHash(link.getAttribute('href')!)).toEqual({ view: 'graph', node: undefined, q: undefined, tab: 'lifecycle' });
+    expect(parseHash(link.getAttribute('href')!).view).not.toBe('tasks');
   });
 
   it('"workflow" shows every step, by the name of their group', async () => {
@@ -127,13 +128,25 @@ describe('the lookup page (REQ-08)', () => {
     expect(within(group('Workflow steps')!).getAllByRole('listitem')).toHaveLength(LIFECYCLE_STEPS.length);
   });
 
-  it("a status links to the Workflow page's Statuses tab", async () => {
+  it("a status links to Ontology's Lifecycle tab, and not to Tasks (R18)", async () => {
     const { user } = await setup();
     await ready();
     await lookUp(user, 'in-review');
     const [entry] = entries();
     expect(field(entry, 'type')).toHaveTextContent('Work item status');
-    expect(parseHash(within(entry).getByRole('link').getAttribute('href')!)).toMatchObject({ view: 'workflow', tab: 'statuses' });
+    const link = within(entry).getByRole('link', { name: 'See it in the Lifecycle tab' });
+    expect(parseHash(link.getAttribute('href')!)).toEqual({ view: 'graph', node: undefined, q: undefined, tab: 'lifecycle' });
+    expect(parseHash(link.getAttribute('href')!).view).not.toBe('tasks');
+    expect(within(entry).queryByText('See it in the Statuses tab')).toBeNull();
+  });
+
+  it('a step link opens the Lifecycle tab when followed', async () => {
+    const { user } = await setup();
+    await ready();
+    await lookUp(user, 'draft');
+    await user.click(within(entries()[0]).getByRole('link', { name: 'See it in the Lifecycle tab' }));
+    expect(await screen.findByRole('tab', { name: 'Lifecycle', selected: true })).toBeInTheDocument();
+    expect(window.location.hash).toBe('#/graph?tab=lifecycle');
   });
 
   it('finds a class or property by its prefixed name or its last part, and not by its definition', async () => {

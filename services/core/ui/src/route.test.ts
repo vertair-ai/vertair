@@ -219,3 +219,14 @@ describe('the list of the documents view (Documents by Status REQ-11)', () => {
     }
   });
 });
+
+test("Ontology's Lifecycle tab is tab=lifecycle, written after node and q; any other value is no tab (R16)", () => {
+  expect(parseHash('#/graph?tab=lifecycle')).toEqual({ view: 'graph', node: undefined, q: undefined, tab: 'lifecycle' });
+  expect(formatRoute({ view: 'graph', tab: 'lifecycle' })).toBe('#/graph?tab=lifecycle');
+  expect(parseHash('#/graph?tab=other')).not.toHaveProperty('tab');
+  expect(parseHash('#/graph')).not.toHaveProperty('tab');
+  expect(formatRoute(parseHash('#/graph?tab=other'))).toBe('#/graph');
+  expect(formatRoute({ view: 'graph', node: 'n', q: 'x', tab: 'lifecycle' })).toBe('#/graph?node=n&q=x&tab=lifecycle');
+  expect(parseHash('#/graph?tab=lifecycle&search=x&item=w1')).toEqual({ view: 'graph', node: undefined, q: undefined, tab: 'lifecycle', search: 'x', item: 'w1' });
+  expect(formatRoute({ view: 'graph', tab: 'lifecycle', search: 'x', item: 'w1' })).toBe('#/graph?tab=lifecycle&search=x&item=w1');
+});

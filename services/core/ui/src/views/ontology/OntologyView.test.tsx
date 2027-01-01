@@ -4,6 +4,8 @@ import { mockApi, renderApp, type MockApi } from '../../testing/mockApi';
 import { mockSemantics, type MockSemanticsOptions } from './mockSemantics';
 import { BRIEF_ID, BRIEF_REF, FILES, PROFILE, REQ04, semanticsOptions, SPEC, SPEC_ID, SPEC_REF, statements, WORK_ITEM } from './ontologyFixture';
 import { AIG } from './queries';
+import { CHAT_SPACE } from '../../chat/space';
+import { mockWorkflow } from '../workflow/mockWorkflow';
 
 /**
  * Ontology View REQ-04 … REQ-07, through the whole page against a stand-in for Core's ontology routes (mockSemantics):
@@ -402,5 +404,101 @@ describe('the assertion panel and editor (REQ-07)', () => {
     await waitFor(async () => expect(field(await assertion(1), 'state')).toHaveTextContent('Promoted'));
     expect(sem.relayCalls.some((c) => c.includes('/proposals'))).toBe(false);
     expect(api.requests.some((r) => r.path.includes('proposals'))).toBe(false);
+  });
+});
+
+describe('the tabs Look up and Lifecycle (R16)', () => {
+  /** The page with both stand-ins: mockSemantics for the lookup and the graph, mockWorkflow for the lifecycle and its moves. */
+  async function tabs(hash: string) {
+    const api = mockApi({ files: FILES });
+    mockSemantics(api, semanticsOptions());
+    mockWorkflow(api);
+    const user = renderApp(hash);
+    await screen.findByRole('heading', { name: 'Ontology' });
+    return { user };
+  }
+  const tablist = () => screen.getByRole('tablist', { name: 'Ontology tabs' });
+  const tab = (name: string) => within(tablist()).getByRole('tab', { name });
+  const lookupShown = () => screen.queryByRole('searchbox', { name: 'Look up a word or a workflow' }) !== null;
+  async function lifecycleShown() {
+    expect(await screen.findByRole('heading', { name: 'Define' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Build and release' })).toBeInTheDocument();
+    expect(lookupShown()).toBe(false);
+  }
+
+  it('shows "Look up" first and selected at #/graph, below the one heading "Ontology"', async () => {
+    await tabs('#/graph');
+    expect(within(tablist()).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Look up', 'Lifecycle']);
+    expect(tab('Look up')).toHaveAttribute('aria-selected', 'true');
+    expect(tab('Lifecycle')).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getAllByRole('heading', { name: 'Ontology' })).toHaveLength(1);
+    expect(screen.getByRole('heading', { name: 'Ontology' }).compareDocumentPosition(tablist()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(lookupShown()).toBe(true);
+    expect(screen.queryByRole('heading', { name: 'Define' })).toBeNull();
+  });
+
+  it('keeps the text of #/graph?q=draft in the lookup', async () => {
+    await tabs('#/graph?q=draft');
+    expect(tab('Look up')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('searchbox', { name: 'Look up a word or a workflow' })).toHaveValue('draft');
+  });
+
+  it('opens the Lifecycle tab by its address, with "Define" and "Build and release", scrolling with the space under the Chat button', async () => {
+    await tabs('#/graph?tab=lifecycle');
+    expect(tab('Lifecycle')).toHaveAttribute('aria-selected', 'true');
+    await lifecycleShown();
+    expect(screen.getAllByRole('heading', { name: 'Ontology' })).toHaveLength(1);
+    const area = screen.getByRole('heading', { name: 'Define' }).closest('.overflow-y-auto');
+    expect(area).toHaveClass('h-full', 'min-w-0', 'pt-4', CHAT_SPACE);
+    expect(area?.parentElement).toHaveClass('min-h-0', 'flex-1');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', tab('Lifecycle').id);
+  });
+
+  it('opens the Lifecycle tab by a click, and Look up again, keeping the typed text', async () => {
+    const { user } = await tabs('#/graph');
+    await user.type(screen.getByRole('searchbox', { name: 'Look up a word or a workflow' }), 'draft');
+    await user.click(tab('Lifecycle'));
+    await lifecycleShown();
+    expect(parseHash(window.location.hash)).toMatchObject({ view: 'graph', tab: 'lifecycle' });
+    await user.click(tab('Look up'));
+    expect(screen.getByRole('searchbox', { name: 'Look up a word or a workflow' })).toHaveValue('draft');
+    expect(parseHash(window.location.hash)).not.toHaveProperty('tab');
+  });
+
+  it('opens the tabs by keyboard: the arrow keys move the selection and the focus', async () => {
+    const { user } = await tabs('#/graph');
+    tab('Look up').focus();
+    await user.keyboard('{ArrowRight}');
+    await lifecycleShown();
+    expect(tab('Lifecycle')).toHaveFocus();
+    expect(tab('Lifecycle')).toHaveAttribute('tabindex', '0');
+    expect(tab('Look up')).toHaveAttribute('tabindex', '-1');
+    await user.keyboard('{ArrowLeft}');
+    expect(tab('Look up')).toHaveAttribute('aria-selected', 'true');
+    expect(tab('Look up')).toHaveFocus();
+    expect(lookupShown()).toBe(true);
+  });
+
+  it('reaches the selected tab with Tab, moves with End and Home, and opens a tab with Enter', async () => {
+    const { user } = await tabs('#/graph');
+    for (let i = 0; i < 50 && document.activeElement !== tab('Look up'); i++) await user.tab();
+    expect(tab('Look up')).toHaveFocus();
+    await user.keyboard('{End}');
+    expect(tab('Lifecycle')).toHaveFocus();
+    await lifecycleShown();
+    await user.keyboard('{Home}');
+    expect(tab('Look up')).toHaveFocus();
+    expect(lookupShown()).toBe(true);
+    tab('Lifecycle').focus();
+    await user.keyboard('{Enter}');
+    await lifecycleShown();
+  });
+
+  it("opens a node's graph at #/graph?node=…, whatever tab says, without the tabs", async () => {
+    await tabs(`${open(SPEC)}&tab=lifecycle`);
+    await drawn();
+    expect(screen.queryByRole('tablist', { name: 'Ontology tabs' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Define' })).toBeNull();
+    expect(await node('Ontology View')).toBeInTheDocument();
   });
 });

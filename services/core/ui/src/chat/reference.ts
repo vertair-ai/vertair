@@ -48,8 +48,8 @@ function cleanTitle(title: string): string {
 }
 
 /**
- * The route without its filters: only what names the view's thing stays, the open item, feature, document and node, and the
- * list beside a document. A setting whose default differs from absent takes its default.
+ * The route without its filters: only what names the view's thing stays, the open item, feature, document and node, the
+ * list beside a document, and Ontology's tab. A setting whose default differs from absent takes its default.
  */
 function withoutFilters(route: Route): Route {
   const item = route.item === undefined ? {} : { item: route.item };
@@ -61,7 +61,7 @@ function withoutFilters(route: Route): Route {
     case 'documents':
       return { view: 'documents', ref: route.ref, ...(route.list === 'folders' ? { list: 'folders' as const } : {}), ...item };
     case 'graph':
-      return { view: 'graph', node: route.node, ...item };
+      return { view: 'graph', node: route.node, ...(route.tab === 'lifecycle' ? { tab: 'lifecycle' as const } : {}), ...item };
     case 'decisions':
       return { view: 'decisions', mine: true, closed: false, ...item };
     default:
