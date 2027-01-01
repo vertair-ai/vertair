@@ -358,7 +358,8 @@ def test_req06_an_error_at_the_cancel_leaves_no_new_decision_and_no_moved_link(l
 
     monkeypatch.setattr(store, '_apply_status_change', failing)
     body = put_body(block=MORE_INFO_BLOCK, rePresents=earlier)
-    assert put(session, body).status_code == 500
+    with pytest.raises(RuntimeError, match='injected at the cancel'):  # the test client raises it again
+        put(session, body)
 
     assert counts() == before
     assert not WorkItem.all_objects.filter(id=body['id']).exists()
