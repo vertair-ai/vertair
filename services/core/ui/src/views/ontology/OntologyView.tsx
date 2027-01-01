@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { GateError } from '../../platform/api';
 import { readListing } from '../../platform/library';
 import { query, readProfile, semanticsRefusal, type Profile, type QueryAnswer } from '../../platform/semantics';
-import { formatRoute, type Route } from '../../route';
+import { formatRoute, parseHash, type Route } from '../../route';
+import { LifecycleTab } from '../workflow/LifecycleTab';
 import { GraphCanvas, Legend, type Selection } from './GraphCanvas';
 import { addPage, clearAround, loadedOffsets, nextOffset, startGraph, type Graph } from './graph';
 import { layout, type Point } from './layout';
@@ -18,9 +19,83 @@ type GraphRoute = Extract<Route, { view: 'graph' }>;
  * The ontology view (Ontology View REQ-04 … REQ-08). The graph starts from the one node the fragment names, draws that node and its neighbours one hop away, and draws more only when a person asks: one node's next
  * hop, or the next page of its neighbours. Every read is one bounded query through Core's relay.
  */
-export function OntologyView({ route }: { route: GraphRoute; go: (next: Route) => void }) {
-  // Without a node the page is the lookup of workflows and definitions (REQ-08); the graph shows only at an address that names one.
-  return route.node === undefined ? <LookupPage route={route} /> : <GraphView node={route.node} />;
+export function OntologyView({ route, go }: { route: GraphRoute; go: (next: Route) => void }) {
+  // Without a node the page is the tabs Look up and Lifecycle (REQ-08, R16); the graph shows only at an address that names one, whatever `tab` says.
+  return route.node === undefined ? <OntologyTabs route={route} go={go} /> : <GraphView node={route.node} />;
+}
+
+const TABS = [
+  { tab: undefined, label: 'Look up', id: 'ontology-tab-lookup' },
+  { tab: 'lifecycle', label: 'Lifecycle', id: 'ontology-tab-lifecycle' },
+] as const;
+
+/**
+ * Ontology without a node (R16): the heading, then the tabs "Look up" and "Lifecycle", then the chosen tab, which scrolls
+ * inside the view and ends with the space under the Chat button. The arrow keys move between the tabs, as on a tab list.
+ */
+function OntologyTabs({ route, go }: { route: GraphRoute; go: (next: Route) => void }) {
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const current = TABS.findIndex((t) => t.tab === route.tab);
+
+  const choose = (index: number) => {
+    const { tab } = TABS[index];
+    // Typing in the lookup changes the address without a new route, so its text is read from the address itself.
+    const now = parseHash(window.location.hash);
+    const q = now.view === 'graph' && now.node === undefined ? now.q : route.q;
+    const next: GraphRoute = { ...route, q };
+    delete next.tab;
+    go(tab === undefined ? next : { ...next, tab });
+  };
+
+  const onKeyDown = (e: KeyboardEvent, index: number) => {
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    const to = e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : step === 0 ? null : (index + step + TABS.length) % TABS.length;
+    if (to === null) return;
+    e.preventDefault();
+    choose(to);
+    buttons.current[to]?.focus();
+  };
+
+  const selected = TABS[current];
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="min-w-0 px-4 pt-4 sm:px-6">
+        <div className="mx-auto flex min-w-0 max-w-[960px] flex-col gap-3">
+          <h1 className="score-title m-0">Ontology</h1>
+          <div role="tablist" aria-label="Ontology tabs" className="score-ui flex flex-wrap gap-2">
+            {TABS.map((t, i) => (
+              <button
+                key={t.id}
+                ref={(el) => {
+                  buttons.current[i] = el;
+                }}
+                id={t.id}
+                type="button"
+                role="tab"
+                aria-selected={i === current}
+                aria-controls={`${t.id}-panel`}
+                tabIndex={i === current ? 0 : -1}
+                onClick={() => choose(i)}
+                onKeyDown={(e) => onKeyDown(e, i)}
+                className={`rounded-control border px-3 py-1 ${i === current ? 'border-primary' : 'border-border'}`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div role="tabpanel" id={`${selected.id}-panel`} aria-labelledby={selected.id} className="min-h-0 flex-1">
+        {selected.tab === 'lifecycle' ? (
+          <div className={`h-full min-w-0 overflow-y-auto px-4 pt-4 sm:px-6 ${CHAT_SPACE}`}>
+            <LifecycleTab />
+          </div>
+        ) : (
+          <LookupPage route={route} />
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** The lookup page, the graph's entry point (REQ-08). */
