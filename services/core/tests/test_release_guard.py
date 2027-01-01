@@ -137,7 +137,9 @@ def test_req08_an_approved_release_moves_only_to_cancelled(alice, way):  # noqa:
     for target in ('proposed', 'in-progress', 'in-review', 'failed', 'shipped'):
         assert_refused(release, target, way, 'release-done')
 
-    way(release, 'cancelled')
+    # A command is Vertair's own move, and only a person cancels a release.
+    assert_refused(release, 'cancelled', by_command, 'This move is not allowed')
+    by_api(release, 'cancelled')
     assert status(release) == 'cancelled'
     assert release_kinds(release) == ['requested', 'done', 'abandoned']
 

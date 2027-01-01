@@ -65,8 +65,8 @@ from django.utils import timezone
 from artifacts.models import Artifact
 
 from . import (
-    assignment, audit_story, delivery_check, jira_writer, parking, prd_review, project_config, run_report_check,
-    status_vocabulary, story_gate, write_gate,
+    assignment, audit_story, delivery_check, jira_writer, moves, parking, prd_review, project_config,
+    run_report_check, status_vocabulary, story_gate, write_gate,
 )
 from .envelope import validate_envelope
 from .models import (
@@ -98,6 +98,13 @@ class DependencyGateError(Exception):
 
 class ValidationError(Exception):
     code = 'VALIDATION_ERROR'
+
+
+class MoveNotAllowedError(ValidationError):
+    """A move that the table of moves does not have (work-item paths REQ-02,
+    REQ-04). A kind of `ValidationError`, so every caller that handles one
+    today handles this one the same way: a form error, an answer 400
+    `VALIDATION_ERROR`, a refused command's one comment."""
 
 
 class AssignmentRejectedError(Exception):
@@ -816,8 +823,35 @@ def _names_deleted_work_item(external_key, work_item_id) -> bool:
     return False
 
 
+def _move_facts(item: WorkItem, new_status: str) -> tuple:
+    """The facts of a move that the table of moves reads (work-item paths
+    REQ-01, REQ-05): the item's kind, and the standard statuses of its
+    present and of its new status. A status that the vocabulary does not know
+    has None. The kind reads the type of the direct parent, as
+    `beta_deployment._delivered_status` reads it."""
+    parent = get_work_item(item.parent_id) if item.parent_id else None
+    kind = moves.kind_of(item.type, parent.type if parent is not None else None)
+    custom_statuses = project_config.get_custom_statuses(item.project)
+    old = status_vocabulary.baseline_of(item.status, custom_statuses)
+    new = status_vocabulary.baseline_of(new_status, custom_statuses)
+    return kind, old, new
+
+
+def _refuse_move(item: WorkItem, new_status: str, maker: str, actor: Optional[str]) -> None:
+    """Refuse a move that the table does not have (REQ-04): one log line at
+    the level warning, then `MoveNotAllowedError` with the reason. The
+    statuses stand as they are stored. Nothing is written."""
+    kind, _, _ = _move_facts(item, new_status)
+    logger.warning(
+        'work item move refused: item=%s kind=%s from=%r to=%r maker=%s actor=%r',
+        item.id, kind, item.status, new_status, maker, actor,
+    )
+    raise MoveNotAllowedError(moves.refusal_text(item.type, kind, item.status, new_status, maker))
+
+
 def _apply_status_change(item: WorkItem, new_status: str, actor: Optional[str],
-                          origin: str = write_gate.Origins.DIRECT) -> Optional[dict]:
+                          origin: str = write_gate.Origins.DIRECT, *,
+                          maker: Optional[str] = None) -> Optional[dict]:
     """Internal: applies a status transition with no gating/validation of
     its own — caller has already validated. Used both by the public
     transition_status and by the rollup recomputation below, inside the
@@ -827,10 +861,20 @@ def _apply_status_change(item: WorkItem, new_status: str, actor: Optional[str],
     (canonical-delivery-state.md REQ-09, "Canonical events with a Jira side
     effect": "Every `work_item.status_changed` MUST still carry its write's
     `origin`"). Before v5.2 the event carried none, so a derived write was
-    indistinguishable from the transition that triggered it."""
+    indistinguishable from the transition that triggered it.
+
+    Work-item paths REQ-02: before anything is written, the table of moves
+    decides whether this maker may make this move, and `_refuse_move` raises
+    when it may not. The maker comes from `origin` (REQ-03), never from
+    `actor`, unless the caller names it (`report_release_candidate`)."""
     old_status = item.status
     if old_status == new_status:
         return None  # no-op: if there's no change, nothing to record or publish.
+
+    maker = maker or moves.maker_of(origin)
+    kind, old, new = _move_facts(item, new_status)
+    if not moves.may_move(kind, old, new, maker):
+        _refuse_move(item, new_status, maker, actor)
 
     item.status = new_status
     item.updated_at = timezone.now()
@@ -854,6 +898,35 @@ def _apply_status_change(item: WorkItem, new_status: str, actor: Optional[str],
     # call can add a further subtask. In its own savepoint; never raises.
     run_report_check.check(item.id)
     return {'id': item.id, 'status': new_status, 'previous': old_status}
+
+
+FOLLOW_ON_REFUSAL_TAIL = 'A person can set the status by hand.'
+
+
+def _apply_follow_on_move(item: WorkItem, new_status: str, actor: Optional[str],
+                          origin: str = write_gate.Origins.ROLLUP) -> Optional[dict]:
+    """A follow-on move (work-item paths REQ-08): `_apply_status_change`,
+    except that a move the table refuses raises nothing. The first move
+    stays, and the item keeps its status. The refusal is logged as an error
+    and leaves one comment on the item, keyed on the item and both statuses,
+    so a repeat adds none. The check raises before any write, so the
+    surrounding transaction stays usable. Returns None after a refusal.
+
+    Only six moves use it: the rollup of a parent, the release of a waiting
+    item, the start of the task that records a decision, the passed story
+    check, and the two moves of a decision that an answer causes."""
+    old_status = item.status
+    try:
+        return _apply_status_change(item, new_status, actor, origin)
+    except MoveNotAllowedError as refusal:
+        logger.error('work item follow-on move refused: item=%s from=%r to=%r: %s',
+                     item.id, old_status, new_status, refusal)
+        append_comment(
+            item.id, 'system', f'{refusal} {FOLLOW_ON_REFUSAL_TAIL}',
+            source_message_id=f'move-refused:{item.id}:{old_status}:{new_status}',
+            origin=write_gate.Origins.ROLLUP,
+        )
+        return None
 
 
 def _recompute_parent_rollup(parent_id, actor: Optional[str], *, deploying: bool = False) -> None:
@@ -957,7 +1030,7 @@ def _recompute_parent_rollup(parent_id, actor: Optional[str], *, deploying: bool
             # stalls it.
             jira_writer.register_derived_status_push(parent, target)
             return
-        changed = _apply_status_change(parent, target, 'system:rollup', write_gate.Origins.ROLLUP)
+        changed = _apply_follow_on_move(parent, target, 'system:rollup', write_gate.Origins.ROLLUP)
         if changed and target == 'done':
             # BF-054: the same rule a direct transition to `done` applies
             # (`_transition_status_core`) - a parent the rollup finishes is
@@ -1309,19 +1382,33 @@ def _validate_transition(item: WorkItem, new_status: str, *, origin: str = write
 def _transition_status_core(work_item_id, new_status: str, *, actor: Optional[str] = None,
                              origin: str = write_gate.Origins.DIRECT,
                              expected_status: Optional[str] = None, deploying: bool = False,
-                             accepting: bool = False) -> WorkItem:
+                             accepting: bool = False, maker: Optional[str] = None) -> WorkItem:
     """`accepting` passes story-acceptance.md REQ-06's guard and Release in
     Vertair REQ-08's. Only `acceptance.accept_story` and
     `release_approval.approve` give it; `transition_status`, which every
-    route, command and form calls, does not take it."""
+    route, command and form calls, does not take it.
+
+    Work-item paths REQ-02: between the check of the expected status and
+    `_validate_transition`, the earlier look refuses a move that no person
+    and no act of Vertair has in the table for this kind. So a move that
+    nobody may make is refused first, then the present conditions answer
+    with their present messages, and then `_apply_status_change` refuses a
+    move that this maker may not make. A status that the vocabulary does not
+    know, and the present status, skip the look. `maker` names the maker
+    where it is not the origin's (`report_release_candidate`)."""
     item = WorkItem.objects.select_for_update().filter(id=work_item_id).first()
     if not item:
         raise ValidationError(f'transitionStatus: no work item {work_item_id}')
 
     _assert_expected_status(item, new_status, expected_status)
+    if new_status != item.status:
+        kind, old, new = _move_facts(item, new_status)
+        move_maker = maker or moves.maker_of(origin)
+        if new is not None and not moves.anyone_may_move(kind, old, new, move_maker):
+            _refuse_move(item, new_status, move_maker, actor)
     validity = _validate_transition(item, new_status, origin=origin, accepting=accepting)
 
-    changed = _apply_status_change(item, new_status, actor or 'system', origin)
+    changed = _apply_status_change(item, new_status, actor or 'system', origin, maker=maker)
     if changed and item.parent_id:
         _recompute_parent_rollup(item.parent_id, actor, deploying=deploying)
     if changed and validity['baseline'] == 'done':
@@ -1534,7 +1621,8 @@ def report_release_candidate(work_item_id, *, candidate_sha: str, build_identifi
         # `transition_status` would add only a second `write_gate.route`,
         # whose PUSH branch makes a Jira call — never to be made inside this
         # open transaction, should the project's mode change mid-report.
-        return _transition_status_core(work_item_id, 'in-review', actor=author, origin=origin)
+        return _transition_status_core(work_item_id, 'in-review', actor=author, origin=origin,
+                                        maker=moves.VERTAIR)
 
 
 def _refuse_report_unless_in_progress(item: WorkItem) -> None:
@@ -1625,7 +1713,7 @@ def _unblock_dependents(blocker_work_item_id, actor: Optional[str]) -> None:
             jira_writer.register_derived_status_push(dependent, 'ready')
             continue
 
-        changed = _apply_status_change(dependent, 'ready', 'system:unblock', write_gate.Origins.ROLLUP)
+        changed = _apply_follow_on_move(dependent, 'ready', 'system:unblock', write_gate.Origins.ROLLUP)
         if changed and dependent.parent_id:
             _recompute_parent_rollup(dependent.parent_id, actor)
 
@@ -2110,7 +2198,7 @@ def _send_back_on_answer(item: WorkItem, body: str, author: str) -> None:
         target = None
     if target is None:
         return
-    changed = _apply_status_change(item, target, 'system:answer', write_gate.Origins.ROLLUP)
+    changed = _apply_follow_on_move(item, target, 'system:answer', write_gate.Origins.ROLLUP)
     if changed and item.parent_id:
         _recompute_parent_rollup(item.parent_id, author)
 
@@ -2178,7 +2266,7 @@ def _ready_record_tasks_on_answer(item: WorkItem, author: str) -> bool:
         if verdict == write_gate.PUSH:
             jira_writer.register_derived_status_push(task, 'ready')
             continue
-        changed = _apply_status_change(task, 'ready', 'system:answer', write_gate.Origins.ROLLUP)
+        changed = _apply_follow_on_move(task, 'ready', 'system:answer', write_gate.Origins.ROLLUP)
         if changed:
             moved = True
         if changed and task.parent_id:
