@@ -1,0 +1,16 @@
+# R8: a step's gate says who decides it and how it is passed, and not how it is failed or where a failure leads.
+
+@prefix aig: <urn:vertair:ontology:> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+aig:stepA a aig:LifecycleStep ;
+    rdfs:label "A step with a gate" ;
+    aig:order 1 ;
+    aig:storiesPer aig:Version ;
+    aig:gate aig:gateA .
+
+aig:gateA
+    rdfs:label "Approval of A" ;
+    aig:decidedBy "A person" ;
+    aig:passedWhen "The person approves A." .

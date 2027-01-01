@@ -66,7 +66,22 @@ def test_the_view_carries_no_document_type_status_history_or_commit():
         return set()
     found = keys(read_view(Client()))
     assert found == {'steps', 'iri', 'order', 'label', 'storiesPer', 'produces', 'requiredSections', 'work',
-                     'checks', 'model', 'comment', 'invocation'}
+                     'checks', 'model', 'comment', 'invocation', 'gates', 'name', 'decidedBy', 'passed', 'failures',
+                     'text', 'returnsTo', 'words'}
+
+
+def test_a_step_a_gate_and_a_failure_carry_exactly_their_keys():
+    steps = read_view(Client())['steps']
+    for step in steps:
+        assert list(step) == ['iri', 'order', 'label', 'storiesPer', 'produces', 'requiredSections', 'work',
+                              'checks', 'model', 'gates']
+    gates = [gate for step in steps for gate in step['gates']]
+    assert gates
+    for gate in gates:
+        assert list(gate) == ['name', 'decidedBy', 'passed', 'failures']
+        for failure in gate['failures']:
+            assert list(failure) == ['text', 'returnsTo', 'words']
+            assert list(failure['returnsTo']) == ['iri', 'order', 'label']
 
 
 def test_the_view_is_unchanged_by_anything_core_holds():

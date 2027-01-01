@@ -1,0 +1,29 @@
+# A gate whose further failure returns to a step the profile does not declare. The profile loads, and the read
+# answers every step and leaves that gate out.
+
+@prefix aig: <urn:vertair:ontology:> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+aig:stepA a aig:LifecycleStep ;
+    rdfs:label "First" ;
+    aig:order 1 ;
+    aig:storiesPer aig:Version .
+
+aig:stepB a aig:LifecycleStep ;
+    rdfs:label "Second" ;
+    aig:order 2 ;
+    aig:storiesPer aig:Version ;
+    aig:gate aig:gateB .
+
+aig:gateB
+    rdfs:label "Approval of B" ;
+    aig:decidedBy "A person" ;
+    aig:passedWhen "The person approves B." ;
+    aig:failedWhen "The person refuses B." ;
+    aig:returnsTo aig:stepB ;
+    aig:otherFailure aig:failureElsewhere .
+
+aig:failureElsewhere
+    aig:failedWhen "B proves wrong." ;
+    aig:returnsTo aig:stepGone .

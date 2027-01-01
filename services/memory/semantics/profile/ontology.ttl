@@ -467,6 +467,30 @@ aig:invocation a owl:DatatypeProperty ;
     rdfs:label "invocation" ;
     rdfs:comment "A check's command, without arguments, that an agent runs. No service runs it." .
 
+aig:gate a owl:ObjectProperty ;
+    rdfs:label "gate" ;
+    rdfs:comment "A place at the step where a person approves or refuses its result." .
+
+aig:decidedBy a owl:DatatypeProperty ;
+    rdfs:label "decided by" ;
+    rdfs:comment "Who decides a gate." .
+
+aig:passedWhen a owl:DatatypeProperty ;
+    rdfs:label "passed when" ;
+    rdfs:comment "How a gate is passed." .
+
+aig:failedWhen a owl:DatatypeProperty ;
+    rdfs:label "failed when" ;
+    rdfs:comment "How a gate or a further failure of it is failed." .
+
+aig:returnsTo a owl:ObjectProperty ;
+    rdfs:label "returns to" ;
+    rdfs:comment "The step where the work goes on after a failure." .
+
+aig:otherFailure a owl:ObjectProperty ;
+    rdfs:label "other failure" ;
+    rdfs:comment "A further way a gate is failed, with its own text and its own return step." .
+
 aig:lifecycleStep1 a aig:LifecycleStep ;
     rdfs:label "Start from a prompt or roadmap item" ;
     aig:order 1 ;
@@ -481,7 +505,8 @@ aig:lifecycleStep2 a aig:LifecycleStep ;
                         "Non-Goals" , "Compatibility and Product Boundaries" ,
                         "Release-Wide Acceptance Criteria" , "Risks" ;
     aig:work aig:DraftWork , aig:AdjudicateWork , aig:MechanicalCheckWork ;
-    aig:check aig:checkVendorTerms .
+    aig:check aig:checkVendorTerms ;
+    aig:gate aig:gatePrdApproval .
 
 aig:lifecycleStep4 a aig:LifecycleStep ;
     rdfs:label "Draft feature docs" ;
@@ -490,7 +515,8 @@ aig:lifecycleStep4 a aig:LifecycleStep ;
     aig:produces "Feature Specification" ;
     aig:requiredSection "Objective" , "Scope" , "Requirements" , "Implementation Status" ;
     aig:work aig:DraftWork , aig:AdjudicateWork , aig:MechanicalCheckWork ;
-    aig:check aig:checkSourceInventory , aig:checkVendorTerms .
+    aig:check aig:checkSourceInventory , aig:checkVendorTerms ;
+    aig:gate aig:gateFeatureDocuments .
 
 aig:lifecycleStep6 a aig:LifecycleStep ;
     rdfs:label "Run the Shovel Ready audit until it passes" ;
@@ -507,7 +533,8 @@ aig:lifecycleStep7 a aig:LifecycleStep ;
     aig:storiesPer aig:Version ;
     aig:produces "Build Brief" ;
     aig:work aig:DraftWork , aig:AdjudicateWork , aig:MechanicalCheckWork ;
-    aig:check aig:checkBriefOwnership .
+    aig:check aig:checkBriefOwnership ;
+    aig:gate aig:gateBuildBrief .
 
 aig:checkSourceInventory
     rdfs:label "source-inventory" ;
@@ -538,3 +565,38 @@ aig:checkBriefOwnership
     rdfs:label "brief-ownership" ;
     rdfs:comment "A new or rebuilt build brief" ;
     aig:invocation "python3 strategy/tools/check-brief-ownership.py" .
+
+aig:gatePrdApproval
+    rdfs:label "PRD approval" ;
+    aig:decidedBy "A person" ;
+    aig:passedWhen "The person explicitly approves the document." ;
+    aig:failedWhen "The document is revised until approval-blocking questions are resolved." ;
+    aig:returnsTo aig:lifecycleStep2 .
+
+aig:gateFeatureDocuments
+    rdfs:label "Approval of the feature documents" ;
+    aig:decidedBy "A person" ;
+    aig:passedWhen "Every feature included in the build is approved." ;
+    aig:failedWhen "Blocking questions stay open, or the features do not fit together." ;
+    aig:returnsTo aig:lifecycleStep4 ;
+    aig:otherFailure aig:failurePrdGap .
+
+aig:failurePrdGap
+    aig:failedWhen "The PRD has a gap." ;
+    aig:returnsTo aig:lifecycleStep2 .
+
+aig:gateBuildBrief
+    rdfs:label "Approval of the build brief" ;
+    aig:decidedBy "A person" ;
+    aig:passedWhen "The human approves the build brief before any build agents launch." ;
+    aig:failedWhen "The person does not approve it." ;
+    aig:returnsTo aig:lifecycleStep7 ;
+    aig:otherFailure aig:failurePrdWrong , aig:failureFeatureDocumentWrong .
+
+aig:failurePrdWrong
+    aig:failedWhen "The PRD proves wrong. The audit runs again after its correction." ;
+    aig:returnsTo aig:lifecycleStep2 .
+
+aig:failureFeatureDocumentWrong
+    aig:failedWhen "A feature document proves wrong. The audit runs again after its correction." ;
+    aig:returnsTo aig:lifecycleStep4 .

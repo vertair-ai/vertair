@@ -40,6 +40,17 @@ CHECKS = {
                          "run during a pass; its output feeds that pass's findings, not one edit"),
     'brief-ownership': ('python3 strategy/tools/check-brief-ownership.py', 'A new or rebuilt build brief'),
 }
+# The three gates of Define, written out from the build brief's table: (name, passed, [(failed, returns to)]).
+GATES = {
+    2: ('PRD approval', 'The person explicitly approves the document.',
+        [('The document is revised until approval-blocking questions are resolved.', 2)]),
+    4: ('Approval of the feature documents', 'Every feature included in the build is approved.',
+        [('Blocking questions stay open, or the features do not fit together.', 4), ('The PRD has a gap.', 2)]),
+    7: ('Approval of the build brief', 'The human approves the build brief before any build agents launch.',
+        [('The person does not approve it.', 7),
+         ('The PRD proves wrong. The audit runs again after its correction.', 2),
+         ('A feature document proves wrong. The audit runs again after its correction.', 4)]),
+}
 # The six rows Core seeds as its valid types (Document Declarations REQ-08).
 CORE_SEEDED_TYPES = {'Major-version PRD', 'Feature Specification', 'Build Brief', 'Test Plan', 'Squash list',
                      'Doc-vs-Code Audit'}
@@ -70,9 +81,75 @@ def test_the_six_checks_are_each_declared_once_at_their_steps():
     assert declared.count('vendor-terms') == 2 and len(declared) == 7
 
 
-def test_vertairs_profile_loads_with_none_of_r1_to_r7_firing():
+def test_vertairs_profile_loads_with_none_of_r1_to_r8_firing():
     loaded = profile.load(profile.BUILT_IN)
     assert loaded.files == ('ontology.ttl', 'recognition.ttl', 'shapes.ttl', 'standard-terms.ttl')
+
+
+# --- The gates of Define (requirements R19 to R22, acceptance A8) ---------------------
+
+def _gate_summary(gate):
+    return (gate['name'], gate['decidedBy'], gate['passed'],
+            [(f['text'], f['returnsTo']['order']) for f in gate['failures']])
+
+
+def test_steps_2_4_and_7_each_have_their_one_gate_and_the_others_none():
+    steps = {s['order']: s for s in read_view(Client())['steps']}
+    for order, step in steps.items():
+        if order not in GATES:
+            assert step['gates'] == [], order
+            continue
+        name, passed, failures = GATES[order]
+        assert [_gate_summary(g) for g in step['gates']] == [(name, 'A person', passed, failures)]
+        for failure in step['gates'][0]['failures']:
+            target = steps[failure['returnsTo']['order']]
+            assert failure['returnsTo'] == {'iri': target['iri'], 'order': target['order'], 'label': target['label']}
+            assert failure['words'] == f"Returns to {target['label']}."
+
+
+def test_each_return_of_the_shipped_profile_names_a_declared_step_and_the_gates_have_1_2_and_3_failures():
+    from semantics.vocabulary import LIFECYCLE_RETURNS_TO, LIFECYCLE_STEP, RDF_TYPE
+    triples = profile.load(profile.BUILT_IN).triples
+    declared = {t.subject for t in triples if t.predicate == RDF_TYPE and t.object == LIFECYCLE_STEP}
+    returns = [t.object for t in triples if t.predicate == LIFECYCLE_RETURNS_TO]
+    assert len(returns) == 6 and set(returns) <= declared
+    gates = [g for s in read_view(Client())['steps'] for g in s['gates']]
+    assert [len(g['failures']) for g in gates] == [1, 2, 3]
+
+
+def test_a_gate_returning_to_an_unknown_step_is_left_out_and_every_step_is_answered(tmp_path, monkeypatch):
+    steps = read_view(serve(monkeypatch, fixture_profile(tmp_path, 'gate_unknown_return')))['steps']
+    assert [(s['label'], s['gates']) for s in steps] == [('First', []), ('Second', [])]
+
+
+def test_a_changed_failure_text_or_return_step_changes_the_answer(tmp_path, monkeypatch):
+    text_copy = built_in_copy(tmp_path, 'text')
+    path = text_copy / 'ontology.ttl'
+    path.write_text(path.read_text().replace('"The PRD has a gap."', '"The PRD misses a part."'))
+    step = {s['order']: s for s in read_view(serve(monkeypatch, text_copy))['steps']}[4]
+    assert step['gates'][0]['failures'][1]['text'] == 'The PRD misses a part.'
+
+    return_copy = built_in_copy(tmp_path, 'return')
+    path = return_copy / 'ontology.ttl'
+    old = '    aig:failedWhen "The PRD has a gap." ;\n    aig:returnsTo aig:lifecycleStep2 .'
+    assert old in path.read_text()
+    path.write_text(path.read_text().replace(old, old.replace('lifecycleStep2', 'lifecycleStep1')))
+    failure = {s['order']: s for s in read_view(serve(monkeypatch, return_copy))['steps']}[4]['gates'][0]['failures'][1]
+    assert failure['returnsTo']['order'] == 1
+    assert failure['words'] == 'Returns to Start from a prompt or roadmap item.'
+
+
+def test_a_further_failure_without_its_return_step_is_refused_by_r8(tmp_path):
+    directory = built_in_copy(tmp_path)
+    path = directory / 'ontology.ttl'
+    old = '    aig:failedWhen "The PRD has a gap." ;\n    aig:returnsTo aig:lifecycleStep2 .'
+    assert old in path.read_text()
+    path.write_text(path.read_text().replace(old, '    aig:failedWhen "The PRD has a gap." .'))
+    with pytest.raises(profile.ProfileRefused) as caught:
+        profile.load(directory)
+    problems = caught.value.problems
+    assert [p.construct.split()[0] for p in problems] == ['R8'], problems
+    assert problems[0].file == 'ontology.ttl' and 'aig:returnsTo' in problems[0].reason
 
 
 # --- REQ-01: no second location -----------------------------------------------------
@@ -135,6 +212,7 @@ REFUSED = [
     ('r5_empty_model', 'R5', 'empty string'),
     ('r6_invocation_on_step', 'R6', 'not of a step'),
     ('r7_blank_step', 'R7', 'blank node'),
+    ('r8_gate_without_failure', 'R8', 'has no failure'),
 ]
 
 
@@ -167,6 +245,8 @@ def _lifecycle_with(tmp_path, body):
 
 
 STEP = 'aig:s a aig:LifecycleStep ; aig:order 1 ; aig:storiesPer aig:Version'
+GATE = 'aig:g rdfs:label "G" ; aig:decidedBy "A person" ; aig:passedWhen "P" ; aig:failedWhen "F" ; aig:returnsTo aig:s'
+GATED = f'{STEP} ; aig:gate aig:g .\n'
 
 
 @pytest.mark.parametrize('body, rule', [
@@ -195,11 +275,47 @@ STEP = 'aig:s a aig:LifecycleStep ; aig:order 1 ; aig:storiesPer aig:Version'
     (f'{STEP} ; aig:model "a" , "b" .', 'R6'),
     (f'{STEP} ; aig:check "lint" ; aig:work aig:MechanicalCheckWork .', 'R6'),
     ('aig:t aig:invocation 4 .', 'R6'),
+    # R6: a gate on a subject that is no step, or a literal as a step's gate
+    ('aig:t aig:gate aig:g .', 'R6'),
+    (f'{STEP} ; aig:gate "G" .', 'R6'),
+    # R8: a gate without its name or one of its four properties, with two values or an empty string for one
+    (GATED + 'aig:g aig:decidedBy "A person" ; aig:passedWhen "P" ; aig:failedWhen "F" ; aig:returnsTo aig:s .',
+     'R8'),
+    (GATED + 'aig:g rdfs:label "G" ; aig:passedWhen "P" ; aig:failedWhen "F" ; aig:returnsTo aig:s .', 'R8'),
+    (GATED + 'aig:g rdfs:label "G" ; aig:decidedBy "A person" ; aig:failedWhen "F" ; aig:returnsTo aig:s .', 'R8'),
+    (GATED + 'aig:g rdfs:label "G" ; aig:decidedBy "A person" ; aig:passedWhen "P" ; aig:returnsTo aig:s .', 'R8'),
+    (GATED + 'aig:g rdfs:label "G" ; aig:decidedBy "A person" ; aig:passedWhen "P" ; aig:failedWhen "F" .', 'R8'),
+    (GATED + f'{GATE} ; aig:decidedBy "Another person" .', 'R8'),
+    (GATED + f'{GATE} ; aig:returnsTo aig:t .', 'R8'),
+    (GATED + 'aig:g rdfs:label "G" ; aig:decidedBy "" ; aig:passedWhen "P" ; aig:failedWhen "F" ; '
+     'aig:returnsTo aig:s .', 'R8'),
+    # R8: a literal as a return step or a further failure
+    (GATED + 'aig:g rdfs:label "G" ; aig:decidedBy "A" ; aig:passedWhen "P" ; aig:failedWhen "F" ; aig:returnsTo "s" .',
+     'R8'),
+    (GATED + f'{GATE} ; aig:otherFailure "f" .', 'R8'),
+    # R8: a further failure without its text or its return step, or with two texts
+    (GATED + f'{GATE} ; aig:otherFailure aig:f .\naig:f aig:returnsTo aig:s .', 'R8'),
+    (GATED + f'{GATE} ; aig:otherFailure aig:f .\naig:f aig:failedWhen "F2" .', 'R8'),
+    (GATED + f'{GATE} ; aig:otherFailure aig:f .\naig:f aig:failedWhen "F2" , "F3" ; aig:returnsTo aig:s .', 'R8'),
+    # R8: a gate property on a step or on a named check
+    (f'{STEP} ; aig:failedWhen "F" .', 'R8'),
+    (f'{STEP} ; aig:check aig:c ; aig:work aig:MechanicalCheckWork .\naig:c aig:invocation "x" ; aig:returnsTo aig:s .',
+     'R8'),
 ])
 def test_each_breach_is_refused_under_the_rule_that_names_it(tmp_path, body, rule):
     with pytest.raises(profile.ProfileRefused) as caught:
         profile.load(_lifecycle_with(tmp_path, body))
     assert rule in {p.construct.split()[0] for p in caught.value.problems}, caught.value.problems
+
+
+@pytest.mark.parametrize('body', [
+    # A complete gate and a complete further failure that nothing names: no read shows them.
+    f'{STEP} .\n{GATE} .\naig:f aig:failedWhen "F2" ; aig:returnsTo aig:s .',
+    # A return to a step that does not exist: the profile loads, and the read leaves the gate out.
+    f'{GATED}{GATE} ; aig:otherFailure aig:f .\naig:f aig:failedWhen "F2" ; aig:returnsTo aig:gone .',
+])
+def test_an_unnamed_gate_and_a_return_to_an_unknown_step_are_no_refusal(tmp_path, body):
+    profile.load(_lifecycle_with(tmp_path, body))
 
 
 def test_a_step_with_document_stories_and_no_produced_type_is_refused(tmp_path):
@@ -222,9 +338,13 @@ def test_a_removed_step_and_a_renamed_label_change_only_the_view(tmp_path, monke
     renamed = {s['order']: s for s in after}[2]
     assert renamed['label'] == 'Write the PRD' and renamed['iri'] == 'urn:vertair:ontology:lifecycleStep2'
     unchanged = {s['order']: s for s in before}
+    without_gates = (lambda step: {k: v for k, v in step.items() if k != 'gates'})
     for step in after:
         if step['order'] != 2:
-            assert step == unchanged[step['order']]
+            assert without_gates(step) == without_gates(unchanged[step['order']])
+    # A failure of the build brief's gate returns to the removed step 4, so the read leaves that gate out.
+    assert {s['order']: s for s in after}[7]['gates'] == []
+    assert [f['words'] for f in renamed['gates'][0]['failures']] == ['Returns to Write the PRD.']
 
 
 # --- REQ-10: the lifecycle changes only with Vertair's profile -----------------------------
