@@ -4,7 +4,8 @@ A person's decision calls through the library API (Decision Card):
   GET  /api/decisions              the open decisions, or all of them (REQ-01)
   POST /api/decisions              put a decision (REQ-09), which may name
                                    the item it affects (Decision Affects
-                                   REQ-01, REQ-02)
+                                   REQ-01, REQ-02) and the documents it is
+                                   about (Documents by Status REQ-09)
   GET  /api/decisions/<id>         one decision, open or closed (REQ-01)
   POST /api/decisions/<id>/answer  answer it, or relay the answer its User
                                    Assignee gave in chat (REQ-06, REQ-08,
@@ -28,6 +29,7 @@ the write or refuses it, and never forwards it.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import uuid
 
@@ -36,13 +38,15 @@ from django.db.models import F, Func, TextField, Value
 from django.http import JsonResponse
 from django.urls.converters import UUIDConverter
 
+from artifacts.models import SOURCE_GIT, Artifact
 from workitems import readstore, status_vocabulary, store, write_gate
 from workitems.models import (
-    DecisionOption, DecisionWorkItem, ProjectStatusConfig, WorkItem, WorkItemComment, WorkItemHistory, WorkItemLink,
+    DecisionOption, DecisionWorkItem, ProjectStatusConfig, WorkItem, WorkItemArtifactLink, WorkItemComment,
+    WorkItemHistory, WorkItemLink,
 )
 from workitems.serializers import serialize_comment
 
-from . import decision_state
+from . import decision_state, documents, gitrepo
 from .views import _is_storable, _json_object, library_view
 from .work_items import library_work_items
 
@@ -58,7 +62,10 @@ ANSWER_KEYS = {'option', 'own', 'reason', 'relay'}
 # as "2 containers at most" from being read as option 2.
 OWN_ANSWER_START = 'Own answer: '
 PUT_TEXTS = ('project', 'assignee', 'question', 'block')
-PUT_KEYS = {'id', 'rePresents', 'affects', *PUT_TEXTS}
+PUT_KEYS = {'id', 'rePresents', 'affects', 'documents', *PUT_TEXTS}
+# Documents by Status REQ-09: the most documents that the key names. Copied
+# links are not counted.
+DOCUMENTS_LIMIT = 20
 PUT_PERMISSION = 'workitems.add_workitem'
 RECORD_AGENT = 'pm-adjudicating-agent'
 # Decision Affects REQ-01: the link types from a decision to the item it
@@ -99,6 +106,45 @@ def _body(request, keys: set[str]) -> dict:
     if unknown:
         raise _malformed(f'The request has unknown keys: {unknown}.')
     return body
+
+
+# ------------------------------------------------------ the checks of a document
+
+def located_document(artifact: Artifact | None) -> tuple[documents.Document, gitrepo.Repo, str] | None:
+    """The document of a git-portion record at its present path, its
+    repository and its path inside it; or None when the record is not a file
+    path in a library repository with a working tree."""
+    if artifact is None or artifact.source != SOURCE_GIT:
+        return None
+    parts = gitrepo.split_record_path(artifact.path)
+    if parts is None:
+        return None
+    try:
+        repo = gitrepo.Repo(parts[0])
+        relative = gitrepo.clean_relative_path(parts[1])
+        document = documents.resolve(str(artifact.id))
+    except (gitrepo.BadPath, documents.DocumentError):
+        return None
+    if not repo.exists():
+        return None
+    return document, repo, relative
+
+
+def checked_document(document_id: str, project: str) -> tuple[Artifact, documents.Document, gitrepo.Repo, str]:
+    """The two checks of a document that an approval (Decision and Approval
+    Types REQ-05) and a decision (Documents by Status REQ-09) share, in this
+    order: the document is in a library repository, and that repository is
+    the one of ``project``. Returns the record, its document, its repository
+    and its path inside it."""
+    artifact = Artifact.objects.filter(pk=document_id).first()
+    located = located_document(artifact)
+    if located is None:
+        raise Refused(400, 'UNKNOWN_DOCUMENT', f'The document {document_id} is not in the library.')
+    document, repo, relative = located
+    if repo.name != project:
+        raise Refused(400, 'DOCUMENT_IN_ANOTHER_PROJECT',
+                      f'The document {document_id} belongs to the project {repo.name}, not to {project}.')
+    return artifact, document, repo, relative
 
 
 # -------------------------------------------------------------------- reads
@@ -152,6 +198,22 @@ def _affects(ids) -> dict:
     return affects
 
 
+def _document_name(artifact: Artifact) -> str:
+    """The original filename, else the last part of the path."""
+    return artifact.original_filename or posixpath.basename(artifact.path or '')
+
+
+def _documents(ids) -> dict:
+    """Documents by Status REQ-09: each decision's linked documents, in the
+    order of the links. One query."""
+    linked = {}
+    for link in (WorkItemArtifactLink.objects.filter(work_item_id__in=ids).select_related('artifact')
+                 .order_by('position', 'id')):
+        linked.setdefault(link.work_item_id, []).append(
+            {'id': str(link.artifact_id), 'name': _document_name(link.artifact)})
+    return linked
+
+
 def _decision_bodies(items: list[WorkItem]) -> list[dict]:
     """Each decision as REQ-01 returns it. The number of queries is the same
     for any number of decisions."""
@@ -175,6 +237,7 @@ def _decision_bodies(items: list[WorkItem]) -> list[dict]:
     re_presenters = _re_presenters(ids)
     records = _records(ids)
     affects = _affects(ids)
+    linked_documents = _documents(ids)
     custom_statuses = {}
     for row in ProjectStatusConfig.objects.filter(project__in={task.project for task in task_of.values()}):
         custom_statuses.setdefault(row.project, []).append(row)
@@ -211,6 +274,7 @@ def _decision_bodies(items: list[WorkItem]) -> list[dict]:
             'record': record,
             'rePresentedBy': re_presenter and str(re_presenter),
             'affects': affects.get(item.id, []),
+            'documents': linked_documents.get(item.id, []),
         })
     return bodies
 
@@ -418,10 +482,26 @@ def _affects_body(affects) -> dict:
     return {'id': item_id.lower(), 'link': link}
 
 
+def _documents_body(value) -> list[str]:
+    """Documents by Status REQ-09: 1 to 20 document ids, each named once, in
+    the order given."""
+    if not isinstance(value, list) or not 1 <= len(value) <= DOCUMENTS_LIMIT:
+        raise _malformed(f'The key documents must be a list of 1 to {DOCUMENTS_LIMIT} document ids.')
+    ids = []
+    for entry in value:
+        if not isinstance(entry, str) or not re.fullmatch(UUIDConverter.regex, entry.lower()):
+            raise _malformed('Each entry of the key documents must be a UUID.')
+        ids.append(entry.lower())
+    if len(set(ids)) != len(ids):
+        raise _malformed('The key documents names a document twice.')
+    return ids
+
+
 def _put_body(request, caller) -> dict:
     body = _body(request, PUT_KEYS)
     put = {'id': _uuid(body, 'id'), 'rePresents': _uuid(body, 'rePresents') if 'rePresents' in body else None,
-           'affects': _affects_body(body['affects']) if 'affects' in body else None}
+           'affects': _affects_body(body['affects']) if 'affects' in body else None,
+           'documents': _documents_body(body['documents']) if 'documents' in body else None}
     for key in PUT_TEXTS:
         value = body.get(key)
         if not isinstance(value, str) or not value.strip() or not _is_storable(value):
@@ -459,7 +539,7 @@ def _repeated(put: dict, caller) -> JsonResponse | None:
                       .order_by('occurred_at').values_list('new_value', flat=True).first())
     same = ((_put_by(item.id), item.project, first_assignee, item.display_name, item.description)
             == (caller.username, put['project'], put['assignee'], put['question'], _description(put))
-            and _same_affects(put, item.id))
+            and _same_affects(put, item.id) and _same_documents(put, item.id))
     body = _decision_body(item.id) if same else None
     if body is None:
         raise Refused(409, 'DECISION_EXISTS', 'This id already belongs to a different decision or work item.')
@@ -477,6 +557,33 @@ def _same_affects(put: dict, decision_id) -> bool:
     if put['rePresents'] is not None:
         return True  # REQ-02 chose the links.
     return not WorkItemLink.objects.filter(from_work_item_id=decision_id, link_type__in=AFFECTS_LINKS).exists()
+
+
+def _same_documents(put: dict, decision_id) -> bool:
+    """Documents by Status REQ-09: whether the stored documents agree with a
+    repeated put. ``documents`` is compared as a set."""
+    stored = WorkItemArtifactLink.objects.filter(work_item_id=decision_id)
+    if put['documents'] is not None:
+        return {str(one) for one in stored.values_list('artifact_id', flat=True)} == set(put['documents'])
+    if put['rePresents'] is not None:
+        return True  # The earlier decision chose the documents.
+    return not stored.exists()
+
+
+def _documents_to_link(put: dict) -> list[str]:
+    """Documents by Status REQ-09: the documents that the put names, else,
+    for a put with ``rePresents``, the earlier decision's, in the order of
+    its links. Each passes the two checks of a document."""
+    if put['documents'] is not None:
+        ids = put['documents']
+    elif put['rePresents'] is not None:
+        ids = [str(one) for one in WorkItemArtifactLink.objects.filter(work_item_id=put['rePresents'])
+               .order_by('position', 'id').values_list('artifact_id', flat=True)]
+    else:
+        ids = []
+    for document_id in ids:
+        checked_document(document_id, put['project'])
+    return ids
 
 
 def _check_affects(put: dict) -> None:
@@ -529,14 +636,23 @@ def _check_re_presents(earlier_id: str, caller) -> None:
         raise Refused(409, 'NOT_ANSWERED_YET', 'The decision to re-present has had no answer yet.')
 
 
-def _create(put: dict, caller, links: list[tuple[str, str]]) -> None:
-    """What the gateway creates when an agent puts a decision, then the
-    links to the items it affects."""
+def _create(put: dict, caller, links: list[tuple[str, str]], document_ids: list[str]) -> None:
+    """What the gateway creates when an agent puts a decision, with the
+    documents it is about as its artifact links, then the links to the items
+    it affects."""
     write = {'actor': caller.username, 'origin': write_gate.Origins.ADMIN_UI}
-    store.create_work_item({
+    decision = {
         'id': put['id'], 'project': put['project'], 'type': 'task', 'status': 'ready',
         'displayName': put['question'], 'assigneeUser': put['assignee'], 'description': _description(put),
-    }, **write)
+    }
+    if document_ids:
+        decision['artifactLinks'] = document_ids
+    try:
+        store.create_work_item(decision, **write)
+    except store.UnresolvedArtifactError as err:
+        # A document removed after its checks.
+        raise Refused(400, 'UNKNOWN_DOCUMENT', f'A document could not be linked, because it no longer exists: '
+                                               f'{err}.') from err
     task_id = str(uuid.uuid4())
     store.create_work_item({
         'id': task_id, 'project': put['project'], 'type': 'task', 'status': 'proposed',
@@ -564,7 +680,8 @@ def _put(request, caller) -> JsonResponse:
                 links = [(put['affects']['id'], put['affects']['link'])]
             else:
                 links = _links_to_copy(put)
-            _create(put, caller, links)
+            document_ids = _documents_to_link(put)
+            _create(put, caller, links, document_ids)
             return JsonResponse(_decision_body(put['id']), status=201)
     except store.AssignmentRejectedError as err:
         raise Refused(400, err.result['code'], str(err)) from err

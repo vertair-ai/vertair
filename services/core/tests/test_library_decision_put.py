@@ -1,5 +1,6 @@
 """
-Decision Card REQ-09 and Decision Affects REQ-01 and REQ-02:
+Decision Card REQ-09, Decision Affects REQ-01 and REQ-02, and the documents of
+a decision in Documents by Status REQ-09:
 ``POST /api/decisions`` through Core's real HTTP routes,
 session middleware and CSRF check, against the real assignment check and write
 gate, and, for the put that arrives twice at once, two real database
@@ -17,8 +18,10 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.test import Client
 
+from artifacts.models import SOURCE_GIT, Artifact
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
+from tests.test_library_approvals import import_into
 from tests.test_library_decisions import listed, read_decision
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status, status_of
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
@@ -26,7 +29,7 @@ from tests.test_v82_audit_story_support import ADJUDICATING, BARE_PROJECT, DRAFT
 from workitems import project_config, registry, store
 from workitems.command_consumer import handle_command
 from workitems.envelope import Kind, build_envelope
-from workitems.models import WorkItem, WorkItemHistory, WorkItemLink
+from workitems.models import WorkItem, WorkItemArtifactLink, WorkItemHistory, WorkItemLink
 
 __all__ = ['lib', 'committed_lib', 'permissive_jira']
 
@@ -755,3 +758,230 @@ def test_affects_req02_a_put_again_for_another_project_of_a_decision_with_no_lin
     store.append_comment(earlier, 'alice', '1')
     later = put_decision(session, rePresents=earlier, project=SECOND_PROJECT)
     assert affects_links(later) == []
+
+
+# ------------------------------------------------- Documents by Status REQ-09
+
+def library_documents(env, count: int = 3) -> list[str]:
+    """Documents in the library repository of the project, by id."""
+    docs = import_into(env, {f'd{number}.md': f'# D{number}\n'.encode() for number in range(count)})
+    return [str(docs[f'strategy/d{number}.md'].id) for number in range(count)]
+
+
+def document_links(decision_id: str) -> list[str]:
+    return [str(one) for one in WorkItemArtifactLink.objects.filter(work_item_id=decision_id)
+            .order_by('position', 'id').values_list('artifact_id', flat=True)]
+
+
+def all_counts() -> tuple[int, int, int]:
+    return WorkItem.all_objects.count(), WorkItemLink.objects.count(), WorkItemArtifactLink.objects.count()
+
+
+def test_documents_req09_a_put_with_two_documents_links_them_in_the_order_given(lib, pm_agents):
+    alice, session = person(), manager()
+    first, second, _ = library_documents(lib)
+    body = put_body(documents=[second, first.upper()])
+
+    response = put(session, body)
+
+    assert response.status_code == 201, response.content
+    assert all_counts() == (2, 1, 2)
+    assert document_links(body['id']) == [second, first]
+    assert [one['id'] for one in response.json()['documents']] == [second, first]
+    assert [one['name'] for one in read_decision(alice, body['id'])['documents']] == ['d1.md', 'd0.md']
+
+
+def test_documents_req09_a_put_can_have_both_affects_and_documents(lib, pm_agents):
+    person()
+    session = manager()
+    [document] = library_documents(lib, 1)
+    affected = new_item()
+    decision = put_decision(session, affects={'id': affected}, documents=[document])
+    assert document_links(decision) == [document]
+    assert WorkItemLink.objects.filter(from_work_item_id=decision, to_work_item_id=affected).exists()
+
+
+def test_documents_req09_a_put_without_the_key_and_without_re_presents_behaves_as_before(lib, pm_agents):
+    alice, session = person(), manager()
+    library_documents(lib, 1)
+    decision = put_decision(session)
+    assert all_counts() == (2, 1, 0)
+    assert read_decision(alice, decision)['documents'] == []
+
+
+@pytest.mark.parametrize('documents', [
+    None, 'x', {}, [], [7], ['malformed'], [uuid.uuid4().hex], [None],
+    [str(uuid.uuid4()) for _ in range(21)],
+])
+def test_documents_req09_a_malformed_documents_key_answers_400(lib, pm_agents, documents):
+    person()
+    refused(put(manager(), put_body(documents=documents)), 400, 'INVALID_REQUEST')
+    assert all_counts() == (0, 0, 0)
+
+
+def test_documents_req09_a_document_named_twice_answers_400(lib, pm_agents):
+    person()
+    [document] = library_documents(lib, 1)
+    before = all_counts()
+    refused(put(manager(), put_body(documents=[document, document.upper()])), 400, 'INVALID_REQUEST')
+    assert all_counts() == before
+
+
+def test_documents_req09_twenty_documents_are_accepted(lib, pm_agents):
+    person()
+    documents = library_documents(lib, 20)
+    decision = put_decision(manager(), documents=documents)
+    assert document_links(decision) == documents
+
+
+def test_documents_req09_a_document_not_in_a_library_repository_answers_400(lib, pm_agents):
+    person()
+    session = manager()
+    [known] = library_documents(lib, 1)
+    uploaded = Artifact.objects.create(file='uploads/plain.md', original_filename='plain.md', uploaded_by='x')
+    outside = Artifact.objects.create(file='elsewhere/x.md', original_filename='', uploaded_by='x',
+                                      source=SOURCE_GIT)
+    no_repo = Artifact.objects.create(file='git/no-such-repo/strategy/x.md', original_filename='', uploaded_by='x',
+                                      source=SOURCE_GIT)
+    before = all_counts()
+    for document in (str(uuid.uuid4()), str(uploaded.id), str(outside.id), str(no_repo.id)):
+        message = refused(put(session, put_body(documents=[known, document])), 400, 'UNKNOWN_DOCUMENT')
+        assert message == f'The document {document} is not in the library.'
+    assert all_counts() == before
+
+
+def test_documents_req09_a_document_in_another_projects_repository_answers_400(lib, pm_agents):
+    person()
+    [known] = library_documents(lib, 1)
+    other = str(import_into(lib, {'x.md': b'# X\n'}, repo='library')['strategy/x.md'].id)
+    before = all_counts()
+    message = refused(put(manager(), put_body(documents=[known, other])), 400, 'DOCUMENT_IN_ANOTHER_PROJECT')
+    assert message == f'The document {other} belongs to the project library, not to {PROJECT}.'
+    assert all_counts() == before
+
+
+def test_documents_req09_a_repeat_compares_the_documents_as_a_set(lib, pm_agents):
+    person()
+    session = manager()
+    first, second, third = library_documents(lib)
+    body = put_body(documents=[first, second])
+    created = put(session, body)
+    before = all_counts()
+
+    again = put(session, body)
+    reordered = put(session, {**body, 'documents': [second, first]})
+
+    assert (created.status_code, again.status_code, reordered.status_code) == (201, 200, 200)
+    assert again.json() == created.json() == reordered.json()
+    assert all_counts() == before
+    for documents in ([first], [first, second, third], [first, third], ...):
+        refused(put(session, put_body(**{**body, 'documents': documents})), 409, 'DECISION_EXISTS')
+    assert all_counts() == before
+    assert document_links(body['id']) == [first, second]
+
+
+def test_documents_req09_a_repeat_without_documents_of_a_decision_with_none_is_a_repeat(lib, pm_agents):
+    person()
+    session = manager()
+    [document] = library_documents(lib, 1)
+    body = put_body()
+    put(session, body)
+    assert put(session, body).status_code == 200
+    refused(put(session, {**body, 'documents': [document]}), 409, 'DECISION_EXISTS')
+
+
+def test_documents_req09_a_put_again_without_documents_copies_the_earlier_links(lib, pm_agents):
+    alice, session = person(), manager()
+    first, second, _ = library_documents(lib)
+    earlier = put_decision(session, documents=[second, first])
+    store.append_comment(earlier, 'alice', '1')
+
+    later = put_decision(session, rePresents=earlier)
+
+    assert document_links(later) == [second, first]
+    assert [one['id'] for one in read_decision(alice, later)['documents']] == [second, first]
+
+
+def test_documents_req09_a_put_again_with_documents_gets_only_those(lib, pm_agents):
+    person()
+    session = manager()
+    first, second, third = library_documents(lib)
+    earlier = put_decision(session, documents=[first, second])
+    store.append_comment(earlier, 'alice', '1')
+    later = put_decision(session, rePresents=earlier, documents=[third])
+    assert document_links(later) == [third]
+
+
+def test_documents_req09_copied_links_are_not_held_to_the_limit_of_twenty(lib, pm_agents):
+    person()
+    session = manager()
+    documents = library_documents(lib, 21)
+    earlier = put_decision(session)
+    for document in documents:
+        store.add_artifact_link(earlier, document, actor='an-admin')
+    store.append_comment(earlier, 'alice', '1')
+    later = put_decision(session, rePresents=earlier)
+    assert document_links(later) == documents
+
+
+def test_documents_req09_a_repeat_with_re_presents_and_no_documents_answers_200_whatever_the_links(lib, pm_agents):
+    person()
+    session = manager()
+    first, second, _ = library_documents(lib)
+    earlier = put_decision(session, documents=[first])
+    store.append_comment(earlier, 'alice', '1')
+    body = put_body(rePresents=earlier)
+    put(session, body)
+    store.add_artifact_link(body['id'], second, actor='an-admin')
+    assert put(session, body).status_code == 200
+
+
+def test_documents_req09_a_put_again_whose_earlier_document_is_not_in_the_library_answers_400(lib, pm_agents):
+    person()
+    session = manager()
+    [document] = library_documents(lib, 1)
+    uploaded = Artifact.objects.create(file='uploads/plain.md', original_filename='plain.md', uploaded_by='x')
+    earlier = put_decision(session)
+    store.add_artifact_link(earlier, str(uploaded.id), actor='an-admin')
+    store.append_comment(earlier, 'alice', '1')
+    before = all_counts()
+
+    message = refused(put(session, put_body(rePresents=earlier)), 400, 'UNKNOWN_DOCUMENT')
+
+    assert message == f'The document {uploaded.id} is not in the library.'
+    assert all_counts() == before
+    later = put_decision(session, rePresents=earlier, documents=[document])
+    assert document_links(later) == [document]
+
+
+def test_documents_req09_a_put_again_whose_earlier_document_is_in_another_project_answers_400(lib, pm_agents):
+    person()
+    session = manager()
+    other = str(import_into(lib, {'x.md': b'# X\n'}, repo='library')['strategy/x.md'].id)
+    earlier = put_decision(session)
+    store.add_artifact_link(earlier, other, actor='an-admin')
+    store.append_comment(earlier, 'alice', '1')
+    before = all_counts()
+    refused(put(session, put_body(rePresents=earlier)), 400, 'DOCUMENT_IN_ANOTHER_PROJECT')
+    assert all_counts() == before
+
+
+def test_documents_req09_a_failure_at_the_second_artifact_link_leaves_no_work_item(lib, pm_agents, monkeypatch):
+    person()
+    session = manager()
+    documents = library_documents(lib, 2)
+    real, calls = store._add_artifact_link, []
+
+    def failing(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 2:
+            raise RuntimeError('injected')
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, '_add_artifact_link', failing)
+    body = put_body(documents=documents)
+    session.raise_request_exception = False
+    assert put(session, body).status_code == 500
+    assert len(calls) == 2
+    assert all_counts() == (0, 0, 0)
+    assert not WorkItem.all_objects.filter(pk=body['id']).exists()

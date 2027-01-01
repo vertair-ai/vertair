@@ -30,7 +30,7 @@ from django.db import transaction
 from django.http import JsonResponse
 from django.urls.converters import UUIDConverter
 
-from artifacts.models import SOURCE_GIT, Artifact
+from artifacts.models import Artifact
 from workitems import approvals as approval_writes
 from workitems import project_config, status_vocabulary, store, write_gate
 from workitems.models import WorkItem, WorkItemApproval, WorkItemHistory
@@ -71,22 +71,9 @@ def main_bytes(repo: gitrepo.Repo, relative: str) -> bytes | None:
 
 def _located(artifact: Artifact | None) -> tuple[documents.Document, gitrepo.Repo, str] | None:
     """The document of a git-portion record at its present path, its
-    repository and its path inside it; or None when the record is not a file
-    path in a library repository with a working tree."""
-    if artifact is None or artifact.source != SOURCE_GIT:
-        return None
-    parts = gitrepo.split_record_path(artifact.path)
-    if parts is None:
-        return None
-    try:
-        repo = gitrepo.Repo(parts[0])
-        relative = gitrepo.clean_relative_path(parts[1])
-        document = documents.resolve(str(artifact.id))
-    except (gitrepo.BadPath, documents.DocumentError):
-        return None
-    if not repo.exists():
-        return None
-    return document, repo, relative
+    repository and its path inside it; or None
+    (``decisions.located_document``)."""
+    return decisions.located_document(artifact)
 
 
 def version(artifact: Artifact) -> tuple[str, str] | None:
@@ -183,16 +170,9 @@ def _repeat(values: dict, caller: str) -> WorkItem | None:
 def _merged_version(values: dict) -> tuple[str, str, str]:
     """The checks of the document, in the order of REQ-05's table. Returns
     the document's path in the library, its commit and its SHA-256."""
-    document_id = values['document']
-    artifact = Artifact.objects.filter(pk=document_id).first()
-    located = _located(artifact)
-    if located is None:
-        raise decisions.Refused(400, 'UNKNOWN_DOCUMENT', f'The document {document_id} is not in the library.')
-    _document, repo, relative = located
-    if repo.name != values['project']:
-        raise decisions.Refused(
-            400, 'DOCUMENT_IN_ANOTHER_PROJECT',
-            f'The document {document_id} belongs to the project {repo.name}, not to {values["project"]}.')
+    # ``UNKNOWN_DOCUMENT`` and ``DOCUMENT_IN_ANOTHER_PROJECT``, which a
+    # decision's put shares (Documents by Status REQ-09).
+    artifact, _document, repo, relative = decisions.checked_document(values['document'], values['project'])
     present = version(artifact)
     if present is None:
         raise decisions.Refused(409, 'DOCUMENT_NOT_MERGED', 'The document has changes that are not merged. '
