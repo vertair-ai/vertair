@@ -245,6 +245,11 @@ def _unmerged(client: Client) -> int:
     return repo['unmerged']
 
 
+def _unmerged_documents(client: Client) -> tuple[list, int]:
+    (repo,) = client.get('/api/documents').json()['git']
+    return repo['unmergedDocuments'], repo['unmerged']
+
+
 def _save(client, ref, content):
     etag = read(client, ref)['ETag']
     response = save(client, ref, content, etag, token=csrf(client))
@@ -356,7 +361,91 @@ def test_req05_only_the_listed_keys_are_added(lib):
     client = person()
     body = client.get('/api/documents').json()
     (repo,) = body['git']
-    assert set(repo) == {'repo', 'tree', 'unmerged'}
+    assert set(repo) == {'repo', 'tree', 'unmerged', 'unmergedDocuments'}
     assert set(body) == {'git', 'artifacts'}
     entries = _entries(client)
     assert set(entries[git_ref('strategy/spec.md')]) == {'name', 'type', 'ref', 'id', 'documentType', 'status'}
+
+
+# ------------------------------------------- REQ-19: the unmerged documents
+
+def test_req19_added_changed_and_removed_each_carry_their_word_sorted_and_counted(lib):
+    _imported(lib)
+    strategy = lib.tree / 'strategy'
+    (strategy / 'spec.md').write_bytes(b'changed\n')
+    (strategy / 'other.md').unlink()
+    (strategy / 'brand-new.md').write_bytes(b'added\n')
+    documents, unmerged = _unmerged_documents(person())
+    assert documents == [
+        {'path': git_ref('strategy/brand-new.md'), 'change': 'added'},
+        {'path': git_ref('strategy/other.md'), 'change': 'removed'},
+        {'path': git_ref('strategy/spec.md'), 'change': 'changed'},
+    ]
+    assert unmerged == 3
+
+
+def test_req19_a_file_added_in_a_new_folder_is_listed_by_its_full_path(lib):
+    _imported(lib)
+    (lib.tree / 'strategy' / 'notes' / 'extra').mkdir()
+    (lib.tree / 'strategy' / 'notes' / 'extra' / 'deep.md').write_bytes(b'deep\n')
+    documents, unmerged = _unmerged_documents(person())
+    assert documents == [{'path': git_ref('strategy/notes/extra/deep.md'), 'change': 'added'}]
+    assert unmerged == 1
+
+
+def test_req19_a_rename_is_one_removed_and_one_added_entry(lib):
+    _imported(lib)
+    (lib.tree / 'strategy' / 'spec.md').rename(lib.tree / 'strategy' / 'renamed.md')
+    documents, unmerged = _unmerged_documents(person())
+    assert documents == [
+        {'path': git_ref('strategy/renamed.md'), 'change': 'added'},
+        {'path': git_ref('strategy/spec.md'), 'change': 'removed'},
+    ]
+    assert unmerged == 2
+
+
+def test_req19_a_path_removed_from_the_index_and_present_on_disk_is_changed(lib):
+    _imported(lib)
+    git(lib.tree, 'rm', '-q', '--cached', 'strategy/spec.md')
+    assert (lib.tree / 'strategy' / 'spec.md').exists()
+    documents, unmerged = _unmerged_documents(person())
+    assert documents == [{'path': git_ref('strategy/spec.md'), 'change': 'changed'}]
+    assert unmerged == 1
+
+
+def test_req19_a_path_with_a_space_and_one_outside_ascii_are_listed_as_written(lib):
+    _imported(lib)
+    (lib.tree / 'strategy' / 'with space.md').write_bytes(b'space\n')
+    (lib.tree / 'strategy' / 'caf\u00e9.md').write_bytes(b'accent\n')
+    client = person()
+    documents, unmerged = _unmerged_documents(client)
+    assert documents == [
+        {'path': git_ref('strategy/caf\u00e9.md'), 'change': 'added'},
+        {'path': git_ref('strategy/with space.md'), 'change': 'added'},
+    ]
+    assert unmerged == 2
+    # Each path is the ref the tree gives the same file, so it opens it.
+    entries = _entries(client)
+    assert {d['path'] for d in documents} <= set(entries)
+
+
+def test_req19_with_no_difference_the_list_is_empty_and_the_count_zero(lib):
+    _imported(lib)
+    assert _unmerged_documents(person()) == ([], 0)
+
+
+def test_req19_the_reading_leaves_the_index_and_git_status_as_they_were(lib):
+    _imported(lib)
+    (lib.tree / 'strategy' / 'fresh.md').write_bytes(b'new\n')
+    (lib.tree / 'strategy' / 'spec.md').write_bytes(b'edited\n')
+    (lib.tree / 'strategy' / 'other.md').unlink()
+    # The working tree is a linked worktree: its index is where git says.
+    index = lib.tree / git(lib.tree, 'rev-parse', '--git-path', 'index')
+    index_before = index.read_bytes()
+    status_before = git(lib.tree, 'status', '--porcelain')
+    cached_before = git(lib.tree, 'diff', '--cached', '--name-status')
+    documents, unmerged = _unmerged_documents(person())
+    assert unmerged == len(documents) == 3
+    assert git(lib.tree, 'status', '--porcelain') == status_before
+    assert git(lib.tree, 'diff', '--cached', '--name-status') == cached_before
+    assert index.read_bytes() == index_before
