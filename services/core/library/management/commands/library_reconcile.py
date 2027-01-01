@@ -26,9 +26,18 @@ commit of ``main`` that pass started from. The first pass after a start, and
 ``--once``, read every document. A repository with no commit on ``main`` yet
 has nothing to read and is skipped.
 
+Git finds no commit on ``main`` (``rev-parse`` exits 1) also when
+``refs/heads/main`` is empty or unreadable, or names a commit that is
+missing. So exit 1 means "no commit yet" only while no registered git
+document of that repository has a recorded commit (a ``latest_commit`` that
+is not empty). Once one has, ``main`` had a commit before, and exit 1 is a
+repository that git cannot read. The database is asked this only after
+exit 1, so a healthy pass makes no further query.
+
 A repository that git cannot read (``rev-parse`` fails other than by finding
-no commit on ``main``) does not stop the pass: its error is logged with its
-name, its documents are not read, and the other repositories are. The pass
+no commit on a ``main`` that never had one) does not stop the pass: its error
+is logged with its name, its documents are not read, and the other
+repositories are. The pass
 then raises the first such error, so it is reported as failed and ``--once``
 exits with it; ``seen`` keeps the repositories that were read.
 
@@ -64,9 +73,11 @@ def reconcile_pass(seen: dict[str, str] | None = None) -> tuple[int, int]:
     through every document. Without ``seen``, every document is read.
 
     A repository whose ``main`` git cannot read is logged and left out, and
-    the other repositories are read; once they are, and ``seen`` holds them,
-    the pass raises the first such error. A failed read of a document raises
-    at once and leaves ``seen`` as it was."""
+    the other repositories are read. That includes a ``main`` where git
+    finds no commit while a document of that repository has a recorded
+    commit (see ``_start_repo``). Once the others are read, and ``seen``
+    holds them, the pass raises the first such error. A failed read of a
+    document raises at once and leaves ``seen`` as it was."""
     checked = announced = 0
     unreadable: list[gitrepo.GitError] = []
     # name -> (the repository, the commit of main this pass started from), or
@@ -115,7 +126,13 @@ def _start_repo(name: str, seen: dict[str, str] | None) -> tuple[gitrepo.Repo, s
     """The repository and the commit of its ``main`` now, or None when the
     pass skips it: no such repository, no commit on ``main`` yet, or ``main``
     where ``seen`` says the last finished pass found it. Any other failure of
-    git raises its ``GitError``."""
+    git raises its ``GitError``.
+
+    Git finds no commit on ``main`` (exit 1) also when ``refs/heads/main`` is
+    empty or unreadable, or names a missing commit. Exit 1 is "no commit yet"
+    only when no git document of this repository has a recorded commit;
+    when one has, ``main`` had a commit before and the ``GitError`` is
+    raised. Only exit 1 asks the database."""
     try:
         repo = gitrepo.Repo(name)
     except gitrepo.BadPath:
@@ -125,14 +142,29 @@ def _start_repo(name: str, seen: dict[str, str] | None) -> tuple[gitrepo.Repo, s
     try:
         main = repo.rev(gitrepo.MAIN_BRANCH)
     except gitrepo.GitError as error:
-        # ``rev-parse --verify --quiet`` exits 1 while main has no commit;
-        # any other exit (128 for a damaged repository) is a failure.
-        if error.returncode == 1:
+        # ``rev-parse --verify --quiet`` exits 1 while main has no commit,
+        # and also when refs/heads/main is empty, unreadable or names a
+        # missing commit; any other exit (128 for a damaged repository) is a
+        # failure. Exit 1 is "no commit yet" only if no document of this
+        # repository has recorded a commit.
+        if error.returncode == 1 and not _has_recorded_commit(repo):
             return None
         raise
     if not main or (seen is not None and seen.get(name) == main):
         return None
     return repo, main
+
+
+def _has_recorded_commit(repo: gitrepo.Repo) -> bool:
+    """Whether a registered git document of this repository, and of no
+    other, has a ``latest_commit`` that is not empty. The record path's
+    prefix ``git/<repo>/`` ends with its slash, so ``a`` is not judged by the
+    documents of ``a-b``; ``startswith`` escapes ``_`` and ``%``."""
+    return (Artifact.objects
+            .filter(source=SOURCE_GIT, file__startswith=repo.record_path(''))
+            .exclude(latest_commit__isnull=True)
+            .exclude(latest_commit='')
+            .exists())
 
 
 class Command(BaseCommand):

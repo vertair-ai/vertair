@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { CHAT_SPACE } from '../chat/space';
 import { ApiError, GateError } from '../platform/api';
 import { decisionLabel } from '../platform/decisions';
 import { refusalText } from '../platform/library';
 import { searchFor, type DocumentResult, type ItemResult, type SearchAnswer, type SearchGroup } from '../platform/search';
 import { formatRoute, itemHref } from '../route';
-import { FOCUSABLE, button } from './WorkItemModal';
+import { button } from './WorkItemModal';
 
 /** How long a search may take, from the submit to the whole answer, body included (REQ-08). */
 export const SEARCH_TIMEOUT_MS = 12000;
@@ -196,23 +197,6 @@ export function SearchPanel({
     return () => document.removeEventListener('keydown', onKey);
   }, [covered, onClose]);
 
-  // Tab stays inside the panel, as the view behind is inert while it is open.
-  const trap = (e: KeyboardEvent) => {
-    if (e.key !== 'Tab' || dialog.current === null) return;
-    const items = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    if (items.length === 0) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    const at = document.activeElement;
-    if (e.shiftKey && (at === first || at === dialog.current)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && at === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
-
   const item = (r: ItemResult) => (
     <li key={r.id} data-result={r.id} className={resultClass}>
       <a href={itemHref(r.id)} className={linkClass}>
@@ -270,10 +254,8 @@ export function SearchPanel({
       <div
         ref={dialog}
         role="dialog"
-        aria-modal="true"
         aria-labelledby="search-title"
         tabIndex={-1}
-        onKeyDown={trap}
         className="flex h-full w-full min-w-0 flex-col gap-3 overflow-hidden bg-surface p-4 outline-none md:h-auto md:max-h-full md:max-w-[760px] md:rounded-container md:border md:border-border md:p-5 md:[box-shadow:var(--shadow-dialog)]"
       >
         <div className="flex shrink-0 items-start justify-between gap-4">
@@ -310,7 +292,7 @@ export function SearchPanel({
             </p>
           )}
         </form>
-        <div data-testid="search-results" className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto">
+        <div data-testid="search-results" className={`flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto ${CHAT_SPACE}`}>
           {shown.state === 'searching' && (
             <p role="status" className="m-0 text-muted-foreground">
               Searching…

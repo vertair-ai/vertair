@@ -1,5 +1,6 @@
 """
-Decision Card REQ-01 and REQ-02, and Decision Affects REQ-04:
+Decision Card REQ-01 and REQ-02, Decision Affects REQ-04, and the documents
+of a decision in Documents by Status REQ-09:
 ``GET /api/decisions`` and ``GET /api/decisions/<id>`` through Core's real HTTP routes and session
 middleware, over rows that Core's own store functions wrote.
 
@@ -9,6 +10,7 @@ The seeding helpers here are shared with ``test_library_decision_answer`` and
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -17,15 +19,17 @@ from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 
-from tests.test_library_app_support import AGENT, bearer, issue, lib
+from tests.test_library_app_support import AGENT, bearer, csrf, issue, lib
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status
 from tests.test_v91_published_port import published, refused_by_the_port_gate
 from workitems import project_config, store
+from artifacts.models import Artifact
 from workitems.models import AccessLog, WorkItem
 
 __all__ = ['lib']
 
-ADDED = {'decisionNumber', 'comments', 'outcome', 'answer', 'recordTask', 'record', 'rePresentedBy', 'affects'}
+ADDED = {'decisionNumber', 'comments', 'outcome', 'answer', 'recordTask', 'record', 'rePresentedBy', 'affects',
+         'documents', 'settlesNothing'}
 
 
 def listed(client: Client, query: str = '') -> list[dict]:
@@ -353,6 +357,57 @@ def test_affects_req04_ten_decisions_take_as_many_queries_as_one(lib):
     assert actual == expected
 
 
+# ------------------------------------------- Documents by Status REQ-09: read
+
+def linked_document(decision_id: str, name: str, *, original: str = '') -> Artifact:
+    """A document record, linked to the decision as its next artifact link."""
+    artifact = Artifact.objects.create(file=f'uploads/{uuid.uuid4()}/{name}', original_filename=original,
+                                       uploaded_by='tester')
+    store.add_artifact_link(decision_id, str(artifact.id), actor='tester')
+    return artifact
+
+
+def test_documents_req09_a_decision_without_documents_reads_an_empty_list(lib):
+    alice = person()
+    decision, _ = new_decision()
+    assert read_decision(alice, decision)['documents'] == []
+    assert listed(alice)[0]['documents'] == []
+
+
+def test_documents_req09_the_documents_read_with_id_and_name_in_the_order_of_the_links(lib):
+    alice = person()
+    decision, _ = new_decision()
+    second = linked_document(decision, 'b.md')
+    first = linked_document(decision, 'a.md', original='The billing PRD.md')
+
+    expected = [{'id': str(second.id), 'name': 'b.md'}, {'id': str(first.id), 'name': 'The billing PRD.md'}]
+    assert read_decision(alice, decision)['documents'] == expected
+    assert listed(alice)[0]['documents'] == expected
+
+
+def test_documents_req09_ten_decisions_take_as_many_queries_as_one(lib):
+    alice = person()
+
+    def seed(count):
+        for _ in range(count):
+            decision, _ = new_decision()
+            linked_document(decision, 'a.md')
+            linked_document(decision, 'b.md')
+
+    def queries():
+        with CaptureQueriesContext(connection) as captured:
+            rows = listed(alice)
+        assert all([one['name'] for one in row['documents']] == ['a.md', 'b.md'] for row in rows)
+        return len(rows), len(captured)
+
+    seed(1)
+    one, expected = queries()
+    seed(9)
+    ten, actual = queries()
+    assert (one, ten) == (1, 10)
+    assert actual == expected
+
+
 # ------------------------------------------------------------- REQ-02: outcome
 
 def test_req02_the_four_outcomes(lib):
@@ -542,3 +597,150 @@ def test_req13_the_column_is_written_only_by_create_link_and_the_migration():
             writers.add(path.relative_to(core).as_posix())
     assert writers == {'workitems/store.py', 'workitems/migrations/0021_decision_number.py'}
 
+
+
+# ------------------------------------------------- Decision Status REQ-07
+
+def send_back(decision_id: str, status: str = 'needs-clarification') -> None:
+    """The status that T2's send-back writes, set directly."""
+    WorkItem.objects.filter(pk=decision_id).update(status=status)
+
+
+def went_back_decision(**options) -> tuple[str, str]:
+    """A decision whose answer was taken and that was then sent back."""
+    decision, [task] = new_decision(**options)
+    store.append_comment(decision, 'alice', '3')
+    send_back(decision)
+    return decision, task
+
+
+def post_json(client: Client, path: str, body: dict):
+    return client.post(path, data=json.dumps(body), content_type='application/json',
+                       headers={'X-CSRFToken': csrf(client)})
+
+
+def test_status_req07_a_decision_that_went_back_reads_with_the_asker_and_stays_in_the_open_list(lib):
+    alice = person()
+    decision, _ = went_back_decision()
+    body = read_decision(alice, decision)
+    assert (body['outcome'], body['recordTask']['status']) == ('with-the-asker', 'ready')
+    [entry] = listed(alice)
+    assert (entry['id'], entry['outcome']) == (decision, 'with-the-asker')
+
+
+def test_status_req07_the_five_outcomes_in_the_order_of_their_rules(lib):
+    alice = person()
+    decision, _ = new_decision()
+    assert read_decision(alice, decision)['outcome'] == 'open'
+    store.append_comment(decision, 'alice', '3')
+    assert read_decision(alice, decision)['outcome'] == 'answer-taken'
+    send_back(decision)
+    assert read_decision(alice, decision)['outcome'] == 'with-the-asker'
+    re_present(decision)
+    assert read_decision(alice, decision)['outcome'] == 're-presented'
+    record_answer(decision)
+    assert read_decision(alice, decision)['outcome'] == 'recorded'
+
+
+def test_status_req07_a_recorded_decision_that_went_back_reads_recorded(lib):
+    alice = person()
+    decision, _ = went_back_decision()
+    record_answer(decision)
+    assert read_decision(alice, decision)['outcome'] == 'recorded'
+
+
+def test_status_req07_a_decision_set_to_needs_clarification_by_hand_reads_open_and_takes_an_answer(lib):
+    alice = person()
+    decision, [task] = new_decision()
+    send_back(decision)
+    assert read_decision(alice, decision)['outcome'] == 'open'
+    assert decision in ids(alice)
+
+    response = post_json(alice, f'/api/decisions/{decision}/answer', {'option': 2})
+
+    assert response.status_code == 200, response.content
+    assert response.json()['answer']['body'] == '2'
+    assert WorkItem.objects.get(pk=task).status == 'ready'
+
+
+def test_status_req07_went_back_asks_every_record_task(lib):
+    alice = person()
+    decision, tasks = new_decision(task_statuses=('ready', 'proposed'))
+    send_back(decision)
+    assert read_decision(alice, decision)['outcome'] == 'answer-taken'  # the first created task decides, as before
+    WorkItem.objects.filter(pk__in=tasks).update(status='in-progress')
+    assert read_decision(alice, decision)['outcome'] == 'with-the-asker'
+
+
+def test_status_req07_a_custom_status_counts_by_the_baseline_it_declares(lib):
+    alice = person()
+    project_config.declare_custom_status(PROJECT, 'asking-again', 'needs-clarification')
+    project_config.declare_custom_status(PROJECT, 'under-discussion', 'in-progress')
+    project_config.declare_custom_status('elsewhere', 'under-discussion', 'needs-clarification')
+    decision, _ = new_decision()
+    store.append_comment(decision, 'alice', '3')
+    send_back(decision, 'asking-again')
+    assert read_decision(alice, decision)['outcome'] == 'with-the-asker'
+    send_back(decision, 'under-discussion')  # the other project's baseline does not count
+    assert read_decision(alice, decision)['outcome'] == 'answer-taken'
+
+
+def test_status_req07_the_query_gives_the_same_decisions_as_went_back(lib):
+    from library import decision_state
+    person()
+    project_config.declare_custom_status(PROJECT, 'asking-again', 'needs-clarification')
+    back, _ = went_back_decision()
+    custom, _ = new_decision()
+    store.append_comment(custom, 'alice', '3')
+    send_back(custom, 'asking-again')
+    by_hand, _ = new_decision()
+    send_back(by_hand)
+    answered, _ = new_decision()
+    store.append_comment(answered, 'alice', '3')
+    assert {str(one) for one in decision_state.went_back_decisions().values_list('id', flat=True)} == {back, custom}
+    for item_id, expected in ((back, True), (custom, True), (by_hand, False), (answered, False)):
+        item = WorkItem.objects.get(pk=item_id)
+        assert decision_state.went_back(item, decision_state.record_tasks(item_id)) is expected
+
+
+def test_status_req07_a_comment_on_a_decision_that_went_back_is_refused_as_on_an_open_decision(lib):
+    alice = person()
+    decision, _ = went_back_decision()
+    response = post_json(alice, f'/api/work-items/{decision}/comments', {'body': 'a comment'})
+    assert response.status_code == 409, response.content
+    assert response.json()['error'] == 'OPEN_DECISION'
+    assert [comment['body'] for comment in read_decision(alice, decision)['comments']] == ['3']
+
+
+def test_status_req07_a_decision_that_went_back_is_still_the_cause_open_decision(lib):
+    from library import features
+    person()
+    story = new_item(type='story')
+    decision, _ = went_back_decision()
+    store.create_link(decision, story, 'blocks', actor='tester')
+    causes = features.feature_causes({'feature': [{'id': uuid.UUID(story), 'name': 'a story',
+                                                   'baseline': 'in-progress'}]})
+    assert [cause['kind'] for cause in causes['feature']] == ['open-decision']
+
+
+def test_status_req07_the_list_issues_the_same_queries_for_2_decisions_and_for_20(lib):
+    alice = person()
+    project_config.declare_custom_status(PROJECT, 'asking-again', 'needs-clarification')
+
+    def seed(count):
+        for _ in range(count):
+            went_back_decision()
+            decision, _ = new_decision(task_statuses=('ready', 'proposed'))
+            send_back(decision, 'asking-again')
+
+    def queries():
+        with CaptureQueriesContext(connection) as captured:
+            rows = listed(alice)
+        return len(rows), len(captured)
+
+    seed(1)
+    few, expected = queries()
+    seed(9)
+    many, actual = queries()
+    assert (few, many) == (2, 20)
+    assert actual == expected

@@ -2,7 +2,7 @@ import { MENU } from './mockDecisions';
 
 /**
  * One answered decision, key for key and in the order in which Core sends it: `library_work_items` and
- * `serialize_comment`, and what the two reads add to them, `affects` last as the contract of the affects brief gives it (`library/work_items.py`, `library/decisions.py`). The mocks
+ * `serialize_comment`, and what the two reads add to them, `affects` as the contract of the affects brief gives it, and `settlesNothing` last, the stored marks as the contract of the decision status brief gives them (`library/work_items.py`, `library/decisions.py`). The mocks
  * hold only the fields that the UI uses; this holds them all.
  */
 const ID = '6f1d2c3b-4a59-4e68-8f70-1b2c3d4e5f60';
@@ -58,6 +58,7 @@ export const CORE_DECISION = {
   record: null,
   rePresentedBy: null,
   affects: [{ id: '8b9c0d1e-2f3a-4b4c-9d5e-6f7a8b9c0d1e', name: 'Orders survive a restart', type: 'story', status: 'blocked', link: 'blocks' as const }],
+  settlesNothing: [4],
 };
 
 /** `GET /api/work-items/<id>` for the same decision: open, so `choices` is null, and its `blocks` link to the story. */

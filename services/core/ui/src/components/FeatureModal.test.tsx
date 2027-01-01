@@ -1,10 +1,10 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { CHAT_SPACE } from '../chat/space';
 import { vi } from 'vitest';
-import type { FeatureDetail, FeatureStart } from '../platform/features';
+import type { FeatureDetail } from '../platform/features';
 import { announceWorkItem, type WorkItem } from '../platform/workItems';
 import { featureDetail, mockApi, renderApp, SEEDED_FEATURES, SEEDED_PRD, type MockOptions } from '../testing/mockApi';
-import { NOT_LISTED_TEXT } from './FeatureModal';
-import { REQUESTED_TEXT, START_LABEL, TASK_LINK_TEXT, TOKENS_TEXT } from './StartFeature';
+import { NO_BRIEF_TEXT, NOT_LISTED_TEXT } from './FeatureModal';
 
 // Features View REQ-12 (the feature modal) and REQ-13 (its tokens), through the whole page against the mocked API.
 
@@ -79,7 +79,8 @@ describe('opening and the parts (REQ-12)', () => {
     const { api, d } = await openFromCard();
     expect(window.location.hash).toBe('#/features?prd=prd-ui&open=row-3');
     expect(singleReads(api)).toEqual(['/api/features/row-3']);
-    expect(d).toHaveAttribute('aria-modal', 'true');
+    expect(d).not.toHaveAttribute('aria-modal');
+    expect(d).toHaveClass(CHAT_SPACE, 'overflow-y-auto');
     expect(d).toHaveFocus();
     expect(screen.getByRole('heading', { level: 1, name: 'Features' }).closest('[inert]')).not.toBeNull();
     expect(d.closest('[inert]')).toBeNull();
@@ -218,15 +219,18 @@ describe('closing, focus and Back (REQ-12)', () => {
     await waitFor(() => expect(name).toHaveFocus());
   });
 
-  it('keeps Tab inside the dialog', async () => {
-    const { d, user } = await openFromCard();
-    within(d).getByRole('button', { name: 'Close' }).focus();
-    await user.tab({ shift: true });
-    expect(d.contains(document.activeElement)).toBe(true);
+  it('does not stop Tab at its ends: the browser\'s own order goes on, as the view behind is inert', async () => {
+    const { d } = await openFromCard();
+    expect(screen.getByRole('heading', { level: 1, name: 'Features' }).closest('[inert]')).not.toBeNull();
+    const close = within(d).getByRole('button', { name: 'Close' });
+    close.focus();
+    expect(fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(close).toHaveFocus();
     const links = within(d).getAllByRole('link');
-    links[links.length - 1].focus();
-    await user.tab();
-    expect(within(d).getByRole('button', { name: 'Close' })).toHaveFocus();
+    const last = links[links.length - 1];
+    last.focus();
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(true);
+    expect(last).toHaveFocus();
   });
 
   it('closes by Back when it was opened from the page', async () => {
@@ -377,133 +381,74 @@ describe('no split of a feature (Reshape Features REQ-16)', () => {
   });
 });
 
-// Reshape Features REQ-16, the start, inside the feature modal.
-describe('the start of a feature (Reshape Features REQ-16)', () => {
-  const BRIEF = { id: '11111111-2222-5333-8444-555555555555', name: 'build-brief-reshape.md' };
-  const OFFERED: FeatureStart = {
-    offered: true,
-    missing: null,
-    links: [],
-    brief: BRIEF,
-    approval: 'Approved by Vertair Manager.',
-    covers: [{ key: 'row-10', name: 'Planned Row' }],
-    task: null,
-  };
-  const TASK = story(`task-${BRIEF.id}`, { type: 'task', display_name: 'Write the stories' });
+// Reshape Features REQ-16, the feature: links to its build briefs, and no start in the feature modal.
+describe('the build briefs of a feature (Reshape Features REQ-16)', () => {
+  const BRIEFS = [
+    { id: 'git/vertair-source/strategy/prds/reshape/build-brief-a.md', name: 'build-brief-a.md' },
+    { id: 'b2', name: 'build-brief-b.md' },
+  ];
 
-  /** Opens row 10, a planned feature; `start` is what its reads give now, and a test may change it between reads. */
-  async function openPlanned(first: FeatureStart = OFFERED, options: MockOptions = {}) {
-    const now = { start: first };
-    const got = setup('#/features?open=row-10', {
-      workItems: [...ITEMS, TASK],
-      feature: (key) => (key === 'row-10' ? featureDetail(seeded('row-10'), { start: now.start, replaces: [{ key: 'row-3', name: 'Features View' }] }) : featureDetail(seeded(key))),
-      ...options,
-    });
-    const d = await featureDialog('Planned Row');
-    await within(d).findByRole('button', { name: START_LABEL });
-    return { ...got, d, now };
+  /** Opens `key` with `briefs` in its single read; a replaced feature also names the feature that replaces it. */
+  async function open(key: string, name: string, patch: Partial<FeatureDetail>) {
+    const got = setup(`#/features?open=${key}`, { feature: (k) => (k === key ? featureDetail(seeded(key), patch) : featureDetail(seeded(k))) });
+    const d = await featureDialog(name);
+    await within(d).findByText('The stories say so.');
+    return { ...got, d };
   }
-  /** The reads of row 10 alone, without the start's POST. */
-  const reads = (api: ReturnType<typeof mockApi>) => api.requests.filter((r) => r.method === 'GET' && r.path === '/api/features/row-10');
-  const confirmation = (d: HTMLElement) => d.querySelector<HTMLElement>('[data-field="start-confirmation"]');
+  const briefsPart = (d: HTMLElement) => within(d).queryByRole('region', { name: 'Build briefs' });
+  /** No control of the modal starts anything: no start button, no confirmation, no link to a start's task. */
+  function expectNoStart(d: HTMLElement) {
+    expect(within(d).queryAllByRole('button', { name: /start/i })).toEqual([]);
+    expect(within(d).queryByText(/Agents will start and use tokens/)).toBeNull();
+    expect(within(d).queryByRole('link', { name: 'Open the story-writing task' })).toBeNull();
+    expect(d.querySelector('[data-field="start"], [data-field="start-confirmation"]')).toBeNull();
+  }
 
-  it('shows the start after the links to the documents and to other features, and before the stories', async () => {
-    const { d } = await openPlanned();
+  it('a feature with two briefs links each to its page in the documents view, in the order Core gives', async () => {
+    const { d, api } = await open('row-10', 'Planned Row', { briefs: BRIEFS });
+    const part = await waitFor(() => briefsPart(d)!);
+    const links = within(part).getAllByRole('link');
+    expect(links.map((l) => [l.textContent, l.getAttribute('href')])).toEqual([
+      ['build-brief-a.md', '#/documents?ref=git%2Fvertair-source%2Fstrategy%2Fprds%2Freshape%2Fbuild-brief-a.md'],
+      ['build-brief-b.md', '#/documents?ref=b2'],
+    ]);
+    expect(within(d).queryByText(NO_BRIEF_TEXT)).toBeNull();
+    expectNoStart(d);
+    expect(api.requests.some((r) => r.method === 'POST' || r.path.includes('/start'))).toBe(false);
+  });
+
+  it('comes after the links to other features and before the stories', async () => {
+    const { d } = await open('row-10', 'Planned Row', { briefs: BRIEFS, replaces: [{ key: 'row-3', name: 'Features View' }] });
+    await waitFor(() => expect(briefsPart(d)).not.toBeNull());
     const order = [...d.querySelectorAll('[data-field], section')].map((e) => e.getAttribute('data-field') ?? e.getAttribute('aria-label'));
-    const at = (name: string) => order.indexOf(name);
-    expect(at('documents')).toBeLessThan(at('replaces'));
-    expect(at('replaces')).toBeLessThan(at('start'));
-    expect(at('start')).toBeLessThan(at('Stories'));
+    expect(order.indexOf('replaces')).toBeLessThan(order.indexOf('Build briefs'));
+    expect(order.indexOf('Build briefs')).toBeLessThan(order.indexOf('Stories'));
   });
 
-  it('opens the confirmation inside the feature modal, not as another dialog', async () => {
-    const { d, user } = await openPlanned();
-    await user.click(within(d).getByRole('button', { name: START_LABEL }));
-    expect(within(d).getByText(TOKENS_TEXT)).toBeInTheDocument();
-    expect(screen.getAllByRole('dialog')).toEqual([d]);
+  it('following a link opens the page of the brief in the documents view', async () => {
+    const { d, user } = await open('row-10', 'Planned Row', { briefs: [BRIEFS[1]] });
+    const l = await within(d).findByRole('link', { name: 'build-brief-b.md' });
+    l.focus();
+    expect(l).toHaveFocus();
+    await user.click(l);
+    await waitFor(() => expect(window.location.hash).toBe('#/documents?ref=b2'));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Planned Row' })).toBeNull());
   });
 
-  it('after a success the feature modal reads its feature again, and the sentence, its link and the focus stay inside it', async () => {
-    const { d, user, api, now } = await openPlanned();
-    await user.click(within(d).getByRole('button', { name: START_LABEL }));
-    now.start = { ...OFFERED, offered: false, missing: 'The stories are requested.', brief: null, approval: null, covers: [], task: TASK.id };
-    const before = reads(api).length;
-    await user.click(within(confirmation(d)!).getByRole('button', { name: 'Start' }));
-    const done = await within(d).findByRole('status');
-    expect(done).toHaveTextContent(REQUESTED_TEXT);
-    await waitFor(() => expect(reads(api).length).toBeGreaterThan(before));
-    await act(async () => {});
-    expect(within(d).getByRole('status')).toHaveTextContent(REQUESTED_TEXT);
-    expect(within(within(d).getByRole('status')).getByRole('link', { name: TASK_LINK_TEXT })).toHaveAttribute('href', `#/features?open=row-10&item=${TASK.id}`);
-    expect(d.contains(document.activeElement)).toBe(true);
+  it('a feature that no brief covers says so, and shows no start', async () => {
+    const { d } = await open('row-10', 'Planned Row', { briefs: [] });
+    const part = await waitFor(() => briefsPart(d)!);
+    expect(part).toHaveTextContent(NO_BRIEF_TEXT);
+    expect(within(part).queryAllByRole('link')).toEqual([]);
+    expectNoStart(d);
   });
 
-  it('when the read of the task fails, the feature modal still reads its feature again', async () => {
-    const { d, user, api } = await openPlanned(OFFERED, { workItems: ITEMS });
-    await user.click(within(d).getByRole('button', { name: START_LABEL }));
-    const before = reads(api).length;
-    await user.click(within(confirmation(d)!).getByRole('button', { name: 'Start' }));
-    await within(d).findByText(REQUESTED_TEXT);
-    await waitFor(() => expect(reads(api).length).toBe(before + 1));
-    expect(within(d).getByText(REQUESTED_TEXT)).toBeInTheDocument();
-  });
-
-  it('a read again while the confirmation is open keeps what it showed, and it sends that brief', async () => {
-    const { d, user, api, now } = await openPlanned();
-    await user.click(within(d).getByRole('button', { name: START_LABEL }));
-    now.start = { ...OFFERED, brief: { id: '99999999-2222-5333-8444-555555555555', name: 'newer-brief.md' }, approval: 'Newer words.', covers: [{ key: 'row-5', name: 'Nothing Started' }] };
-    const before = reads(api).length;
-    act(() => announceWorkItem(ITEMS[0]));
-    await waitFor(() => expect(reads(api).length).toBe(before + 1));
-    await act(async () => {});
-    const c = confirmation(d)!;
-    expect(within(c).getByRole('link', { name: BRIEF.name })).toBeInTheDocument();
-    expect(within(c).queryByText('newer-brief.md')).toBeNull();
-    expect(within(c).queryByText('Newer words.')).toBeNull();
-    await user.click(within(c).getByRole('button', { name: 'Start' }));
-    await within(d).findByText(REQUESTED_TEXT);
-    expect(api.startRequests).toEqual([{ key: 'row-10', body: { brief: BRIEF.id } }]);
-  });
-
-  it('a new feature key closes the confirmation, and it never shows in, or starts, the other feature', async () => {
-    const { d, user, api } = await openPlanned(OFFERED, {
-      feature: (key) => featureDetail(seeded(key), { start: key === 'row-10' || key === 'row-5' ? OFFERED : undefined }),
-    });
-    await user.click(within(d).getByRole('button', { name: START_LABEL }));
-    expect(confirmation(d)).not.toBeNull();
-    window.location.hash = '#/features?open=row-5';
-    expect(await featureDialog('Nothing Started')).toBe(d);
-    await within(d).findByRole('button', { name: START_LABEL });
-    expect(confirmation(d)).toBeNull();
-    expect(within(d).queryByText(TOKENS_TEXT)).toBeNull();
-    expect(api.startRequests).toEqual([]);
-  });
-
-  it('the whole start goes with the keyboard alone', async () => {
-    const { d, user, api } = await openPlanned();
-    const open = within(d).getByRole('button', { name: START_LABEL });
-    open.focus();
-    await user.keyboard('{Enter}');
-    const c = confirmation(d)!;
-    expect(c).toHaveFocus();
-    await user.tab();
-    expect(within(c).getByRole('link', { name: BRIEF.name })).toHaveFocus();
-    await user.tab();
-    expect(within(c).getByRole('button', { name: 'Start' })).toHaveFocus();
-    await user.tab();
-    expect(within(c).getByRole('button', { name: 'Cancel' })).toHaveFocus();
-    await user.keyboard('{Enter}');
-    expect(within(d).getByRole('button', { name: START_LABEL })).toHaveFocus();
-    expect(api.startRequests).toEqual([]);
-    await user.keyboard('{Enter}');
-    await user.tab();
-    await user.tab();
-    expect(within(confirmation(d)!).getByRole('button', { name: 'Start' })).toHaveFocus();
-    await user.keyboard('{Enter}');
-    const done = await within(d).findByRole('status');
-    await waitFor(() => expect(done).toHaveFocus());
-    await user.tab();
-    expect(within(done).getByRole('link', { name: TASK_LINK_TEXT })).toHaveFocus();
-    expect(api.startRequests).toHaveLength(1);
+  it('a replaced feature shows neither links nor the sentence, and shows no start', async () => {
+    const { d } = await open('replaced-1', 'Replaced Plan', { briefs: BRIEFS, replacedBy: [{ key: 'row-4', name: 'One Story Started' }] });
+    await within(d).findByRole('link', { name: 'One Story Started' });
+    expect(briefsPart(d)).toBeNull();
+    expect(within(d).queryByText(NO_BRIEF_TEXT)).toBeNull();
+    expect(within(d).queryByRole('link', { name: 'build-brief-a.md' })).toBeNull();
+    expectNoStart(d);
   });
 });

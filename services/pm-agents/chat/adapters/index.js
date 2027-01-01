@@ -11,6 +11,8 @@ const ADAPTERS = {
   'claude-code': './claude-code',
   // A stand-in that replays a fixed transcript (stub-transcript.json).
   stub: './stub',
+  // The walk's stand-in (REQ-17): logs each turn, calls Core, calls no model.
+  walk: './walk',
 };
 
 const DEFAULT = 'claude-code';
@@ -23,4 +25,4 @@ function load(name) {
   return require(ADAPTERS[key]);
 }
 
-module.exports = { load };
+module.exports = { load, names: Object.keys(ADAPTERS) };

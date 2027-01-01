@@ -1,19 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { GateError } from '../platform/api';
-import { refusalText } from '../platform/library';
-import { endSession, eventsUrl, interruptSession, listSessions, sendMessage, startSession, type ChatEvent, type ChatSession } from './api';
-import { applyEvent, emptyTranscript, withPrompt, type Entry, type Transcript } from './transcript';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import type { Entry } from './transcript';
+import type { ChatSession } from './api';
+import type { Chat } from './useChat';
+import { ChatList } from './ChatList';
 import { useSendFocus } from '../components/useSendFocus';
 import { MarkdownView } from '../components/MarkdownView';
-
-/**
- * `EventSource.CLOSED`: the browser has given up. It does so for any answer but a stream: a 404 (the session is gone),
- * and also a 503 (Core cannot reach its event store) or a 400, so CLOSED alone does not say the session ended.
- */
-const CLOSED = 2;
-
-/** Shown when a live session's stream was refused: the session stays listed, and opening it again retries. */
-const STREAM_LOST = "The session's events could not be read. Open it again to retry.";
+import { ReferenceLine } from './ReferenceLine';
+import { referenceWords, type Reference } from './reference';
 
 const button = 'score-ui cursor-pointer rounded-control border border-border bg-transparent px-2 py-0.5 text-foreground disabled:cursor-default disabled:opacity-50';
 
@@ -58,10 +51,26 @@ function AssistantReply({ text, onDrawn }: { text: string; onDrawn: () => void }
   );
 }
 
+/** The page that a message of the person named, as a link to its address inside Vertair. The words are text. */
+function MessageReference({ reference }: { reference: Reference }) {
+  return (
+    <a data-entry-reference href={reference.address} className="block truncate text-[12px] text-muted-foreground underline">
+      About: {referenceWords(reference)}
+    </a>
+  );
+}
+
 function EntryLine({ entry, onDrawn }: { entry: Entry; onDrawn: () => void }) {
   switch (entry.kind) {
     case 'user':
-      return <p data-entry="user" className="m-0 whitespace-pre-wrap rounded-control bg-surface-sunken px-2 py-1">{entry.text}</p>;
+      return (
+        <div className="rounded-control bg-surface-sunken px-2 py-1">
+          <p data-entry="user" className="m-0 whitespace-pre-wrap">
+            {entry.text}
+          </p>
+          {entry.reference !== undefined && <MessageReference reference={entry.reference} />}
+        </div>
+      );
     case 'assistant':
       return <AssistantReply text={entry.text} onDrawn={onDrawn} />;
     case 'tool':
@@ -74,113 +83,58 @@ function EntryLine({ entry, onDrawn }: { entry: Entry; onDrawn: () => void }) {
 }
 
 /**
- * The Chat panel (Chat Panel REQ-01), in the document view's left panel below the tree. It shows the conversation with
- * one agent session and streams the session's events as they arrive. It offers four controls: start a session, send,
- * interrupt (which ends the current turn) and end session (which stops the session). It lists the person's live
- * sessions, from which the person reopens or ends each one, and shows Core's reason when a start is refused.
+ * The Chat panel (Chat on every page, REQ-02, REQ-06). It only draws the state that `useChat` holds, which its caller
+ * passes as `chat`. With no chat open it shows the person's live chats, from which each is opened or ended, and the
+ * message box, whose first "Send" starts a new chat; a choice of repository shows only when the library has several.
+ * An open chat shows its conversation as its stream gives it, "All chats" back to the list (which ends nothing), "End
+ * chat", and "Stop" while a turn runs. A chat that ended keeps its messages on the screen, with "This chat has ended.",
+ * and the box is then for a new chat. A message Core did not accept stays in the box, with Core's reason beside it.
+ * Above the box the line "About: …" names the page that the next message carries (REQ-07), with "Remove"; each message of
+ * the person shows the page it carried, as a link to its address.
+ *
+ * The message box carries `data-chat-focus`, or the list's first control when the list shows before it.
+ *
+ * It fills the frame of `ChatDock`, whose header names it. `onLink` runs when the person follows a link in the
+ * conversation to a page of Vertair, before the address changes, so that the caller can close the panel on a phone.
  */
-export function ChatPanel({ repos }: { repos: string[] }) {
-  const [sessions, setSessions] = useState<ChatSession[] | null>(null);
-  const [listNote, setListNote] = useState<string | null>(null);
-  const [endedNote, setEndedNote] = useState<string | null>(null);
-  const [open, setOpen] = useState<ChatSession | null>(null);
-  const [transcript, setTranscript] = useState<Transcript>(emptyTranscript);
-  const [reconnecting, setReconnecting] = useState(false);
-  const [text, setText] = useState('');
-  const [repo, setRepo] = useState<string>('');
-  const [starting, setStarting] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const openRef = useRef(open);
-  openRef.current = open;
+export function ChatPanel({ chat, onLink }: { chat: Chat; onLink?: () => void }) {
+  const { open, transcript, sending, sendOutcome } = chat;
+  const openId = open?.sessionId ?? null;
   const log = useRef<HTMLDivElement>(null);
   // A pressed button is disabled while its request runs, so a browser gives the focus to the page's body. Each value is null
   // until the person presses the control, so the panel never takes the focus by itself.
-  const startButton = useRef<HTMLButtonElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const [startPressed, setStartPressed] = useState<true | null>(null);
-  const [sendOutcome, setSendOutcome] = useState<'sent' | 'refused' | null>(null);
-  // The session whose "Interrupt" the person pressed, until its turn ends.
-  const [interruptPressed, setInterruptPressed] = useState<string | null>(null);
+  const panel = useRef<HTMLElement>(null);
+  // True from a press on a control that can leave the panel ("Open", "All chats", "End chat", "Stop") until the list or the
+  // open chat changes.
+  const leaving = useRef(false);
+  // The element of the panel that has the focus. An element that is taken off the page with the focus stays here.
+  const focused = useRef<HTMLElement | null>(null);
+  // The chat whose "Stop" the person pressed, until no turn runs.
+  const [stopPressed, setStopPressed] = useState<string | null>(null);
 
-  const fail = useCallback((e: unknown, set: (text: string) => void) => {
-    // A gate replaces the whole page; every other refusal is shown in Core's words.
-    if (!(e instanceof GateError)) set(refusalText(e));
-  }, []);
-
-  const refresh = useCallback(async (): Promise<ChatSession[] | null> => {
-    try {
-      const list = await listSessions();
-      setSessions(list);
-      setListNote(null);
-      return list;
-    } catch (e) {
-      setSessions((s) => s ?? []);
-      fail(e, setListNote);
-      return null;
-    }
-  }, [fail]);
-
-  // The person's live sessions: after a reload the panel lists whatever is still live.
+  // After a refused send the text is still there, so the focus goes back to "Send"; after a sent message the field is
+  // empty and "Send" is disabled, so it goes to the field.
+  useSendFocus(sendOutcome === 'refused' ? sendOutcome : null, sending, sendButton);
+  useSendFocus(sendOutcome === 'sent' ? sendOutcome : null, sending, field);
+  // "Stop" leaves once no turn runs; when the person had pressed it, the focus goes to the field.
+  const stopping = stopPressed !== null && stopPressed === openId ? stopPressed : null;
+  useSendFocus(stopping, transcript.running, field);
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (stopPressed !== null && (stopPressed !== openId || !transcript.running)) setStopPressed(null);
+  }, [stopPressed, openId, transcript.running]);
 
-  // The chosen repository: the first one, until the person picks another.
-  const repoChoice = repos.includes(repo) ? repo : (repos[0] ?? '');
-
-  // The open session's events. A new connection starts at the session's first event, so reopening shows them all;
-  // the browser's own reconnect sends Last-Event-ID, so none repeats.
-  const openId = open?.sessionId ?? null;
+  // A control that left, by its press or with its chat when the list was read again, took the focus with it, to the page's
+  // body, where Escape would reach the layer under the chat. The focus then goes to the message box, or to the list's first
+  // control. A focus that the person moved stays.
   useEffect(() => {
-    if (openId === null) return;
-    setTranscript(emptyTranscript);
-    setReconnecting(false);
-    const source = new EventSource(eventsUrl(openId));
-    let lastId: string | null = null;
-    source.onopen = () => setReconnecting(false);
-    source.onmessage = (message: MessageEvent<string>) => {
-      if (message.lastEventId !== '' && message.lastEventId === lastId) return;
-      lastId = message.lastEventId;
-      let event: ChatEvent;
-      try {
-        event = JSON.parse(message.data) as ChatEvent;
-      } catch {
-        return;
-      }
-      setReconnecting(false);
-      setTranscript((t) => applyEvent(t, event));
-    };
-    source.onerror = () => {
-      if (source.readyState !== CLOSED) {
-        setReconnecting(true);
-        return;
-      }
-      // Whether the session ended is Core's answer, not the closed stream's: re-read the list. Only a list that was
-      // read and lacks the session means it ended; a failed read keeps the session listed, with the list's error.
-      setReconnecting(false);
-      void refresh().then((live) => {
-        if (openRef.current?.sessionId !== openId) return;
-        setOpen(null);
-        if (live !== null && !live.some((s) => s.sessionId === openId)) setEndedNote('The session has ended.');
-        else setRefusal(STREAM_LOST);
-      });
-    };
-    return () => source.close();
-  }, [openId, refresh]);
-
-  // After "Start session" the focus goes back to it. After a refused send the text is still there, so it goes back to
-  // "Send"; after a sent message the field is empty and "Send" is disabled, so it goes to the field.
-  useSendFocus(startPressed, starting, startButton);
-  useSendFocus(sendOutcome === 'refused' ? sendOutcome : null, busy, sendButton);
-  useSendFocus(sendOutcome === 'sent' ? sendOutcome : null, busy, field);
-  // "Interrupt" is disabled once the turn has ended; when the person had pressed it, the focus goes to the field.
-  const interrupting = interruptPressed !== null && interruptPressed === openId ? interruptPressed : null;
-  useSendFocus(interrupting, transcript.running, field);
-  useEffect(() => {
-    if (interruptPressed !== null && (interruptPressed !== openId || !transcript.running)) setInterruptPressed(null);
-  }, [interruptPressed, openId, transcript.running]);
+    const left = leaving.current || focused.current?.isConnected === false;
+    leaving.current = false;
+    if (!left) return;
+    focused.current = null;
+    if (document.activeElement === null || document.activeElement === document.body) panel.current?.querySelector<HTMLElement>('[data-chat-focus]')?.focus();
+  }, [openId, chat.sessions]);
 
   // Keep the newest line in view: on each event, and again after each delayed drawing of a reply.
   const scrollToEnd = useCallback(() => {
@@ -189,159 +143,137 @@ export function ChatPanel({ repos }: { repos: string[] }) {
   }, []);
   useEffect(() => scrollToEnd(), [transcript, scrollToEnd]);
 
-  async function start() {
-    setStarting(true);
-    setStartPressed(true);
-    setRefusal(null);
-    try {
-      const made = await startSession(repos.length > 1 ? repoChoice : null);
-      const session: ChatSession = { sessionId: made.sessionId, repo: made.repo, startedAt: new Date().toISOString() };
-      setSessions((list) => [...(list ?? []).filter((s) => s.sessionId !== session.sessionId), session]);
-      setEndedNote(null);
-      setOpen(session);
-    } catch (e) {
-      fail(e, setRefusal);
-    } finally {
-      setStarting(false);
-    }
+  // A link to a page of Vertair changes the address in this window; a link to another site opens in a new tab.
+  function onLogClick(e: MouseEvent<HTMLDivElement>) {
+    const link = (e.target as Element | null)?.closest?.('a[href]');
+    if (link === null || link === undefined || link.getAttribute('target') === '_blank') return;
+    onLink?.();
   }
 
-  async function send(e: FormEvent) {
+  function send(e: FormEvent) {
     e.preventDefault();
-    const message = text.trim();
-    if (open === null || message === '' || busy) return;
-    const id = open.sessionId;
-    setBusy(true);
-    setSendOutcome(null);
-    setRefusal(null);
-    try {
-      await sendMessage(id, message);
-      setText('');
-      setTranscript((t) => withPrompt(t, message));
-      setSendOutcome('sent');
-    } catch (err) {
-      setSendOutcome('refused');
-      fail(err, setRefusal);
-      void refresh();
-    } finally {
-      setBusy(false);
-    }
+    void chat.send();
   }
 
-  async function interrupt() {
-    if (open === null) return;
-    const id = open.sessionId;
-    setRefusal(null);
-    setInterruptPressed(id);
-    try {
-      await interruptSession(id);
-    } catch (err) {
-      // A refused interrupt did not end the turn, and the button keeps the focus.
-      setInterruptPressed((p) => (p === id ? null : p));
-      fail(err, setRefusal);
-    }
+  // "Remove" leaves with its line, so the focus goes to the message box.
+  function removeReference() {
+    chat.removeReference();
+    field.current?.focus();
   }
 
-  async function end(session: ChatSession) {
-    setRefusal(null);
-    try {
-      await endSession(session.sessionId);
-    } catch (err) {
-      fail(err, setRefusal);
-      // A 404 means the session is already gone; any other refusal leaves it where it is.
-      const live = await refresh();
-      if (live !== null && !live.some((s) => s.sessionId === session.sessionId)) setOpen((o) => (o?.sessionId === session.sessionId ? null : o));
-      return;
-    }
-    setSessions((list) => (list === null ? list : list.filter((s) => s.sessionId !== session.sessionId)));
-    if (openRef.current?.sessionId === session.sessionId) setOpen(null);
+  async function stop() {
+    if (openId === null) return;
+    const id = openId;
+    setStopPressed(id);
+    leaving.current = true;
+    // A refused stop did not end the turn, and the button keeps the focus, unless the chat has ended.
+    if (await chat.interrupt()) leaving.current = false;
+    else setStopPressed((p) => (p === id ? null : p));
   }
 
+  function openChat(session: ChatSession) {
+    leaving.current = true;
+    chat.openChat(session);
+  }
+
+  function showList() {
+    leaving.current = true;
+    chat.closeChat();
+  }
+
+  function end(session: ChatSession) {
+    leaving.current = true;
+    void chat.end(session);
+  }
+
+  const listShown = open === null && chat.sessions !== null && chat.sessions.length > 0;
+  // An open chat's conversation, or an ended chat's, which keeps its messages.
+  const logShown = open !== null || (chat.endedNote !== null && transcript.entries.length > 0);
   return (
-    <section aria-label="Chat" className="flex max-h-[55%] min-h-[220px] shrink-0 flex-col gap-2 border-t border-border bg-background p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="score-subheading m-0 flex-1">Chat</h2>
-        {repos.length > 1 && (
-          <label className="flex items-center gap-1">
+    <section
+      ref={panel}
+      aria-label="Chat"
+      onFocus={(e) => (focused.current = e.target)}
+      onBlur={() => (focused.current = null)}
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 bg-background p-3"
+    >
+      <div className="flex flex-wrap items-center justify-end gap-2 empty:hidden">
+        {open === null && chat.repos.length > 1 && (
+          <label className="flex min-w-0 items-center gap-1">
             <span className="sr-only">Repository</span>
-            <select value={repoChoice} onChange={(e) => setRepo(e.target.value)} className="score-ui rounded-control border border-border bg-surface-sunken px-1 py-0.5">
-              {repos.map((r) => (
+            <select value={chat.repo} onChange={(e) => chat.setRepo(e.target.value)} className="score-ui min-w-0 rounded-control border border-border bg-surface-sunken px-1 py-0.5">
+              {chat.repos.map((r) => (
                 <option key={r}>{r}</option>
               ))}
             </select>
           </label>
         )}
-        <button ref={startButton} type="button" className={button} disabled={starting} onClick={() => void start()}>
-          {starting ? 'Starting…' : 'Start session'}
-        </button>
+        {open !== null && (
+          <>
+            <span className="score-ui min-w-0 flex-1 truncate text-muted-foreground" title={open.startedAt}>
+              {open.repo}
+            </span>
+            <button type="button" className={button} onClick={showList}>
+              All chats
+            </button>
+            <button type="button" className={button} onClick={() => end(open)}>
+              End chat
+            </button>
+          </>
+        )}
       </div>
-      {refusal !== null && (
+      {chat.refusal !== null && (
         <p role="alert" className="m-0 text-destructive">
-          {refusal}
+          {chat.refusal}
         </p>
       )}
-      {(listNote ?? endedNote) !== null && (
+      {chat.listNote !== null && (
         <p data-chat-note aria-live="polite" className="score-ui m-0 text-muted-foreground">
-          {listNote ?? endedNote}
+          {chat.listNote}
         </p>
       )}
-      {sessions !== null && sessions.length > 0 && (
-        <ol aria-label="Chat sessions" className="m-0 flex list-none flex-col gap-1 p-0">
-          {sessions.map((s) => {
-            const current = s.sessionId === openId;
-            return (
-              <li key={s.sessionId} data-session={s.sessionId} className="score-ui flex items-center gap-2">
-                <span className={`min-w-0 flex-1 truncate ${current ? 'font-semibold' : ''}`} title={s.startedAt}>
-                  {s.repo} · {new Date(s.startedAt).toLocaleTimeString()}
-                </span>
-                <button type="button" className={button} aria-label={`Open session in ${s.repo} started ${s.startedAt}`} aria-pressed={current} disabled={current} onClick={() => {
-                    setEndedNote(null);
-                    setRefusal(null);
-                    setOpen(s);
-                  }}>
-                  Open
-                </button>
-                <button type="button" className={button} aria-label={`End session in ${s.repo} started ${s.startedAt}`} onClick={() => void end(s)}>
-                  End session
-                </button>
-              </li>
-            );
-          })}
-        </ol>
+      {listShown && <ChatList sessions={chat.sessions!} onOpen={openChat} onEnd={end} focusMark />}
+      {logShown && (
+        <div ref={log} role="log" onClick={onLogClick} aria-label="Conversation" aria-live="polite" className="score-ui min-h-[80px] flex-1 overflow-auto rounded-control border border-border">
+          {transcript.entries.map((entry, i) => (
+            <EntryLine key={i} entry={entry} onDrawn={scrollToEnd} />
+          ))}
+          {chat.reconnecting && <p className="m-0 px-2 text-[12px] text-muted-foreground">Reconnecting…</p>}
+        </div>
       )}
-      {open !== null && (
-        <>
-          <div ref={log} role="log" aria-label="Conversation" aria-live="polite" className="score-ui min-h-[80px] flex-1 overflow-auto rounded-control border border-border">
-            {transcript.entries.map((entry, i) => (
-              <EntryLine key={i} entry={entry} onDrawn={scrollToEnd} />
-            ))}
-            {reconnecting && <p className="m-0 px-2 text-[12px] text-muted-foreground">Reconnecting…</p>}
-          </div>
-          <form onSubmit={(e) => void send(e)} className="flex flex-col gap-1">
-            <label className="flex flex-col gap-1">
-              <span className="sr-only">Message</span>
-              <textarea
-                ref={field}
-                value={text}
-                rows={2}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void send(e);
-                }}
-                className="score-ui resize-none rounded-control border border-border bg-surface-sunken p-1 text-foreground"
-              />
-            </label>
-            <div className="flex gap-2">
-              <button ref={sendButton} type="submit" className={button} disabled={busy || text.trim() === ''}>
-                Send
-              </button>
-              <button type="button" className={button} disabled={!transcript.running} onClick={() => void interrupt()}>
-                Interrupt
-              </button>
-            </div>
-          </form>
-        </>
+      {chat.endedNote !== null && (
+        <p data-chat-note aria-live="polite" className="score-ui m-0 text-muted-foreground">
+          {chat.endedNote}
+        </p>
       )}
+      <form onSubmit={send} className="flex flex-col gap-1">
+        {!chat.referenceRemoved && <ReferenceLine onRemove={removeReference} />}
+        <label className="flex flex-col gap-1">
+          <span className="sr-only">Message</span>
+          <textarea
+            ref={field}
+            data-chat-focus={listShown ? undefined : ''}
+            value={chat.text}
+            rows={2}
+            placeholder={open === null ? 'A message starts a new chat' : undefined}
+            onChange={(e) => chat.setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e);
+            }}
+            className="score-ui resize-none rounded-control border border-border bg-surface-sunken p-1 text-foreground"
+          />
+        </label>
+        <div className="flex gap-2">
+          <button ref={sendButton} type="submit" className={button} disabled={sending || chat.text.trim() === ''}>
+            {sending && open === null ? 'Starting…' : 'Send'}
+          </button>
+          {open !== null && transcript.running && (
+            <button type="button" className={button} onClick={() => void stop()}>
+              Stop
+            </button>
+          )}
+        </div>
+      </form>
     </section>
   );
 }

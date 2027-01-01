@@ -21,7 +21,7 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 
-from workitems import assignment, store
+from workitems import assignment, store, write_gate
 from workitems.models import WorkItem, WorkItemHistory, WorkItemLink
 
 PROJECT = 'test-project'          # the fixture catalog: refinement-agent, backend-agent
@@ -84,7 +84,8 @@ def counts() -> tuple[int, int, int]:
 
 def answer(item_id, status: str) -> WorkItem:
     """The way an approval's answer moves it (the brief's contract)."""
-    return store._transition_status_core(item_id, status, actor='alice', accepting=True)
+    return store._transition_status_core(item_id, status, actor='alice', origin=write_gate.Origins.EXTERNAL_API,
+                                         accepting=True)
 
 
 # ---------------------------------------------------------------------------

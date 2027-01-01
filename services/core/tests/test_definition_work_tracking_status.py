@@ -86,7 +86,7 @@ def test_a_status_on_the_ladder_is_accepted_on_a_specification_type_and_the_refu
         assert record(artifact.id)['statusHistory'] == []
 
     assert record(prd.id)['status'] == 'Ready for Audit'
-    assert len(record(prd.id)['statusHistory']) == 1
+    assert history(prd) == [(None, 'Draft', prd.uploaded_by), ('Draft', 'Ready for Audit', 'typist')]
 
 
 def test_the_library_api_returns_the_same_codes_as_core_s_status_call(library_env):
@@ -135,8 +135,8 @@ def test_no_caller_class_sets_a_status_outside_its_row_and_nothing_is_written(li
     for response in (through_library, through_admin, through_agent):
         assert response.status_code == 403, response.content
         assert response.json()['error'] == NOT_SETTABLE
-    assert record(prd.id)['status'] is None
-    assert record(prd.id)['statusHistory'] == []
+    assert record(prd.id)['status'] == 'Draft'
+    assert history(prd) == [(None, 'Draft', prd.uploaded_by)]
 
 
 def test_a_person_s_admin_session_cannot_set_audited_even_after_another_status(library_env):
@@ -164,7 +164,7 @@ def test_an_agent_credential_without_the_status_scope_is_refused(library_env):
     issued = issue(AGENT)
     LibraryCredential.objects.filter(pk=issued.id).update(scopes=['register', 'merge'])
     assert agent_set(prd, issued.token, 'WIP').status_code == 403
-    assert record(prd.id)['status'] is None
+    assert record(prd.id)['status'] == 'Draft'
 
 
 def test_the_caller_row_is_checked_after_the_ladder_and_before_the_type(library_env):
@@ -200,7 +200,7 @@ def test_each_change_keeps_who_when_and_the_previous_value_and_a_repeat_records_
 
     rows = record(prd.id)['statusHistory']
     assert [(r['previousStatus'], r['newStatus'], r['actor']) for r in rows] == [
-        (None, 'Draft', 'alice'), ('Draft', 'WIP', 'alice'), ('WIP', 'Ready for Audit', f'{AGENT}:sess-9')]
+        (None, 'Draft', prd.uploaded_by), ('Draft', 'WIP', 'alice'), ('WIP', 'Ready for Audit', f'{AGENT}:sess-9')]
     assert all(r['changedAt'] for r in rows)
 
     again = agent_set(prd, issued.token, 'Ready for Audit', session='sess-9')
@@ -233,13 +233,13 @@ def test_a_failed_history_insert_fails_the_call_and_leaves_the_status_unchanged(
 def test_the_actor_is_the_session_user_or_the_credential_and_never_the_body_or_a_header(library_env):
     prd = new_doc(type_name=PRD)
     alice = person('alice')
-    response = alice.post(f'/api/documents/{prd.id}/status', data=json.dumps({'status': 'Draft', 'actor': 'bob'}),
+    response = alice.post(f'/api/documents/{prd.id}/status', data=json.dumps({'status': 'WIP', 'actor': 'bob'}),
                           content_type='application/json',
                           headers={'X-CSRFToken': csrf(alice), 'X-Actor': 'someone'})
     assert response.status_code == 200
     issued = issue(AGENT)
-    assert agent_set(prd, issued.token, 'WIP', session='s7', actor='bob').status_code == 200
-    assert [actor for _p, _n, actor in history(prd)] == ['alice', f'{AGENT}:s7']
+    assert agent_set(prd, issued.token, 'Ready for Audit', session='s7', actor='bob').status_code == 200
+    assert [actor for _p, _n, actor in history(prd)] == [prd.uploaded_by, 'alice', f'{AGENT}:s7']
 
 
 # ----------------------------------------------------------------- REQ-08
@@ -248,7 +248,7 @@ def test_core_s_status_call_with_no_credential_is_refused_and_writes_nothing(lib
     prd = new_doc(type_name=PRD)
     anonymous = status_call(prd.id, {'status': 'Draft'}, client=Client(enforce_csrf_checks=True))
     assert anonymous.status_code == 401
-    assert record(prd.id)['status'] is None and record(prd.id)['statusHistory'] == []
+    assert record(prd.id)['status'] == 'Draft' and history(prd) == [(None, 'Draft', prd.uploaded_by)]
 
 
 def test_only_core_s_status_call_and_the_library_api_set_a_status(library_env):
@@ -279,7 +279,7 @@ def test_only_core_s_status_call_and_the_library_api_set_a_status(library_env):
 
 def test_the_status_history_and_commit_live_on_the_artifact_record_and_nowhere_else(library_env):
     prd = new_doc(type_name=PRD)
-    assert record(prd.id)['status'] is None and record(prd.id)['statusHistory'] == []
+    assert record(prd.id)['status'] == 'Draft' and history(prd) == [(None, 'Draft', prd.uploaded_by)]
 
     assert library_set(person('alice'), prd, {'status': 'Draft'}).status_code == 200
 
@@ -366,4 +366,4 @@ def test_an_agent_registration_leaves_every_other_document_s_status_alone(librar
     response = register(issued.token, write_incoming(library_env, AGENT, 'n.md'), documentType=PRD)
     assert response.status_code == 201
     assert record(prd.id)['status'] == 'Draft'
-    assert record(response.json()['id'])['status'] is None
+    assert record(response.json()['id'])['status'] == 'Draft'

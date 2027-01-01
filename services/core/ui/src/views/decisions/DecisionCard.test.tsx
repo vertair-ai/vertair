@@ -197,8 +197,9 @@ describe('REQ-06: one click answers', () => {
     setup(decision('d1'));
     await card();
     expect(screen.getByText(HINT)).toBeInTheDocument();
-    expect(option(4)).toHaveAccessibleDescription(HINT);
-    expect(option(1)).not.toHaveAttribute('aria-describedby');
+    expect(option(4)).toHaveAccessibleDescription(`Goes back to the asker ${HINT}`);
+    // Option 1 carries only what it does (Decision Status REQ-08), and not the hint.
+    expect(option(1)).toHaveAccessibleDescription('Closes the decision');
   });
 
   it('disables every control until the answer arrives, and a double click sends one request', async () => {
@@ -519,7 +520,7 @@ describe("REQ-14: an answer in the person's own words", () => {
     await card();
     await openOther(user);
     expect(own()).toBeDisabled();
-    expect(own()).toHaveAccessibleDescription(OWN_HINT);
+    expect(own()).toHaveAccessibleDescription(`Closes the decision ${OWN_HINT}`);
     await user.type(box()!, '   ');
     expect(own()).toBeDisabled();
     await user.click(own()!);
@@ -712,7 +713,7 @@ describe('REQ-06: the box beside its send button', () => {
     const send = screen.getByRole('button', { name: 'Send Need more info with this text' });
     expect(afterBox()!.firstElementChild).toBe(send);
     expect(screen.queryByRole('button', { name: 'Say what is unclear' })).toBeNull();
-    expect(option(4)).toHaveAccessibleDescription(HINT);
+    expect(option(4)).toHaveAccessibleDescription(`Goes back to the asker ${HINT}`);
     await user.keyboard('which store?');
     await user.click(send);
     await waitFor(() => expect(outcome()).toHaveTextContent('Answer taken: option 4.'));
@@ -850,5 +851,125 @@ describe('REQ-06: the box beside its send button', () => {
     release();
     await waitFor(() => expect(outcome()).toHaveTextContent('Answer taken: option 2.'));
     expect(core.answers).toHaveLength(1);
+  });
+});
+
+describe('Decision Status REQ-08: each answer says what it does before the click', () => {
+  const effect = (el: Element) => el.nextElementSibling;
+
+  it('puts "Closes the decision" under each unmarked option and under Other, and "Goes back to the asker" under a marked one and Need more info', async () => {
+    setup(decision('d1', { settlesNothing: [3, 4] }));
+    await card();
+    expect(option(1)).toHaveAccessibleDescription('Closes the decision');
+    expect(option(2)).toHaveAccessibleDescription('Closes the decision');
+    expect(option(3)).toHaveAccessibleDescription('Goes back to the asker');
+    expect(option(4)).toHaveAccessibleDescription(`Goes back to the asker ${HINT}`);
+    expect(other()).toHaveAccessibleDescription('Closes the decision');
+    // The words sit under the button, shown and not inside it.
+    for (const n of [1, 2, 3, 4]) expect(effect(option(n))).toHaveTextContent(n >= 3 ? 'Goes back to the asker' : 'Closes the decision');
+    expect(effect(other())).toHaveTextContent('Closes the decision');
+  });
+
+  it('keeps the words out of the buttons, so that their names do not change', async () => {
+    setup(decision('d1', { settlesNothing: [3, 4] }));
+    await card();
+    expect(option(1)).toHaveAccessibleName('1. Keep SQLite');
+    expect(option(3)).toHaveAccessibleName('3. Drop the store');
+    expect(option(4)).toHaveAccessibleName('4. Need more info');
+    expect(other()).toHaveAccessibleName('Other');
+    for (const n of [1, 2, 3, 4]) expect(option(n).textContent).not.toMatch(/Closes|Goes back/);
+  });
+
+  it('marks only Need more info when the asker gave no marks', async () => {
+    setup(decision('d1'));
+    await card();
+    expect(option(3)).toHaveAccessibleDescription('Closes the decision');
+    expect(option(4)).toHaveAccessibleDescription(`Goes back to the asker ${HINT}`);
+  });
+
+  it('shows the words of its option under the send button of the box', async () => {
+    const { user } = setup(decision('d1', { settlesNothing: [3, 4] }));
+    await card();
+    await user.click(screen.getByRole('button', { name: 'Add a reason for option 2' }));
+    const send2 = screen.getByRole('button', { name: 'Send option 2 with this reason' });
+    expect(send2).toHaveAccessibleDescription('Closes the decision');
+    await user.click(screen.getByRole('button', { name: 'Add a reason for option 3' }));
+    const send3 = screen.getByRole('button', { name: 'Send option 3 with this reason' });
+    expect(send3).toHaveAccessibleDescription('Goes back to the asker');
+    expect(group()).toHaveTextContent(/Send option 3 with this reason\s*CancelGoes back to the asker/);
+    await user.click(screen.getByRole('button', { name: 'Say what is unclear' }));
+    expect(screen.getByRole('button', { name: 'Send Need more info with this text' })).toHaveAccessibleDescription('Goes back to the asker');
+  });
+
+  it('shows "Closes the decision" under Submit, beside the hint while the box is blank', async () => {
+    const { user } = setup(decision('d1', { settlesNothing: [3, 4] }));
+    await card();
+    await openOther(user);
+    expect(own()).toHaveAccessibleDescription(`Closes the decision ${OWN_HINT}`);
+    await user.type(box()!, 'use both');
+    expect(own()).toHaveAccessibleDescription('Closes the decision');
+  });
+});
+
+describe('Decision Status REQ-09: the card after an answer that settles nothing', () => {
+  const back = (id: string, patch: Partial<Decision> = {}) =>
+    answered(id, '3. not yet', 'ready', { status: 'needs-clarification', outcome: 'with-the-asker', settlesNothing: [3, 4], ...patch });
+
+  it('says With the asker after a click on a marked option, with the answer and its time, and no control', async () => {
+    const { core, user } = setup(decision('d1', { settlesNothing: [3, 4] }));
+    await card();
+    await user.click(option(3));
+    await waitFor(() => expect(outcome()).toHaveTextContent('With the asker'));
+    expect(core.answers).toEqual([{ id: 'd1', body: { option: 3 } }]);
+    expect(outcome()).toHaveTextContent('Option 3: Drop the store');
+    expect(outcome().querySelector('[data-field="answer"] time')).toHaveAttribute('datetime', '2026-12-24T10:00:00Z');
+    expect(outcome()).toHaveTextContent('The asker will put the decision again.');
+    expect(controls()).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Other' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mark done' })).toBeNull();
+  });
+
+  it('keeps an unmarked option settling: it is Answer taken', async () => {
+    const { user } = setup(decision('d1', { settlesNothing: [3, 4] }));
+    await card();
+    await user.click(option(2));
+    await waitFor(() => expect(outcome()).toHaveTextContent('Answer taken: option 2. Waiting to be recorded'));
+  });
+
+  it('opens a decision that went back with the answer, its reason, and no control', async () => {
+    setup(back('d1'));
+    await card();
+    expect(outcome().querySelector('[data-field="outcome"]')).toHaveTextContent('With the asker');
+    expect(outcome()).toHaveTextContent('Reason: not yet');
+    expect(outcome()).toHaveTextContent('Answered by alice');
+    expect(outcome()).toHaveTextContent('The asker will put the decision again.');
+    expect(outcome()).not.toHaveTextContent('has stopped');
+    expect(within(outcome()).queryByRole('link', { name: 'Open the record task' })).toBeNull();
+    expect(controls()).toHaveLength(0);
+  });
+
+  it.each(['ready', 'assigned', 'in-progress', 'done'])('says nothing of a stopped task while the record task is %s', async (status) => {
+    setup(back('d1', { recordTask: { id: 'd1-task', status, statusSince: '2026-12-21T09:30:00Z' } }));
+    await card();
+    expect(outcome()).not.toHaveTextContent('The task that reads your answer has stopped');
+  });
+
+  it.each(['failed', 'cancelled', 'needs-clarification', 'waiting-on-dependency', 'in-review'])('says the task has stopped, and links it, when it is %s', async (status) => {
+    setup(back('d1', { recordTask: { id: 'd1-task', status, statusSince: '2026-12-21T09:30:00Z' } }));
+    await card();
+    expect(outcome()).toHaveTextContent('The task that reads your answer has stopped');
+    expect(within(outcome()).getByRole('link', { name: 'Open the record task' })).toHaveAttribute('href', '#/decisions?item=d1-task');
+  });
+
+  it.each(['with-the-asker', 'answer-taken', 'recorded'] as const)('links the newer decision whenever one puts this one again, here for %s', async (state) => {
+    setup(back('d1', { outcome: state, rePresentedBy: 'd2' }));
+    await card();
+    expect(within(outcome()).getByRole('link', { name: 'Open the newer decision' })).toHaveAttribute('href', '#/decisions?item=d2');
+  });
+
+  it('shows no link to a newer decision while none puts this one again', async () => {
+    setup(back('d1'));
+    await card();
+    expect(within(outcome()).queryByRole('link', { name: 'Open the newer decision' })).toBeNull();
   });
 });

@@ -14,7 +14,11 @@ interface Session {
   repo: string;
   startedAt: string;
   events: { id: string; fields: ChatEvent }[];
+  /** The ids of the messages Core accepted, as the chat's record keeps them. */
+  ids: Set<string>;
 }
+
+const UUID_FORM = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A browser EventSource: replays the session's events, resumes after `Last-Event-ID` when the connection drops. */
 export class FakeEventSource {
@@ -95,12 +99,21 @@ export function mockChat(api: MockApi, options: MockChatOptions = {}) {
     sessions,
     /** Every chat call, as `METHOD path`. */
     calls: [] as string[],
-    /** The text of each message the panel sent. */
+    /** The text of each message Core accepted, one per turn: a repeated id adds none. */
     messages: [] as string[],
+    /** The id of each message Core accepted, in the same order. */
+    messageIds: [] as string[],
     interrupts: 0,
     /** Answers the named route once with a refusal: `start`, `list`, `message`, `interrupt`, `end`, `events`. */
     refuseNext(route: 'start' | 'list' | 'message' | 'interrupt' | 'end' | 'events', status: number, body: unknown) {
       refuse[route] = { status, body };
+    },
+    /**
+     * The next call to the route is carried out, and its answer is lost on the way back: the browser's fetch rejects, as
+     * it does when the connection drops after the request went out.
+     */
+    loseNext(route: 'start' | 'list' | 'message') {
+      lose.add(route);
     },
     /** Whether the next stream connection is refused (`refuseNext('events', …)`); the browser sees no status. */
     takeStreamRefusal(): boolean {
@@ -108,7 +121,7 @@ export function mockChat(api: MockApi, options: MockChatOptions = {}) {
     },
     /** Adds a live session, as one that survived a reload. */
     seed(repo = repos[0]): Session {
-      const s: Session = { sessionId: UUID(++seq), repo, startedAt: '2026-12-23T09:00:00Z', events: [] };
+      const s: Session = { sessionId: UUID(++seq), repo, startedAt: '2026-12-23T09:00:00Z', events: [], ids: new Set() };
       sessions.set(s.sessionId, s);
       return s;
     },
@@ -146,6 +159,12 @@ export function mockChat(api: MockApi, options: MockChatOptions = {}) {
   };
 
   let held: Promise<void> | null = null;
+  const lose = new Set<string>();
+  /** Throws, as a fetch whose answer was lost does, when the route's next answer is to be lost. */
+  const lost = <T,>(route: string, a: T): T => {
+    if (!lose.delete(route)) return a;
+    throw new TypeError('Failed to fetch');
+  };
   const take = (route: keyof typeof refuse) => {
     const r = refuse[route];
     delete refuse[route];
@@ -163,7 +182,7 @@ export function mockChat(api: MockApi, options: MockChatOptions = {}) {
     if (req.path === '/api/chat/sessions' && req.method === 'GET') {
       const r = take('list');
       if (r) return r;
-      return { status: 200, body: { sessions: [...sessions.values()].map(({ sessionId, repo, startedAt }) => ({ sessionId, repo, startedAt })) } };
+      return lost('list', { status: 200, body: { sessions: [...sessions.values()].map(({ sessionId, repo, startedAt }) => ({ sessionId, repo, startedAt })), repos } });
     }
     if (req.path === '/api/chat/sessions' && req.method === 'POST') {
       if (held !== null) {
@@ -180,7 +199,7 @@ export function mockChat(api: MockApi, options: MockChatOptions = {}) {
       if (repo !== undefined && !repos.includes(repo)) return { status: 404, body: { error: 'no such repository' } };
       if (sessions.size >= limit) return { status: 409, body: { error: `You already have ${limit} chat sessions; end one first.` } };
       const s = chat.seed(repo ?? repos[0]);
-      return { status: 201, body: { sessionId: s.sessionId, repo: s.repo } };
+      return lost('start', { status: 201, body: { sessionId: s.sessionId, repo: s.repo } });
     }
     const m = /^\/api\/chat\/sessions\/([^/]+)(\/messages|\/interrupt|\/events)?$/.exec(req.path);
     if (m === null) return { status: 404, body: { error: 'not found' } };
@@ -189,10 +208,23 @@ export function mockChat(api: MockApi, options: MockChatOptions = {}) {
       const r = take('message');
       if (r) return r;
       const b = body();
-      if (Object.keys(b).some((k) => k !== 'text') || typeof b.text !== 'string' || b.text === '') return { status: 400, body: { error: 'text must be a non-empty string' } };
-      if (!mine(id)) return { status: 404, body: { error: 'no such session' } };
-      chat.messages.push(b.text);
-      return { status: 202, body: { sessionId: id, result: 'sent' } };
+      if (Object.keys(b).some((k) => k !== 'text' && k !== 'id' && k !== 'reference') || typeof b.text !== 'string' || b.text === '') return { status: 400, body: { error: 'text must be a non-empty string' } };
+      if (b.id !== undefined && (typeof b.id !== 'string' || !UUID_FORM.test(b.id))) return { status: 400, body: { error: 'id must be a UUID' } };
+      if (b.reference !== undefined && (typeof b.reference !== 'object' || b.reference === null || Array.isArray(b.reference))) return { status: 400, body: { error: 'reference must be an object' } };
+      const s = mine(id);
+      if (!s) return { status: 404, body: { error: 'no such session' } };
+      const messageId = typeof b.id === 'string' ? b.id.toLowerCase() : crypto.randomUUID();
+      // A repeated id is answered as the first was, and writes no second event and starts no second turn.
+      if (!s.ids.has(messageId)) {
+        s.ids.add(messageId);
+        chat.messages.push(b.text);
+        chat.messageIds.push(messageId);
+        // The event comes before the command: the person's message stands in the stream before any reply.
+        // Core writes the reference into the event as JSON text, and leaves the field out when the message has none.
+        const reference = b.reference === undefined ? {} : { reference: JSON.stringify(b.reference) };
+        chat.emit(id, { type: 'user', id: messageId, text: b.text, ...reference });
+      }
+      return lost('message', { status: 202, body: { sessionId: id, result: 'sent', id: messageId } });
     }
     if (req.method === 'POST' && tail === '/interrupt') {
       const r = take('interrupt');

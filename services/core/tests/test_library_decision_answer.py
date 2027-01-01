@@ -23,8 +23,8 @@ from tests.test_library_work_item import PROJECT, new_decision, new_item, person
 from tests.test_library_work_item_comment import (
     WAIT_S, finish, in_thread, row_is_locked, wait_for_a_blocked_backend,
 )
-from workitems import project_config, store
-from workitems.models import OutboxEvent, WorkItem, WorkItemComment
+from workitems import project_config, store, write_gate
+from workitems.models import OutboxEvent, WorkItem, WorkItemComment, WorkItemHistory
 
 __all__ = ['lib', 'committed_lib', 'permissive_jira', 'pm_agents']
 
@@ -469,3 +469,238 @@ def test_req13_an_answer_returns_the_decisions_number_unchanged(lib):
     number = read_decision(alice, decision)['decisionNumber']
     assert answer(alice, decision, {'own': 'my words'}).json()['decisionNumber'] == number
 
+
+
+# ------------------------------------------------- decision-status.md REQ-03
+
+def with_marks(decision: str, marks) -> str:
+    """The decision with the marks ``marks``: the options that settle
+    nothing (decision-status.md REQ-01)."""
+    WorkItem.objects.filter(id=decision).update(settles_nothing=marks)
+    return decision
+
+
+def status_rows(decision: str) -> list[tuple]:
+    """The decision's changes of status, without the row of its creation."""
+    return list(WorkItemHistory.objects.filter(work_item_id=decision, field='status', old_value__isnull=False)
+                .order_by('occurred_at', 'id').values_list('old_value', 'new_value', 'actor'))
+
+
+def status_events(decision: str) -> list[dict]:
+    return [row.payload for row in OutboxEvent.objects.filter(
+        work_item_id=decision, event_type='work_item.status_changed').order_by('id')]
+
+
+def blocked_by(decision: str) -> str:
+    item = new_item(status='waiting-on-dependency')
+    store.create_link(decision, item, 'blocks', actor='tester')
+    return item
+
+
+@pytest.mark.parametrize('body, text', [
+    ({'option': 3}, '3'), ({'option': 4, 'reason': 'why?'}, '4. why?'),
+])
+def test_req03_a_marked_option_sends_the_decision_back_in_the_same_request(lib, body, text):
+    alice = person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    item = blocked_by(decision)
+    OutboxEvent.objects.all().delete()
+
+    response = answer(alice, decision, body)
+
+    assert response.status_code == 200, response.content
+    assert the_comment() == ('alice', text, None)
+    assert response.json()['status'] == 'needs-clarification'
+    assert status_of(decision) == 'needs-clarification'
+    assert status_rows(decision) == [('ready', 'needs-clarification', 'system:answer')]
+    assert [event['origin'] for event in status_events(decision)] == ['rollup']
+    assert status_of(task) == 'ready'
+    assert status_of(item) == 'waiting-on-dependency'
+    assert not OutboxEvent.objects.filter(work_item_id=item).exists()
+
+
+@pytest.mark.parametrize('text', ['3', '4. why?', 'option 3', 'Option 4: not yet', '  3'])
+def test_req03_a_comment_that_names_a_marked_option_sends_it_back(lib, text):
+    person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    store.append_comment(decision, 'alice', text)
+    assert status_of(decision) == 'needs-clarification'
+    assert [row[1] for row in status_rows(decision)] == ['needs-clarification']
+    assert status_of(task) == 'ready'
+
+
+@pytest.mark.parametrize('body', [{'option': 2}, {'own': '3 would be fine'}])
+def test_req03_a_settling_answer_leaves_the_decision_at_ready(lib, body):
+    alice = person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    response = answer(alice, decision, body)
+    assert response.status_code == 200, response.content
+    assert response.json()['status'] == 'ready'
+    assert status_rows(decision) == []
+    assert status_of(task) == 'ready'
+
+
+@pytest.mark.parametrize('text', ['30', '3x', '3.5', '3,5', 'Need more info', 'Own answer: 3', ''])
+def test_req03_a_text_that_names_no_marked_option_changes_no_status(lib, text):
+    person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    store.append_comment(decision, 'alice', text or ' ')
+    assert status_rows(decision) == []
+    assert status_of(task) == 'ready'
+
+
+def test_req03_a_decision_without_marks_is_not_sent_back(lib):
+    alice = person()
+    decision, [task] = new_decision()
+    assert answer(alice, decision, {'option': 3}).status_code == 200
+    assert status_rows(decision) == []
+    assert status_of(task) == 'ready'
+
+
+def test_req03_a_comment_in_the_administration_form_has_the_same_effect(lib):
+    person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    store.append_comment(decision, 'alice', '3', origin=write_gate.Origins.ADMIN_UI)
+    assert status_of(decision) == 'needs-clarification'
+    assert status_rows(decision) == [('ready', 'needs-clarification', 'system:answer')]
+    assert status_of(task) == 'ready'
+
+
+def test_req03_a_relayed_answer_has_the_same_effect(lib, pm_agents):
+    person()
+    session = manager()
+    decision = with_marks(put_decision(session), [3, 4])
+    response = answer(session, decision, {'option': 3, 'relay': True})
+    assert response.status_code == 200, response.content
+    assert response.json()['status'] == 'needs-clarification'
+    assert status_rows(decision)[-1] == ('ready', 'needs-clarification', 'system:answer')
+
+
+def test_req03_only_the_comment_that_takes_the_answer_moves_the_decision(lib):
+    person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    store.append_comment(decision, 'alice', '2')
+    store.append_comment(decision, 'alice', '3')
+    store.append_comment(decision, 'bob', '3')
+    assert status_rows(decision) == []
+    assert status_of(decision) == 'ready'
+
+
+def test_req03_a_comment_by_someone_else_moves_nothing(lib):
+    person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    store.append_comment(decision, 'bob', '3')
+    assert status_rows(decision) == []
+    assert status_of(task) == 'proposed'
+
+
+def test_req03_a_decision_set_to_needs_clarification_by_hand_and_answered_settling_is_at_ready(lib):
+    alice = person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    item = blocked_by(decision)
+    set_status(decision, 'needs-clarification')
+    OutboxEvent.objects.all().delete()
+
+    response = answer(alice, decision, {'option': 2})
+
+    assert response.status_code == 200, response.content
+    assert response.json()['status'] == 'ready'
+    assert status_rows(decision)[-1] == ('needs-clarification', 'ready', 'system:answer')
+    assert [event['origin'] for event in status_events(decision)] == ['rollup']
+    assert status_of(item) == 'waiting-on-dependency'
+    set_status(decision, 'done')
+    assert status_of(item) == 'ready'
+
+
+def test_req03_a_marked_answer_leaves_a_decision_at_needs_clarification_as_it_is(lib):
+    alice = person()
+    decision, _ = new_decision()
+    with_marks(decision, [3, 4])
+    set_status(decision, 'needs-clarification')
+    before = status_rows(decision)
+    assert answer(alice, decision, {'option': 3}).status_code == 200
+    assert status_rows(decision) == before
+    assert status_of(decision) == 'needs-clarification'
+
+
+def test_req03_an_error_after_the_comment_leaves_no_comment_and_no_status_change(lib, monkeypatch):
+    alice = person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    OutboxEvent.objects.all().delete()
+    real = store._apply_status_change
+
+    def fail_on_the_decision(item, *args, **kwargs):
+        if str(item.id) == decision:
+            raise RuntimeError('injected')
+        return real(item, *args, **kwargs)
+
+    monkeypatch.setattr(store, '_apply_status_change', fail_on_the_decision)
+    alice.raise_request_exception = False
+    assert answer(alice, decision, {'option': 3}).status_code == 500
+    assert WorkItemComment.objects.count() == 0
+    assert status_of(decision) == 'ready'
+    assert status_of(task) == 'proposed'
+    assert status_rows(decision) == []
+    assert OutboxEvent.objects.count() == 0
+
+
+def test_req03_two_answers_at_the_same_moment_give_one_answer_and_one_status_row(committed_lib):
+    """Two real connections, released together by a barrier, five times."""
+    alice = person()
+    token = csrf(alice)
+    for _ in range(5):
+        decision, [task] = new_decision()
+        with_marks(decision, [3, 4])
+        barrier = threading.Barrier(2)
+
+        def send(option):
+            barrier.wait(WAIT_S)
+            return answer(alice, decision, {'option': option}, token=token).status_code
+
+        running = [in_thread(lambda o=option: send(o)) for option in (3, 4)]
+        assert sorted(finish(*one) for one in running) == [200, 409]
+        assert WorkItemComment.objects.filter(work_item_id=decision).count() == 1
+        assert status_rows(decision) == [('ready', 'needs-clarification', 'system:answer')]
+        assert status_of(task) == 'ready'
+
+
+def test_req03_two_comments_at_the_same_moment_give_one_status_row(committed_lib):
+    """Two real connections, through the store's comment path alone, which
+    takes the decision's lock itself."""
+    person()
+    for _ in range(5):
+        decision, [task] = new_decision()
+        with_marks(decision, [3, 4])
+        barrier = threading.Barrier(2)
+
+        def send(text):
+            barrier.wait(WAIT_S)
+            return store.append_comment(decision, 'alice', text)
+
+        running = [in_thread(lambda t=text: send(t)) for text in ('3', '4')]
+        for one in running:
+            finish(*one)
+        assert status_rows(decision) == [('ready', 'needs-clarification', 'system:answer')]
+        assert status_of(task) == 'ready'
+
+
+def test_req03_a_comment_on_a_decision_locks_its_row_before_it_writes(committed_lib):
+    person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    with transaction.atomic():
+        WorkItem.objects.select_for_update().get(id=decision)
+        thread, outcome = in_thread(lambda: store.append_comment(decision, 'alice', '3'))
+        wait_for_a_blocked_backend()
+        assert WorkItemComment.objects.count() == 0
+    finish(thread, outcome)
+    assert status_of(decision) == 'needs-clarification'

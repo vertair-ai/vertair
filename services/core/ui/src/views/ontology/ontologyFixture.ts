@@ -56,7 +56,7 @@ export function statements(extraItems = 0): MockStatement[] {
     { subject: WORK_ITEM, property: TYPE, object: iri(`${AIG}WorkItem`), sources: record('id') },
     { subject: WORK_ITEM, property: `${AIG}identity`, object: literal('w-7'), sources: record('id') },
     { subject: WORK_ITEM, property: `${AIG}implements`, object: iri(REQ04), sources: record('specification_links[3]') },
-    // A diagnostic states the local identifier it is about; the search leaves it out.
+    // A diagnostic states the local identifier it is about; it is no neighbour of the item.
     { subject: 'urn:vertair:semantics:diagnostic:d1', property: TYPE, object: iri(`${AIG}Diagnostic`) },
     { subject: 'urn:vertair:semantics:diagnostic:d1', property: `${AIG}localIdentifier`, object: literal('REQ-04') },
   ];
@@ -86,6 +86,29 @@ export const PROFILE: Profile = {
     { iri: `${AIG}title`, kind: 'datatype', label: 'title', comment: null, subPropertyOf: ['http://purl.org/dc/terms/title'], domain: [], range: [] },
     { iri: `${AIG}value`, kind: 'property', label: 'value', comment: null, subPropertyOf: [], domain: [], range: [] },
   ],
+};
+
+/**
+ * The same part of the profile with the comments the built-in profile gives these terms (services/memory/semantics/profile/ontology.ttl),
+ * as the lookup page reads it. `aig:value` has no comment there, so its definition comes from the definitions file.
+ */
+const COMMENTS: Record<string, string> = {
+  [`${AIG}Claim`]: 'An assertion or promoted fact: its category, text, the entities it is about and its evidence, rebuilt from the assertion record.',
+  [`${AIG}Entity`]: 'Something the semantic layer records in a document: the document itself, a section or an item.',
+  [`${AIG}Item`]: 'A list item led by a bold identifier the profile recognizes.',
+  [`${AIG}Section`]: 'An ATX heading outside a fenced code block.',
+  [`${AIG}SpecificationDocument`]: 'A document Core types with a specification type (Document Declarations REQ-08).',
+  [`${AIG}WorkItem`]: 'A Core work item, named by its canonical id.',
+  [`${AIG}about`]: 'The subject a diagnostic, or an assertion (aig:Claim), is about. Select claims by rdf:type aig:Claim, never by aig:about alone.',
+  [`${AIG}cites`]: "A citation derived from one of the profile's citation forms. Narrower than dcterms:references.",
+  [`${AIG}implements`]: "The requirement entity a work item's specification link resolves to (REQ-04).",
+  [`${AIG}inDocument`]: 'The document an entity is in.',
+  [`${AIG}title`]: "An entity's title: a document's as the profile says it is declared, a section's or item's own.",
+};
+
+export const LOOKUP_PROFILE: Profile = {
+  classes: PROFILE.classes.map((c) => ({ ...c, comment: c.comment ?? COMMENTS[c.iri] ?? null })),
+  properties: PROFILE.properties.map((p) => ({ ...p, comment: p.comment ?? COMMENTS[p.iri] ?? null })),
 };
 
 /** An open assertion about the specification, and a promoted fact about it and the brief. */

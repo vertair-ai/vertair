@@ -96,8 +96,12 @@ def failure_report(*prs, build='failed-1'):
 
 
 def move(item_id, *statuses, actor='a-person'):
+    # The default actor is a person, whose moves come through the outside
+    # interface (work-item-paths.md REQ-03). Another actor keeps the
+    # store's default origin, that of Vertair itself.
+    origin = {'origin': write_gate.Origins.EXTERNAL_API} if actor == 'a-person' else {}
     for status in statuses:
-        store.transition_status(item_id, status, actor=actor)
+        store.transition_status(item_id, status, actor=actor, **origin)
 
 
 def status(item_id):

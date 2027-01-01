@@ -11,7 +11,8 @@ back together (the outbox, ``artifacts.events.record_upload``).
   becomes a record whose ``path`` is ``git/<repo>/<path>``, ``source``
   ``git``, ``latest_commit`` the commit, ``uploaded_by`` the actor, with the
   document type when one is given and, for a Feature Specification, its
-  governing PRD (Governing PRD Link REQ-03); event ``created``.
+  governing PRD (Governing PRD Link REQ-03), and Draft for a specification
+  type (Documents by Status REQ-04); event ``created``.
 - ``announce_change``: a registered document changed (a merge, a save
   outside the git portion, or a commit the reconcile pass found):
   ``updated_at`` is now, ``latest_commit`` the commit when there is one;
@@ -21,7 +22,7 @@ back together (the outbox, ``artifacts.events.record_upload``).
 ``announce_change`` also returns an Audited document to Ready for Audit when
 it records a different commit (Definition Work Tracking REQ-15,
 ``artifacts.audited.revert_if_audited``); a record ``register_git_file``
-creates has no status to return.
+creates is at most Draft, so it has no Audited status to return.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ import uuid
 from django.utils import timezone
 
 from artifacts import audited, events
-from artifacts.models import SOURCE_GIT, Artifact, DocumentType, record_governing_prd
+from artifacts.models import SOURCE_GIT, Artifact, DocumentType, record_governing_prd, start_as_draft
 
 
 def register_git_file(record_path: str, *, commit: str, actor: str, document_type: str | None = None,
@@ -48,6 +49,9 @@ def register_git_file(record_path: str, *, commit: str, actor: str, document_typ
     )
     if governing_prd is not None:
         record_governing_prd(artifact, previous=None, new=governing_prd, actor=actor, changed_at=now)
+    # Documents by Status REQ-04: a specification starts as Draft, before
+    # the one ``artifact.uploaded`` event that announces the record.
+    start_as_draft(artifact, actor=actor, changed_at=now)
     events.record_upload(artifact, created=True)
     return artifact
 

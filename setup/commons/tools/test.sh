@@ -19,6 +19,9 @@
 #                                 (Chat Panel REQ-03, REQ-06, REQ-07)
 #   ../../../services/pm-agents/chat/adapters/conformance.test.js  the chat
 #                                 adapter conformance test (Chat Panel REQ-04)
+#   ../../../services/pm-agents/chat/adapters/walk.test.js  the walk's
+#                                 stand-in adapter, against a stand-in for
+#                                 Core (Chat Panel REQ-17; no Redis)
 #
 # The two a2a files run their tool as a real child process against the same
 # test Redis, because that is the path a producer invokes; each writes only to
@@ -37,7 +40,7 @@
 # mount could regress with every suite green. It needs git only (no Redis, no
 # npm package); it builds temporary repositories and runs the mirror script.
 #
-# The two chat files are run from here for the same reason: the chat process
+# The chat files are run from here for the same reason: the chat process
 # is the PM Agents container's, and no other suite reaches it. The chat
 # process's test uses the fixed command stream and live-key names Core's side
 # defines, and deletes every live key as the process does on start, so it
@@ -189,4 +192,5 @@ flock "$LOCK_FILE" node --test \
   ../../binding/tables.test.js \
   ../../../services/pm-agents/code-access.test.js \
   ../../../services/pm-agents/chat/chat-process.test.js \
-  ../../../services/pm-agents/chat/adapters/conformance.test.js
+  ../../../services/pm-agents/chat/adapters/conformance.test.js \
+  ../../../services/pm-agents/chat/adapters/walk.test.js

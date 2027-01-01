@@ -3,7 +3,7 @@ import { getJson, postJson } from './api';
 import type { WorkItem, WorkItemComment } from './workItems';
 
 /** What Core derives from stored facts about a decision (REQ-02). */
-export type Outcome = 'recorded' | 're-presented' | 'answer-taken' | 'open';
+export type Outcome = 'recorded' | 're-presented' | 'with-the-asker' | 'answer-taken' | 'open';
 
 /** The comment that the record task's agent reads as the answer; `body` is the text as it was written. */
 export interface DecisionAnswer {
@@ -43,6 +43,8 @@ export interface Decision extends WorkItem {
   rePresentedBy: string | null;
   /** The items the decision affects, in Core's order. An older Core sends none. */
   affects?: AffectedItem[];
+  /** The numbers of the options that settle nothing and send the decision back to the asker, or null when the asker did not say. An older Core sends none. */
+  settlesNothing?: number[] | null;
 }
 
 export interface DecisionQuery {

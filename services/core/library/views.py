@@ -30,6 +30,9 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       (Workflow View REQ-02, REQ-03;
                                       ``library.statuses``); the lifecycle
                                       relay is ``/api/semantics/lifecycle``
+  GET  /api/work-item-moves           every move of a work item, its starts and
+                                      its six paths (Work-item paths REQ-12;
+                                      ``library.moves``)
   GET  /api/projects/<project>/activity  a project's latest activity, newest
                                       first (Quota-Aware Dispatch REQ-07;
                                       ``library.activity``)
@@ -106,7 +109,11 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
 
 ``<ref>`` is an artifact id or ``git/<repo>/<path>``. Every call needs a
 person's session (``library.auth``) except the merge, which an agent token
-with ``merge`` may also make. Who is calling is in ``library.auth``.
+with ``merge`` may also make, and a ``GET`` to a view that names
+``read_scope``, which a chat's token with ``read`` may make as the chat's
+person (Chat on Every Page REQ-09). Which views name ``read_scope`` is said
+in their own modules; a view without it refuses a chat's token. Who is
+calling is in ``library.auth``.
 
 **Authentication comes first** (REQ-11). ``library_view`` authenticates
 before it looks at the method, and every other path under ``/api`` reaches
@@ -157,15 +164,17 @@ def _error(err) -> JsonResponse:
     return JsonResponse(err.body, status=err.status)
 
 
-def library_view(methods: list[str], *, agent_scope: str | None = None):
+def library_view(methods: list[str], *, agent_scope: str | None = None, read_scope: str | None = None):
     """A library API view: authenticated first (``auth.authenticate``), then
     held to ``methods`` (405 otherwise). The view takes the caller after the
-    request. CSRF is checked in ``auth.authenticate`` (see there)."""
+    request. CSRF is checked in ``auth.authenticate`` (see there).
+    ``read_scope`` admits a chat's ``GET`` as its person, and nothing else
+    (``auth.authenticate``)."""
     def decorate(view):
         @csrf_exempt
         @functools.wraps(view)
         def wrapped(request, *args, **kwargs):
-            caller, refusal = auth.authenticate(request, agent_scope=agent_scope)
+            caller, refusal = auth.authenticate(request, agent_scope=agent_scope, read_scope=read_scope)
             if refusal is not None:
                 return refusal
             if request.method not in methods:

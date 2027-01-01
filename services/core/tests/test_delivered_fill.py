@@ -17,7 +17,7 @@ from django.utils import timezone
 
 from artifacts import delivered_fill
 from artifacts.models import ArtifactStatusChange, ArtifactSupersession
-from tests.artifacts_support import admin_client
+from tests.artifacts_support import admin_client, without_status
 from tests.test_definition_work_tracking_status import library_set, new_doc
 from tests.test_library_access_support import library_env, record, status_call  # noqa: F401
 from tests.test_library_app_support import person
@@ -27,6 +27,11 @@ from tests.test_v82_status_delivered import (  # noqa: F401
 from workitems.models import WorkItem
 
 
+def old_doc(**kwargs):
+    """A document from before the rule that a new specification starts as Draft."""
+    return without_status(new_doc(**kwargs))
+
+
 def item_count() -> int:
     return WorkItem.all_objects.count()
 
@@ -34,7 +39,7 @@ def item_count() -> int:
 # ------------------------------------------------------------ the function
 
 def test_a_specification_with_an_empty_status_becomes_delivered_with_one_history_row_by_core(library_env):
-    feature = new_doc(type_name=FEATURE)
+    feature = old_doc(type_name=FEATURE)
     before = item_count()
 
     outcome = delivered_fill.set_delivered(feature.pk)
@@ -50,7 +55,7 @@ def test_a_specification_with_an_empty_status_becomes_delivered_with_one_history
 
 
 def test_the_second_call_writes_nothing(library_env):
-    feature = new_doc(type_name=FEATURE)
+    feature = old_doc(type_name=FEATURE)
     assert delivered_fill.set_delivered(feature.pk).written
 
     again = delivered_fill.set_delivered(feature.pk)
@@ -61,7 +66,7 @@ def test_the_second_call_writes_nothing(library_env):
 
 @pytest.mark.parametrize('status', ['Draft', 'In Progress', 'Audited'])
 def test_a_specification_with_a_status_is_not_set(library_env, status):
-    feature = new_doc(type_name=FEATURE)
+    feature = old_doc(type_name=FEATURE)
     type(feature).objects.filter(pk=feature.pk).update(status=status)
 
     outcome = delivered_fill.set_delivered(feature.pk)
@@ -72,7 +77,7 @@ def test_a_specification_with_a_status_is_not_set(library_env, status):
 
 
 def test_a_replaced_specification_is_not_set(library_env):
-    old, new = new_doc(type_name=FEATURE), new_doc(type_name=FEATURE)
+    old, new = old_doc(type_name=FEATURE), old_doc(type_name=FEATURE)
     ArtifactSupersession.objects.create(superseding=new, superseded=old, actor='tester', added_at=timezone.now())
 
     outcome = delivered_fill.set_delivered(old.pk)
@@ -82,7 +87,7 @@ def test_a_replaced_specification_is_not_set(library_env):
 
 
 def test_a_document_that_is_not_a_specification_is_not_set(library_env):
-    prd = new_doc(type_name=PRD)
+    prd = old_doc(type_name=PRD)
 
     outcome = delivered_fill.set_delivered(prd.pk)
 
@@ -95,7 +100,7 @@ def test_a_missing_document_is_reported(library_env):
 
 
 def test_the_text_and_the_update_time_of_the_document_do_not_change(library_env):
-    feature = new_doc(type_name=FEATURE)
+    feature = old_doc(type_name=FEATURE)
     before = type(feature).objects.get(pk=feature.pk)
 
     delivered_fill.set_delivered(feature.pk)
@@ -107,7 +112,7 @@ def test_the_text_and_the_update_time_of_the_document_do_not_change(library_env)
 # --------------------------------------------- the routes still refuse others
 
 def test_a_person_is_still_refused_delivered_with_the_present_code(agent):
-    feature = new_doc(type_name=FEATURE)
+    feature = old_doc(type_name=FEATURE)
     story(feature, finished=True)
     body = {'status': 'Delivered', 'taskId': str(delivery_task()), 'basis': [str(feature.pk)]}
 
@@ -120,7 +125,7 @@ def test_a_person_is_still_refused_delivered_with_the_present_code(agent):
 
 
 def test_an_agent_without_its_delivery_check_task_is_still_refused_with_the_present_code(agent):
-    feature = new_doc(type_name=FEATURE)
+    feature = old_doc(type_name=FEATURE)
     story(feature, finished=True)
 
     refused = deliver(feature, agent.token, basis=[feature])
@@ -130,7 +135,7 @@ def test_an_agent_without_its_delivery_check_task_is_still_refused_with_the_pres
 
 
 def test_an_agent_whose_basis_is_not_done_is_still_refused_with_the_present_code(agent):
-    feature = new_doc(type_name=FEATURE)
+    feature = old_doc(type_name=FEATURE)
     story(feature, finished=False)
 
     refused = deliver(feature, agent.token, task=delivery_task(), basis=[feature])

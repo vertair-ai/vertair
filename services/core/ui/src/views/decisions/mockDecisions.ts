@@ -5,7 +5,7 @@ import type { MockApi } from '../../testing/mockApi';
 /**
  * A stand-in for Core's decision routes as Decision Card REQ-01, REQ-02, REQ-06, REQ-13 and REQ-14 state them: the list
  * and its three parameters, the one read with its number, and the answer write, by option or in the person's own words,
- * with its refusals, and the close by its User Assignee (REQ-06 of the affects brief), with the refusals in Core's order. It also serves each decision's work item read, whose
+ * with its refusals, and the close by its User Assignee (REQ-06 of the affects brief), with the refusals in Core's order. An answer that names an option in `settlesNothing` sends the decision back to the asker: its outcome is `with-the-asker`, and it cannot be marked done (Decision Status REQ-08, REQ-09). It also serves each decision's work item read, whose
  * `decision` and `commentable` follow Work Item Modal REQ-03 and REQ-05, and whose `prdReview` is null, as a decision is no review task (New PRD REQ-05), and `approval` null, as it is no approval (Decision and Approval Types REQ-11), and whose `choices` is null while it is open (Act on a Work Item REQ-01). The card and its calls run for real; only Core is replaced.
  */
 export const MENU = [
@@ -71,6 +71,8 @@ export const decision = (id: string, patch: Partial<Decision> = {}): Decision =>
   record: null,
   rePresentedBy: null,
   affects: [],
+  // The asker gave no marks.
+  settlesNothing: null,
   ...patch,
 });
 
@@ -142,6 +144,7 @@ export function mockDecisions(api: MockApi, seed: Decision[], options: { closedS
       if (typeof body !== 'object' || body === null || Array.isArray(body) || Object.keys(body).length > 0) return refuse(400, 'BAD_REQUEST', 'Send an empty JSON object.');
       if (d.assignee_user !== api.username) return refuse(403, 'NOT_THE_ASSIGNEE', `Only ${d.assignee_user} can close this decision.`);
       if (isClosed(d)) return json(200, d);
+      if (d.outcome === 'with-the-asker') return refuse(409, 'WITH_THE_ASKER', 'This decision went back to the asker, so it cannot be marked done.');
       if (d.answer === null && d.record === null) return refuse(409, 'NOT_ANSWERED_YET', 'This decision has no answer yet, so it cannot be closed.');
       const next: Decision = { ...d, status: 'done' };
       decisions.set(d.id, next);
@@ -160,9 +163,12 @@ export function mockDecisions(api: MockApi, seed: Decision[], options: { closedS
     if (d.recordTask.status !== 'proposed') return refuse(409, 'ALREADY_ANSWERED', 'An answer to this decision was already taken.');
     if (isClosed(d)) return refuse(404, 'DECISION_CLOSED', 'This decision is closed, so it takes no answer.');
     const text = own ? `Own answer: ${(body.own as string).trim()}` : body.reason === undefined ? String(body.option) : `${body.option}. ${String(body.reason).trim()}`;
+    // An option with a mark settles nothing: the decision goes back to the asker at once.
+    const back = !own && (d.settlesNothing ?? []).includes(Number(body.option));
     const next: Decision = {
       ...d,
-      outcome: 'answer-taken',
+      ...(back ? { status: 'needs-clarification' } : {}),
+      outcome: back ? 'with-the-asker' : 'answer-taken',
       answer: { body: text, author: api.username, createdAt: NOW, relayedBy: null },
       comments: [...d.comments, comment(`c${d.comments.length + 1}`, api.username, text, NOW)],
       recordTask: { ...d.recordTask, status: 'ready', statusSince: new Date().toISOString() },

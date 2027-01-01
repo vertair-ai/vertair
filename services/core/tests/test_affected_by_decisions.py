@@ -23,7 +23,7 @@ from library.decision_affects import affected_by_decisions, block_of
 from tests.test_library_app_support import lib  # noqa: F401 (fixture)
 from tests.test_library_decisions import describe, re_present, read_decision, record_answer
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status
-from workitems import project_config, store
+from workitems import project_config, store, write_gate
 from workitems.models import WorkItem
 
 KEYS = {'id', 'decisionNumber', 'question', 'block', 'link', 'answer', 'recordId'}
@@ -41,16 +41,20 @@ def affected(item_id: str) -> list[dict]:
 
 
 def closed_decision(item_id: str | None, *, link='blocks', answer='2. fits the budget', close='done',
-                    description=None) -> str:
+                    description=None, origin=None) -> str:
     """A decision that affects ``item_id``, answered by its assignee and then
-    closed, as the close leaves it."""
+    closed, as the close leaves it. With ``origin``, the close has that
+    origin; decision-status.md REQ-05 lets only ``ADMIN_UI`` close an
+    unanswered decision."""
     decision, _ = new_decision()
     describe(decision, description or f'Question key: {uuid.uuid4()}\n{BLOCK}')
     if item_id is not None:
         store.create_link(decision, item_id, link, actor='tester')
     if answer is not None:
         store.append_comment(decision, 'alice', answer)
-    if close is not None:
+    if close is not None and origin is not None:
+        store.transition_status(decision, close, actor='tester', origin=origin)
+    elif close is not None:
         set_status(decision, close)
     return decision
 
@@ -179,7 +183,7 @@ def test_req08_open_cancelled_unanswered_and_re_presented_decisions_are_absent(a
     item = new_item()
     closed_decision(item, close=None)  # answered, still open
     closed_decision(item, close='cancelled')
-    closed_decision(item, answer=None)  # closed with no answer
+    closed_decision(item, answer=None, origin=write_gate.Origins.ADMIN_UI)  # closed with no answer
     earlier = closed_decision(item)
     re_present(earlier)
     assert affected(item) == []
@@ -197,7 +201,7 @@ def test_req08_a_comment_by_someone_else_is_no_answer(alice):
     item = new_item()
     decision = closed_decision(item, answer=None, close=None)
     store.append_comment(decision, 'bob', '1')
-    set_status(decision, 'done')
+    store.transition_status(decision, 'done', actor='tester', origin=write_gate.Origins.ADMIN_UI)
     assert affected(item) == []
 
 
@@ -287,10 +291,14 @@ def test_req08_the_full_serializer_does_not_add_the_key(alice):
 
 def test_req08_no_workitems_module_imports_the_decision_modules_when_it_loads():
     """``library.decisions`` and ``library.decision_affects`` import
-    ``workitems``, so ``workitems`` imports them only inside a function."""
+    ``workitems``, so ``workitems`` imports them only inside a function. A
+    management command loads only when it runs, after every app, so it may
+    import them at its head."""
     root = Path(__file__).resolve().parents[1] / 'workitems'
     offenders = []
     for path in root.rglob('*.py'):
+        if path.is_relative_to(root / 'management' / 'commands'):
+            continue
         for node in ast.parse(path.read_text()).body:
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]

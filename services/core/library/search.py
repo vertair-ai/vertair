@@ -7,8 +7,11 @@ hold — Universal Search REQ-05 to REQ-09.
                                       first ``results``, or an ``error``
 
 It is authenticated as every library API call is (``library.auth``), and an
-agent token is refused 403 because the view names no scope. Each answer of 200
-is logged with the person's username, and never with the searched text.
+agent token is refused 403 because the view names no agent scope. The view
+names ``read_scope``, so a chat's token may ``GET`` it as the chat's person
+(Chat on Every Page REQ-09). Each answer of 200 is logged with
+``caller.actor()``, the person's username or ``library-chat:<chat id>``, and
+never with the searched text.
 
 **Matching** (REQ-06). A search's words are its parts between white space, and
 a record matches when each word occurs in it as plain text. Only A to Z match
@@ -24,6 +27,11 @@ that do not start with 0, and at most ``LARGEST_NUMBER``, the largest value of
 the column; anything else is no number, and the test finds nothing. Such an
 item has ``matched`` ``id``, as one found by its id or its external key. A
 search of one character is refused, unless it is one digit from 1 to 9.
+
+**Record tasks** (BF-126). A record task
+(``decision_state.all_record_tasks``) is left out of ``workItems``, and out of
+its ``total``, so a person sees one item for each decision. A search for its
+exact id or external key (``matched`` ``id``) still finds it.
 
 **The answer.** Each result of ``decisions`` and ``workItems`` has
 ``decisionNumber``, the item's decision number or ``null``. It is read in the
@@ -58,7 +66,7 @@ from django.db import OperationalError, connection, transaction
 from django.http import JsonResponse
 
 from artifacts import storage
-from artifacts.models import SOURCE_GIT, Artifact
+from artifacts.models import SCOPE_READ, SOURCE_GIT, Artifact
 from workitems import readstore
 
 from . import decision_state, gitrepo
@@ -150,7 +158,7 @@ WITH item_text AS MATERIALIZED (
     WHERE item.deleted_at IS NULL
 ), grouped AS (
     SELECT ranked.*, id IN ({decisions}) AS is_decision, id IN ({open_decisions}) AS is_open
-    FROM ranked WHERE matched IS NOT NULL
+    FROM ranked WHERE matched IS NOT NULL AND (matched = 0 OR id NOT IN ({record_tasks}))
 ), numbered AS (
     SELECT grouped.*,
            count(*) OVER (PARTITION BY is_decision) AS total,
@@ -186,15 +194,16 @@ def _work_item_rows(whole: str, words: list[str], number: int | None, limit: _Li
     total. ``number`` is the decision number searched for, or None."""
     decisions, decisions_values = decision_state.decisions().values('id').query.sql_with_params()
     open_decisions, open_values = decision_state.open_decisions().values('id').query.sql_with_params()
+    record_tasks, record_values = decision_state.all_record_tasks().values('id').query.sql_with_params()
     statement = _WORK_ITEMS.format(
         name_holds_every_word=' AND '.join(['strpos(item_text.name, %s) > 0'] * len(words)),
         body_holds_every_word=' AND '.join(['strpos(item_text.body, %s) > 0'] * len(words)),
-        decisions=decisions, open_decisions=open_decisions)
+        decisions=decisions, open_decisions=open_decisions, record_tasks=record_tasks)
     with transaction.atomic():
         _limit_next_statement(limit)
         with connection.cursor() as cursor:
             cursor.execute(statement, [whole, whole, number, *words, *words, *decisions_values, *open_values,
-                                       RESULT_COUNT])
+                                       *record_values, RESULT_COUNT])
             return cursor.fetchall()
 
 
@@ -348,7 +357,7 @@ def _groups_of(search_groups, names: list[str], subject: str, whole: bytes, word
         return search_groups(whole, words)
     except Exception as err:
         stopped = isinstance(err, LimitReached) or (
-            isinstance(err, OperationalError) and getattr(err.__cause__, 'sqlstate', None) == QUERY_CANCELED)
+            isinstance(err, OperationalError) and getattr(err.__cause__, 'pgcode', None) == QUERY_CANCELED)
         logger.error('the search of %s %s: %s\n%s', subject, 'reached its limit' if stopped else 'failed',
                      err if isinstance(err, OSError) else type(err).__name__,
                      ''.join(traceback.format_tb(err.__traceback__)))
@@ -357,7 +366,7 @@ def _groups_of(search_groups, names: list[str], subject: str, whole: bytes, word
         return {name: {'error': reason} for name in names}
 
 
-@library_view(['GET'])
+@library_view(['GET'], read_scope=SCOPE_READ)
 def search(request, caller):
     unknown = sorted(set(request.GET) - {'q'})
     if unknown:
@@ -376,5 +385,5 @@ def search(request, caller):
         **_groups_of(_search_work_items, ['decisions', 'workItems'], 'work items', whole, words),
         **_groups_of(_search_documents, ['documents'], 'documents', whole, words),
     }
-    readstore.log_access('search', actor=caller.username)
+    readstore.log_access('search', actor=caller.actor())
     return JsonResponse(body)

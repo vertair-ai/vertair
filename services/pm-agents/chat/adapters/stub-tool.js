@@ -17,17 +17,31 @@
 //                            and how the tool ran, and that ending the
 //                            session ends every one of them
 //
-// When the text equals the transcript's "crashOn", the tool probes, writes
-// the transcript's first event and exits with status 70, as a crashing tool
-// does. When it equals "holdOn", the turn runs as usual up to its first
-// delay, which then lasts until the tool is ended.
+// The probe also records the turn's whole input and the tool's third
+// argument, the instructions the stub adapter gives (REQ-10).
+//
+// "{input}" and the comparisons below use the person's words: the input
+// without the last line from Vertair (chat-process.js, REQ-08) and the empty
+// line before it. When the words equal the transcript's "crashOn", the tool
+// probes, writes the transcript's first event and exits with status 70, as a
+// crashing tool does. When they equal "holdOn", the turn runs as usual up to
+// its first delay, which then lasts until the tool is ended.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
 const transcript = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const input = fs.readFileSync(0, 'utf8').trim();
+// The beginning of Vertair's line, as chat-process.js writes it.
+const VERTAIR_LINE = 'Information from Vertair, not written by the person: ';
+
+const whole = fs.readFileSync(0, 'utf8');
+function words(text) {
+  const last = text.lastIndexOf('\n');
+  if (last < 0 || !text.startsWith(VERTAIR_LINE, last + 1)) return text;
+  return text.slice(0, last).replace(/\n$/, '');
+}
+const input = words(whole).trim();
 
 function fill(value) {
   if (typeof value === 'string') return value.split('{input}').join(input);
@@ -50,6 +64,8 @@ function probe() {
     detached: detached.pid,
     setsid: Number(setsid.stdout.trim()),
     cwd: process.cwd(),
+    input: whole,
+    instructions: process.argv[3] ?? null,
     umask: process.umask().toString(8),
     env: process.env,
   }));

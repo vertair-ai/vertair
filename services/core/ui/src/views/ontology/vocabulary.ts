@@ -1,6 +1,6 @@
-// Names for the vocabulary's IRIs: a prefixed name for display, the profile's label where it gives one, and the class
-// tree by rdfs:subClassOf (Ontology View REQ-06).
-import type { Profile, ProfileClass } from '../../platform/semantics';
+// Names for the vocabulary's IRIs: a prefixed name for display, the profile's label where it gives one, and a node's
+// most specific classes (Ontology View REQ-06).
+import type { Profile } from '../../platform/semantics';
 
 const PREFIXES: [string, string][] = [
   ['aig', 'urn:vertair:ontology:'],
@@ -40,38 +40,4 @@ export function primaryTypes(profile: Profile | null, types: string[]): string[]
   for (const t of types) climb(t, new Set([t]));
   const most = types.filter((t) => !above.has(t));
   return most.length === 0 ? types : most;
-}
-
-export interface ClassBranch {
-  cls: ProfileClass;
-  children: ClassBranch[];
-}
-
-/**
- * The classes as a tree by rdfs:subClassOf. A class whose parents are none of the profile's classes is a root; a class
- * with two parents shows under each. A cycle stops where it would repeat a class on its own path.
- */
-export function classTree(profile: Profile): ClassBranch[] {
-  const known = new Set(profile.classes.map((c) => c.iri));
-  const branch = (cls: ProfileClass, path: Set<string>): ClassBranch => ({
-    cls,
-    children: profile.classes
-      .filter((c) => c.subClassOf.includes(cls.iri) && !path.has(c.iri))
-      .map((c) => branch(c, new Set([...path, c.iri]))),
-  });
-  const roots = profile.classes.filter((c) => !c.subClassOf.some((p) => known.has(p))).map((c) => branch(c, new Set([c.iri])));
-  // A class reached from no root (its parents only form a cycle) is a root too, so every class is shown.
-  const reached = new Set<string>();
-  const mark = (b: ClassBranch) => {
-    reached.add(b.cls.iri);
-    b.children.forEach(mark);
-  };
-  roots.forEach(mark);
-  for (const c of profile.classes) {
-    if (reached.has(c.iri)) continue;
-    const b = branch(c, new Set([c.iri]));
-    mark(b);
-    roots.push(b);
-  }
-  return roots;
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { FilterPanel } from '../../components/FilterPanel';
+import { when } from '../../components/WorkItemModal';
 import { GateError } from '../../platform/api';
 import { decisionLabel, readDecisions, type Decision } from '../../platform/decisions';
 import { refusalText } from '../../platform/library';
@@ -9,7 +10,7 @@ import { projectsOf } from '../counts';
 import { howLong, outcomeWords } from './DecisionCard';
 import { AffectedItems } from './AffectedItems';
 import { MarkDone } from './MarkDone';
-import { readOptions, withoutMarkers, type Option } from './optionsTable';
+import { namedOption, ownAnswer, readOptions, withoutMarkers, type Option } from './optionsTable';
 
 type DecisionsRoute = Extract<Route, { view: 'decisions' }>;
 
@@ -24,6 +25,20 @@ interface Row {
 
 /** Waiting decisions first, then the answers not yet recorded, then the rest; each group keeps Core's order, oldest first. */
 const rank = ({ outcome }: Decision) => (outcome === 'open' ? 0 : outcome === 'answer-taken' ? 1 : 2);
+
+/** Whether the row belongs to the part "With the asker" rather than to the first list (Decision Status REQ-09). */
+const withTheAsker = ({ decision }: Row) => decision.outcome === 'with-the-asker';
+
+/** The answer of a decision that went back, in the card's words: its option, or the person's own words, or the text as written. */
+function answerWords(decision: Decision, options: Option[] | null): string {
+  const body = decision.answer?.body ?? '';
+  const named = namedOption(body, options);
+  if (named !== null) return `Option ${named.option.number}: ${named.option.whatHappens}${named.reason === '' ? '' : `. Reason: ${named.reason}`}`;
+  return ownAnswer(body) ?? body;
+}
+
+/** Newest answer first. */
+const byAnswer = (a: Row, b: Row) => (b.decision.answer?.createdAt ?? '').localeCompare(a.decision.answer?.createdAt ?? '');
 
 /** Reads the list. Whether a listed decision is closed is Core's answer too: the open list, which knows custom statuses, does not hold it. */
 async function readRows(project: string | undefined, mine: boolean, closed: boolean): Promise<Row[]> {
@@ -47,6 +62,9 @@ async function readRows(project: string | undefined, mine: boolean, closed: bool
  * A row also shows the items its decision affects and, for its User Assignee, "Mark done" (REQ-05 and REQ-06 of the
  * affects brief). Both sit beside the row's link, never inside it, so that the keyboard and a screen reader reach each
  * one. After a close `onClosed` counts it as an answer, so that the list and the number of waiting decisions are read again.
+ *
+ * The decisions that went back to the asker leave the first list for the part "With the asker" below it, newest answer
+ * first, each row a link to the card (Decision Status REQ-09). The filters apply to both parts; a part with no row is absent.
  */
 export function DecisionsView({
   route,
@@ -95,6 +113,9 @@ export function DecisionsView({
     };
   }, [project, mine, closed, answers]);
 
+  const first = rows?.filter((r) => !withTheAsker(r)) ?? null;
+  const back = rows?.filter(withTheAsker).sort(byAnswer) ?? null;
+
   const set = (patch: Partial<DecisionsRoute>) => go({ ...route, ...patch });
   // The filters set (BF-094): each one that differs from the view with no filter in the address (all projects, mine, open only).
   const setCount = [project !== undefined, !mine, closed].filter(Boolean).length;
@@ -137,9 +158,9 @@ export function DecisionsView({
       </FilterPanel>
       {rows === null && error === null && <p className="text-muted-foreground">Loading…</p>}
       {rows !== null && rows.length === 0 && <p className="text-muted-foreground">No decisions.</p>}
-      {rows !== null && rows.length > 0 && (
+      {first !== null && first.length > 0 && (
         <ul aria-label="Decisions" className="m-0 flex max-w-[960px] list-none flex-col gap-2 p-0">
-          {rows.map(({ decision, outcome, closed, options }) => (
+          {first.map(({ decision, outcome, closed, options }) => (
             <li key={decision.id} data-decision={decision.id} className="flex min-w-0 flex-col gap-3 rounded-control border border-border bg-surface p-3 hover:border-primary">
               <a href={itemHref(decision.id)} data-slot="row-link" className="block min-w-0 text-foreground no-underline">
                 {decisionLabel(decision) !== null && (
@@ -172,6 +193,41 @@ export function DecisionsView({
             </li>
           ))}
         </ul>
+      )}
+      {back !== null && back.length > 0 && (
+        <section aria-labelledby="with-the-asker" data-slot="with-the-asker" className="mt-6 max-w-[960px]">
+          <h2 id="with-the-asker" className="score-ui m-0 mb-2 text-[15px] font-semibold">
+            With the asker
+          </h2>
+          <ul aria-label="With the asker" className="m-0 flex list-none flex-col gap-2 p-0">
+            {back.map(({ decision, options }) => (
+              <li key={decision.id} data-decision={decision.id} className="flex min-w-0 flex-col rounded-control border border-border bg-surface p-3 hover:border-primary">
+                <a href={itemHref(decision.id)} data-slot="row-link" className="block min-w-0 text-foreground no-underline">
+                  {decisionLabel(decision) !== null && (
+                    <>
+                      <span className="block text-[13px] font-semibold text-muted-foreground" data-field="decision-number">
+                        {decisionLabel(decision)}
+                      </span>{' '}
+                    </>
+                  )}
+                  <span className="score-ui block break-words" data-field="question">
+                    {decision.display_name}
+                  </span>{' '}
+                  <span className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
+                    <span className="min-w-0 break-words text-foreground" data-field="answer">
+                      {answerWords(decision, options)}
+                    </span>{' '}
+                    {decision.answer !== null && (
+                      <span>
+                        Answered: <time dateTime={decision.answer.createdAt}>{when(decision.answer.createdAt)}</time>
+                      </span>
+                    )}
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
     </div>
   );

@@ -91,6 +91,13 @@ class WorkItem(models.Model):
     # migration 0021. It never changes afterwards.
     decision_number = models.PositiveIntegerField(null=True, blank=True, unique=True, editable=False)
 
+    # decision-status.md REQ-01: the numbers of the options that settle
+    # nothing, as the put named them. NULL means the asker did not say.
+    # Written only by `store.create_work_item`, after
+    # `store.check_settles_nothing`. A JSON column takes a whole number of any
+    # size, so a very large number gives no database error.
+    settles_nothing = models.JSONField(null=True, blank=True, editable=False)
+
     # BF-042: when the admin marked the item deleted, NULL while it is not.
     # The row stays; only `store.mark_work_item_deleted` and
     # `store.restore_work_item` write this column.
