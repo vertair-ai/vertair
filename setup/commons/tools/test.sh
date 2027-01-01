@@ -21,7 +21,7 @@
 #                                 adapter conformance test (Chat Panel REQ-04)
 #   ../../../services/pm-agents/chat/adapters/walk.test.js  the walk's
 #                                 stand-in adapter, against a stand-in for
-#                                 Core (Chat Panel REQ-17; no Redis)
+#                                 Core (Chat on Every Page REQ-17; no Redis)
 #
 # The two a2a files run their tool as a real child process against the same
 # test Redis, because that is the path a producer invokes; each writes only to
