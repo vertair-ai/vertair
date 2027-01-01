@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useReportOpen } from '../chat/openThing';
 import { CHAT_SPACE } from '../chat/space';
 import { ApiError, GateError } from '../platform/api';
 import { readFeature, type FeatureCause, type FeatureDetail, type FeatureState, type FeatureStory } from '../platform/features';
@@ -314,6 +315,8 @@ export function FeatureModal({ featureKey, route, covered, onClose }: { featureK
 
   const feature = read.state === 'ok' ? read.feature : null;
   const title = read.state === 'missing' ? NOT_LISTED_TEXT : (feature?.name ?? 'Feature');
+  // The chat's page reference (Chat on every page, REQ-07): the feature by its key once it is loaded; a missing, failed or loading one has no title.
+  useReportOpen('feature', feature === null ? null : { kind: 'feature', id: feature.key, title: feature.name });
 
   return (
     // The layers from below: the view, this modal (z-30), the document modal (z-35), the search panel (z-40), the work item modal (z-50).
