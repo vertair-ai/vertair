@@ -547,6 +547,10 @@ A decision that was put again before the upgrade stays as it is. It shows **Re-p
 
 **The way back.** Take back the merge in the Management repository first, because the earlier release refuses the marks of options that settle nothing. The earlier release ignores the new column. It shows a decision that went back as open and answered, and its assignee can close it. Moved links and cancelled decisions stay as they are.
 
+### Upgrading to the chat on every page
+
+This release puts the chat on every page; see [Chatting about a page](#chatting-about-a-page). The upgrade ends the chats that are live. Their text is not kept, so finish them first.
+
 ---
 
 ## Running Vertair behind a reverse proxy
@@ -1580,6 +1584,12 @@ A feature without a state has no story and no status, so the sentence about spec
 A build brief that is stored, merged, approved, registered or linked to a work item changes no status. Core has no rule that sets In Progress by itself. Only a person's start of a build sets a feature In progress.
 
 A status that a person, an agent or an audit sets later stays.
+
+---
+
+## Chatting about a page
+
+The **Chat** button is at the lower right of every page. It opens a panel in which you talk with an agent. Opening the panel costs nothing. Your first message starts the chat, and each message starts one paid turn. **Stop** ends the current turn. **End chat** ends the chat. Closing the panel ends nothing. You can have two live chats. A chat ends by itself about 15 minutes after you close Vertair in the browser.
 
 ---
 
