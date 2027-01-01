@@ -97,7 +97,7 @@ from artifacts import credentials
 from artifacts.models import CREDENTIAL_CLASS_CHAT
 
 from . import chat_reference, gitrepo
-from .views import _json_object, library_view
+from .views import _is_storable, _json_object, library_view
 
 logger = logging.getLogger(__name__)
 
@@ -436,6 +436,10 @@ def messages(request, caller, session_id):
     text = body.get('text')
     if not isinstance(text, str) or not text.strip():
         return JsonResponse({'error': 'text (a non-empty string) is required'}, status=400)
+    if not _is_storable(text):
+        # Half of a surrogate pair, which JSON can carry and UTF-8 cannot,
+        # would reach the Redis client and fail there without a reason.
+        return JsonResponse({'error': 'text holds a character that cannot be stored'}, status=400)
     if 'id' in body:
         message_id = _message_id(body['id'])
         if message_id is None:

@@ -88,6 +88,13 @@ def post(client, token, session_id, body):
                        content_type='application/json', headers={'X-CSRFToken': token})
 
 
+def post_raw(client, token, session_id, raw: str):
+    """Send ``raw`` as the body unchanged: a JSON escape such as ``\\ud83d``
+    carries a character that a Python client cannot encode itself."""
+    return client.post(f'{URL}/{session_id}/messages', data=raw,
+                       content_type='application/json', headers={'X-CSRFToken': token})
+
+
 def user_events(redis_client, session_id) -> list[dict]:
     return [f for _id, f in redis_client.xrange(chat.events_key(session_id)) if f.get('type') == 'user']
 
@@ -210,6 +217,32 @@ def test_an_unknown_key_stays_refused_400(env, redis_client, body):
 
     assert post(client, token, session_id, body).status_code == 400
     assert user_events(redis_client, session_id) == []
+
+
+@pytest.mark.parametrize('escaped', [
+    r'half \ud83d of an emoji',  # a lone high surrogate
+    r'half \ude00 of an emoji',  # a lone low surrogate
+    r'a \u0000 NUL character',
+])
+def test_a_text_that_cannot_be_stored_is_refused_400_with_the_reason(env, redis_client, escaped):
+    client, token, session_id = quiet_session(env)
+
+    response = post_raw(client, token, session_id, '{"text": "%s"}' % escaped)
+
+    assert response.status_code == 400, response.content
+    assert response.json() == {'error': 'text holds a character that cannot be stored'}
+    assert user_events(redis_client, session_id) == []
+    assert message_commands(redis_client, session_id) == []
+
+
+def test_a_text_with_a_whole_emoji_answers_202(env, redis_client):
+    client, token, session_id = quiet_session(env)
+
+    response = post_raw(client, token, session_id, r'{"text": "a whole \ud83d\ude00 emoji"}')
+
+    assert response.status_code == 202, response.content
+    assert [e['text'] for e in user_events(redis_client, session_id)] == ['a whole \U0001F600 emoji']
+    assert [c['text'] for c in message_commands(redis_client, session_id)] == ['a whole \U0001F600 emoji']
 
 
 def test_a_live_key_deleted_before_the_call_answers_404_and_leaves_no_event(env, redis_client):
