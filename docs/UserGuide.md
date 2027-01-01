@@ -1060,7 +1060,7 @@ Above the cards are these controls:
 | **PRD** | Shows only the features of one PRD. **All** shows every feature, and **No PRD** the features that no PRD governs. |
 | **Show replaced features** | Also shows the features whose specification another document replaces. They carry the mark **Replaced**. Without it, they stand in no group and in no count. |
 
-No control in the view sets a feature's state. A feature's modal can start a planned feature, and the start sets it In progress; see [Starting a feature](#starting-a-feature). A person who may request can ask for a merge of planned features; see [Merging features](#merging-features).
+No control in the view sets a feature's state. The page of an approved build brief can start the features that it covers, and the start sets them In progress; see [Starting a build](#starting-a-build). A person who may request can ask for a merge of planned features; see [Merging features](#merging-features).
 
 Two notes can show above the cards:
 
@@ -1125,7 +1125,7 @@ Click a feature's name to open its modal over the view. It shows, from the top:
 - Each cause of **Needs attention**, as "Blocked: `<item>`". Click the item to open it.
 - **Specification** and **PRD**. Each opens its document over the modal. A feature with no specification shows "No specification yet".
 - **Replaces** and **Replaced by**: the features that this one replaces, or that replace it. Click one to open it.
-- The start: **Start this feature** when the feature can start. A Planned feature that cannot start shows the reason instead, and a feature in progress shows the link to its story-writing task, when it has one. See [Starting a feature](#starting-a-feature).
+- The build briefs that cover the feature, each as a link, or a sentence that no build brief covers it yet. See [Starting a build](#starting-a-build).
 - **Stories**: each story, cancelled ones included, with its status, its subtasks and their statuses, its open decisions, its pull requests, and the verdict of its last check. Click a story, a subtask, a decision or a verdict to open that item over the modal.
 - The tokens that the feature's stories and their subtasks used: "Tokens: 120,000 input, 8,000 output, 15,000 cache write, 900,000 cache read." A planned row of a capability table shows no tokens.
 
@@ -1438,15 +1438,15 @@ The acceptance does not approve the new specification. Review and approve it as 
 
 ---
 
-## Starting a feature
+## Starting a build
 
-You start a planned feature when its build brief is approved. The start asks the PM Drafting Agent to write the feature's stories. Only a person's start sets a feature In progress.
+You start a build when its build brief is approved. One start requests the stories of every feature that the brief covers: it asks the PM Drafting Agent to write them. Only a person's start sets a feature In progress.
 
 ### What a start does
 
 The start makes two changes together. Core creates one task for the agent that writes the stories, `Write stories: <brief>`, assigned to `pm-drafting-agent`. The task starts the agent at once, and the agent's turn uses tokens.
 
-Core also sets every feature that the build brief covers to In progress: each one's specification gets the status In Progress. A specification that is already In Progress or Delivered keeps its status, and a replaced one is left as it is.
+Core also sets every feature that the build brief covers to In progress: each one's specification gets the status In Progress.
 
 The stories come from the agent. It creates each story `proposed`, linked to the build brief. A `proposed` story starts nothing by itself. A story starts only when a person moves it to `ready`.
 
@@ -1454,77 +1454,97 @@ The start creates no story itself and moves no story.
 
 ### Where the button is
 
-The button **Start this feature** is in the feature's modal, after **Replaces** and **Replaced by** and before **Stories**. See [The feature's modal](#the-features-modal).
+The button **Start this build** is on the page of the build brief: open the brief in the **Documents** view. The start stands directly under the document's status. It shows only for a document of the type Build Brief.
 
-The button shows to a person who may add work items. That person need not be in the group `assignable-users`, because the start assigns nothing to them. Another person never sees the button. When only the permission is missing, a Planned feature shows "Starting a feature needs the permission workitems.add_workitem." in its place.
+No other place starts a build. The feature's modal links to each brief that covers the feature, and the link opens the brief's page; see [The feature's modal](#the-features-modal).
+
+The page lists every feature that the brief covers, in the order of the brief. Each line gives the feature's name, its state and the status of its specification, as "Login — Planned, Ready for Audit". A feature without a state shows **No state**, and a specification without a status shows **No status**. Click a name to open the feature in the **Features** view.
+
+The button **Start this build** shows below the list when the start is offered. Otherwise the page shows the sentence that says what is missing; see [When the start is not offered](#when-the-start-is-not-offered). When the brief was started before, the link **Open the story-writing task** follows the sentence.
+
+The button shows to a person who may add work items. That person need not be in the group `assignable-users`, because the start assigns nothing to them. When only the permission is missing, the page shows "Starting a build needs the permission workitems.add_workitem." in place of the button.
 
 The project needs `pm-drafting-agent` in its list of agents, and it must record its work items in Core; see [What a project needs first](#what-a-project-needs-first).
 
+### When the page reads the start
+
+The page reads the start from Core when the brief opens, when the **Documents** view becomes active again, after you set a status, after a merge in the view, and after a start or a refusal.
+
+Core reads the brief on `main`, in the project's library repository. Text in the editor that is not merged to `main` changes nothing here. Merge the brief first, and the page reads it again.
+
+When a read fails, the page shows its sentence and no button. The document stays usable.
+
 ### What must be true first
 
-The button shows only when all of these hold:
+The button shows only when all of these hold, in this order:
 
-- The feature is **Planned** and not replaced.
-- The feature has a specification.
-- The feature has no story. Cancelled stories do not count.
-- No start of its brief was made before. When the task of that start was deleted, the button shows, but the start is refused.
-- Exactly one approved build brief covers the feature.
+1. The brief is not replaced.
+2. No start of this brief was made before.
+3. The brief is approved, and its approval is merged to `main`.
+4. The brief covers at least one feature.
+5. No covered feature is In progress or Delivered.
+6. No covered feature has a story. Cancelled stories do not count.
+7. Every covered specification has the status Ready for Audit or Audited.
+8. The project and the person may start it: `pm-drafting-agent` is enabled, the project records its work items in Core, and you may add work items.
 
-Core reads the briefs on `main`, in the project's library repository. It reads only documents of the type Build Brief that are not replaced. A document in the working copy that is not merged to `main` does not count.
-
-A brief *covers* a feature when a cell of its column "Specs and REQ ranges" links to the feature's specification. A relative link is read from the brief's folder. A link to a web address, or to a file that is no Feature Specification, covers nothing.
+A brief *covers* a feature when a cell of its column "Specs and REQ ranges" links to the feature's specification. A relative link is read from the brief's folder. A link to a web address, to another type of document or to a replaced specification covers nothing. Two links to one specification count once.
 
 A brief is *approved* when its header says so. The header is the text before the first heading of the second level, `##`. Core reads two rules, in this order:
 
 1. A row **Approved by** with a value. The value must not be empty, must hold no placeholder in angle brackets such as `<name>`, and must not start with a dash, "Not yet" or "Pending".
 2. Else a row or a line **Status** or **Document status** whose value starts with "Approved".
 
-Two briefs can cover one feature. The feature can still start when only one of them is approved.
+Bold and code marks in the value do not matter.
+
+Two approved briefs can cover one feature. Either can start, but only the first start goes through. It sets the shared feature In progress, so the other brief then shows "This feature is not Planned: …".
 
 ### The confirmation
 
-Click **Start this feature**. A confirmation opens in its place. It says:
+Click **Start this build**. A confirmation opens in its place. It says:
 
 - "Agents will start and use tokens."
-- **Build brief:** the brief's name, as a link that opens it.
 - The approval, quoted from the brief's header: the value that made it approved.
-- **The brief covers:** every feature that starts with this one.
+- **The brief covers:** every feature that the start sets In progress.
 
-Click **Start** to start, or **Cancel** to close the confirmation. The confirmation keeps what it showed when it opened, and starts that brief. Core reads the brief again at the start, so a feature that was added to the brief in the meantime starts too.
+Click **Start** to start, or **Cancel** to close the confirmation. The confirmation keeps what it showed when it opened, and **Start** sends exactly those features. A second press on **Start** while the answer is awaited sends nothing.
+
+Core compares the features that you confirmed with the brief on `main`. When a feature was added to the brief or removed from it in the meantime, Core starts nothing and answers "The features of this build brief changed. Check the list and press again." The page then lists the present features, and the next confirmation shows them.
 
 ### After the start
 
-When Core accepts the start, the modal says "The stories are requested." with the link **Open the story-writing task**.
+When Core accepts the start, the page says "The stories are requested." with the link **Open the story-writing task**.
 
-The modal reads the feature again. The feature is now **In progress**, and its modal shows the link to the task. The other features of the brief are In progress too.
+The page reads the start again. Each covered feature is now **In progress**. When you open the brief again later, the page shows "The stories of this build brief are already requested." with the link to the task, and no button.
 
-A second press on **Start** makes no second start. Each brief has only one start, so a repeat answers with the same task.
+A second start of one brief makes no second task. Each brief has only one start, so a repeat answers with the same task.
 
-When no answer arrives, the confirmation says "No answer arrived, so the start may or may not have been made. Press "Start" again: the same start is sent, and it does not make a second one." Press **Start** again.
+When no answer arrives, the confirmation stays and says "No answer arrived, so the start may or may not have been made. Press "Start" again: the same start is sent, and it does not make a second one." Press **Start** again.
+
+A refused start closes the confirmation and shows Core's sentence. The page reads the start again, so the next confirmation lists the present features.
 
 ### When the start is not offered
 
-A Planned feature without the button shows the first reason that holds. A refused start shows Core's sentence in the confirmation. The reasons, as the modal shows them:
+The page shows the first sentence that holds, in the order of [What must be true first](#what-must-be-true-first). A sentence about features or specifications names each one that fails, in the order of the list. The sentences:
 
-| The modal says | What to do |
+| The page says | What to do |
 |---|---|
-| This feature was replaced. | Nothing starts here. Open the feature that replaces it. |
-| The stories for this feature are already requested. | Its brief was started already. **Open the story-writing task** opens the task. |
-| Only a planned feature can be started. | Nothing to do. The feature is past Planned. |
-| This feature already has stories. | Move its stories to `ready` when they are complete. A start writes stories only for a feature without them. |
-| This feature has no specification yet. | Write the feature's specification first. |
-| No build brief covers this feature yet. | Write a build brief whose column "Specs and REQ ranges" links to the specification, and merge it to `main`. |
-| The build brief is not approved yet. | Approve the brief in its header, then open the feature again. The modal links each brief that covers the feature. |
-| More than one approved build brief covers this feature. | Replace the briefs, or remove the feature from all but one of them. The modal links each approved brief. |
-| The agent pm-drafting-agent is not enabled in the project `<project>`. You cannot start a feature there. | Add `pm-drafting-agent` to the project's list of agents; see [What a project needs first](#what-a-project-needs-first). |
-| project is in Jira mode — starting a feature from origin "admin-ui" is refused; … | A project with an external tracker cannot start a feature here. |
-| Starting a feature needs the permission workitems.add_workitem. | Ask an administrator for the permission. |
-| The build brief of this feature changed. Open the feature again and check it before you start. | Close the modal, open the feature again, and check the confirmation before you start. |
-| The story-writing task for this brief was deleted, so this brief cannot start a feature again. Remove the feature from this brief and write a new build brief for it. | Do what the sentence says. |
+| This build brief was replaced. | Nothing starts here. Open the brief that replaces it. |
+| The stories of this build brief are already requested. | The brief was started already. **Open the story-writing task** opens the task. |
+| The story-writing task for this brief was deleted, so this brief cannot be started again. Create a story-writing task for this brief by hand. | Do what the sentence says. |
+| This build brief is not approved yet, or its approval is not merged. | Approve the brief in its header, and merge it to `main`. |
+| This build brief covers no feature. | Link each feature's specification in the brief's column "Specs and REQ ranges", and merge the brief to `main`. |
+| This feature is not Planned: `<name>` (`<state>`). With more than one: These features are not Planned: `<name>` (`<state>`), `<name>` (`<state>`). | A start writes stories only for Planned features. Remove the named features from the brief. |
+| This feature already has stories: `<name>`. With more than one: These features already have stories: `<name>`, `<name>`. | Move those stories to `ready` when they are complete, or remove the features from the brief. |
+| This specification is not ready to build: `<name>` (`<status>`). With more than one: These specifications are not ready to build: `<name>` (`<status>`), `<name>` (no status). | Give each named specification the status Ready for Audit or Audited. |
+| The agent pm-drafting-agent is not enabled in the project `<project>`. You cannot start a build there. | Add `pm-drafting-agent` to the project's list of agents; see [What a project needs first](#what-a-project-needs-first). |
+| project is in Jira mode — starting a build from origin "admin-ui" is refused; … | A project with an external tracker cannot start a build here. |
+| Starting a build needs the permission workitems.add_workitem. | Ask an administrator for the permission. |
+
+A feature without a state has no story and no status, so the sentence about specifications names it with "(no status)".
 
 ### A build brief changes no status
 
-A build brief that is stored, merged, approved, registered or linked to a work item changes no status. Core has no rule that sets In Progress by itself. Only a person's start sets a feature In progress.
+A build brief that is stored, merged, approved, registered or linked to a work item changes no status. Core has no rule that sets In Progress by itself. Only a person's start of a build sets a feature In progress.
 
 A status that a person, an agent or an audit sets later stays.
 
