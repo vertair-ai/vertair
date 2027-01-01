@@ -272,7 +272,8 @@ export function useChat(project?: string | null): Chat {
       }
       await sendMessage(target.sessionId, outgoing);
       // Core holds the message: the box empties, unless the person has already written something else.
-      if (pending.current === outgoing) pending.current = null;
+      // The id decides, because "Remove" during the send makes a new object for the same message.
+      if (pending.current?.id === outgoing.id) pending.current = null;
       // A message without its reference was accepted: the next one carries the page again.
       if (outgoing.reference === undefined) {
         removedRef.current = false;

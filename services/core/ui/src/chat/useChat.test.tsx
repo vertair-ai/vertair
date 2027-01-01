@@ -469,6 +469,24 @@ describe('the page reference of each message (Chat on every page, REQ-07)', () =
     expect(repeat).toEqual(refused);
   });
 
+  it('gives the same words a new id after "Remove" was pressed while the first message was on its way', async () => {
+    const { api, chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'Go on');
+    await act(async () => {
+      const sent = hook.result.current.send();
+      hook.result.current.removeReference();
+      await sent;
+    });
+    await type(hook, 'Go on');
+    await send(hook);
+    const [first, second] = messageBodies(api);
+    expect(first.reference).toEqual(OVERVIEW);
+    expect(second.id).not.toBe(first.id);
+    expect('reference' in second).toBe(false);
+    expect(chat.messages).toEqual(['Go on', 'Go on']);
+  });
+
   it('takes the reference out of a message that waits for its repeat, with the same id', async () => {
     const { api, chat } = setup();
     const hook = await mounted();
