@@ -9,8 +9,8 @@ from django.urls import path, re_path
 
 from . import (
     acceptance, activity, approvals, chat, decisions, dispatch_pause, documents_by_status, feature_requests,
-    feature_start, features, new_work_item, prd_requests, prd_reviews, prototypes, releases, search, semantics,
-    statuses, views, work_item_changes, work_items,
+    feature_start, features, moves, new_work_item, prd_requests, prd_reviews, prototypes, releases, search,
+    semantics, statuses, views, work_item_changes, work_items,
 )
 
 urlpatterns = [
@@ -56,6 +56,7 @@ urlpatterns = [
     path('api/semantics/assertions/<int:assertion_id>', semantics.assertion),
     path('api/semantics/assertion-calls', semantics.assertion_calls),
     path('api/semantics/lifecycle', semantics.lifecycle),
+    path('api/work-item-moves', moves.work_item_moves),
     path('api/projects/<str:project>/activity', activity.read),
     path('api/projects/<str:project>/dispatch-pause', dispatch_pause.read),
     path('api/projects/<str:project>/statuses', statuses.read),
