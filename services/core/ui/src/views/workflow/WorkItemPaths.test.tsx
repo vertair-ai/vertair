@@ -370,7 +370,7 @@ describe('a selected move or event (REQ-15, REQ-17)', () => {
     expect(accepted).toHaveAttribute('aria-expanded', 'true');
     expect(accepted).toHaveFocus();
     await user.tab();
-    expect(document.activeElement).toBe(all[all.indexOf(accepted) + 1]);
+    expect(document.activeElement).toBe(all[all.indexOf(accepted as HTMLButtonElement) + 1]);
   });
 
   test('the page shows no row id, whatever is open', async () => {
