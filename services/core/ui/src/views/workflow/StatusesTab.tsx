@@ -80,7 +80,10 @@ export function StatusesTab({ project }: { project: string }) {
   return (
     <section aria-label="Statuses">
       <p className="m-0 mb-3 text-muted-foreground">
-        No transition graph is declared. A move is checked only by the status vocabulary and Core&apos;s existing gates: a story&apos;s required fields, dependencies, the release request and the audit verdict.
+        <a href={formatRoute({ view: 'workflow', project, tab: 'lifecycle' })} className="text-primary">
+          The Lifecycle tab
+        </a>{' '}
+        shows how items move from one status to the next.
       </p>
       {error !== null && (
         <p role="alert" className="mb-3 rounded-control border border-destructive px-3 py-2 text-destructive">
