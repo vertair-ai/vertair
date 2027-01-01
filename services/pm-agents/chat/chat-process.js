@@ -32,15 +32,24 @@
 //
 // A start written more than 30 seconds before it is read is ignored: Core
 // has already answered it 503. On start, before reading any command, the
-// process ends every session's processes an earlier start left running and
-// deletes every live key, since no session survives a restart. If ending
-// them fails three times, it exits non-zero instead, before it deletes a
-// live key or reads a command, and pm2 starts it again.
+// process ends every session's processes an earlier start left running,
+// deletes every session's folder (the launcher's --end-all) and deletes every
+// live key, since no session survives a restart. If that fails three times,
+// it exits non-zero instead, before it deletes a live key or reads a command,
+// and pm2 starts it again.
 //
 // A session ends when it is stopped, when its attached key or its live key
 // is gone, when its tool crashes, or when this process is told to stop.
 // Ending it deletes its live key, so Core refuses its token from then on,
-// and ends its subprocess and every child.
+// and ends its subprocess and every child. Then, once its turn has ended,
+// it deletes the session's folder, which holds the conversation, through
+// the launcher's --forget (runner.forget): all chats run as the one user
+// library-chat, and a later chat must not read an ended one. All of these
+// ends go through end(), which does this once per session. A forget that
+// fails writes one line to the log, with the session id and no text of the
+// chat, and the end goes on; the next start's --end-all deletes the folder.
+// The interrupt of a turn, and a turn that fails while the chat goes on,
+// are no end of the chat: the folder stays.
 //
 // The session's tool runs through an adapter (adapters/, REQ-04), which the
 // configuration selects (VERTAIR_CHAT_ADAPTER, REQ-07), as library-chat,
@@ -213,6 +222,14 @@ async function main() {
     clearInterval(session.check);
     log(`session ${session.id} ends: ${why}`);
     await Promise.allSettled([client.del(liveKey(session.id)), session.tool.stop()]);
+    // The turn has ended, and none can start: `ended` is set. A failure is
+    // logged and ends nothing else.
+    const forgotten = await runner.forget(session.id, baseEnvironment())
+      .catch((err) => ({ status: null, stderr: err.message }));
+    if (forgotten.status !== 0) {
+      const reason = forgotten.status === null ? 'the launcher did not run' : `status ${forgotten.status}`;
+      log(`session ${session.id}: its folder was not deleted (${reason})`);
+    }
   }
 
   async function start(entryId, fields) {

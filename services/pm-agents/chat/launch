@@ -15,7 +15,8 @@
 #   - gives the session a home and temporary directory of its own, under
 #     library-chat's directory (mode 0700, the image), named for the session
 #     id, so each session's are its own and every turn of a session finds
-#     what the earlier turns kept there;
+#     what the earlier turns kept there. The folder outlives a turn, which
+#     does not delete it, and ends with the chat (`--forget`, below);
 #   - exports the harness's credential from /run/secrets/harness, where every
 #     agent session reads it;
 #   - runs the tool in the working tree, in a process group of its own, and
@@ -37,14 +38,59 @@
 # a test points them at a checkout.
 #
 #   launch --end-all
-# ends every chat session's processes and runs no tool. The chat process runs
-# it on start, since no session survives a restart (REQ-06).
+# ends every chat session's processes, then deletes the folder of every
+# session under the chat root, and runs no tool. It never deletes the chat
+# root itself. Its exit status is end-processes.js's, or 1 when that is 0 and
+# a folder could not be deleted. The chat process runs it on start, since no
+# session survives a restart (REQ-06).
+#
+#   launch --forget <session id>
+# ends what still runs of that one session, then deletes that session's
+# folder and nothing else, and runs no tool. The id is checked as
+# VERTAIR_CHAT_SESSION_ID is, and an empty id is refused (exit 64). A folder
+# that is not there is no error. Its exit status is end-processes.js's, or 1
+# when that is 0 and the folder could not be deleted. The chat process runs
+# it once at every end of a chat, after the chat's turn has ended: the folder
+# holds the conversation, and all chats run as the one user library-chat
+# ("The chat is private").
 set -eu
 umask 002
 
 end_processes="$(dirname "$0")/end-processes.js"
+chat_root="${PM_AGENTS_CHAT_ROOT:-/var/lib/pm-agents/chat-sessions}"
+
 if [ "${1:-}" = --end-all ] && [ "$#" -eq 1 ]; then
-  exec node "$end_processes" --all
+  status=0
+  node "$end_processes" --all || status=$?
+  for dir in "$chat_root"/*; do
+    # No match leaves the pattern itself, which is no directory.
+    [ -d "$dir" ] || continue
+    if ! rm -rf -- "$dir"; then
+      echo "launch: a session's folder could not be deleted: $dir" >&2
+      [ "$status" -ne 0 ] || status=1
+    fi
+  done
+  exit "$status"
+fi
+
+if [ "${1:-}" = --forget ]; then
+  if [ "$#" -ne 2 ]; then
+    echo "usage: launch --forget <session id>" >&2
+    exit 64
+  fi
+  case "$2" in
+    '' | *[!0-9a-f-]*)
+      echo "launch: --forget: not a session id" >&2
+      exit 64
+      ;;
+  esac
+  status=0
+  node "$end_processes" "$2" || status=$?
+  if ! rm -rf -- "$chat_root/$2"; then
+    echo "launch: the session's folder could not be deleted: $chat_root/$2" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
 fi
 
 : "${VERTAIR_CHAT_SESSION_ID:?VERTAIR_CHAT_SESSION_ID is required}"
@@ -60,7 +106,6 @@ if [ "$#" -eq 0 ]; then
   exit 64
 fi
 
-chat_root="${PM_AGENTS_CHAT_ROOT:-/var/lib/pm-agents/chat-sessions}"
 harness_dir="${PM_AGENTS_HARNESS_DIR:-/run/secrets/harness}"
 
 dir="$chat_root/$VERTAIR_CHAT_SESSION_ID"
