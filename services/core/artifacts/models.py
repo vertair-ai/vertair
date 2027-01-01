@@ -337,8 +337,14 @@ STATUS_DELIVERED = 'Delivered'
 SETTABLE_BY_CALLER = {
     CALLER_PERSON: frozenset({'Draft', 'WIP', 'Ready for Audit'}),
     CALLER_AGENT: frozenset({'Draft', 'WIP', 'Ready for Audit', STATUS_DELIVERED}),
-    CALLER_CORE: frozenset({'In Progress', 'Audited', 'Ready for Audit', STATUS_DELIVERED}),
+    CALLER_CORE: frozenset({'Draft', 'WIP', 'In Progress', 'Audited', 'Ready for Audit', STATUS_DELIVERED}),
 }
+# Documents by Status REQ-03: Core's row also holds Draft and WIP, for the
+# header fill (``artifacts.header_fill``). The rows of a person and an agent
+# do not change, so neither can set Audited.
+
+# Documents by Status REQ-04: the status a new specification starts with.
+STATUS_DRAFT = 'Draft'
 
 # REQ-09 and REQ-10's refusal codes: the ``error`` value of the response.
 ERROR_STATUS_NOT_ON_LADDER = 'status-not-on-ladder'
@@ -442,6 +448,27 @@ def record_governing_prd(artifact: Artifact, *, previous: Artifact | None, new: 
                                               changed_at=changed_at)
 
 
+def start_as_draft(artifact: Artifact, *, actor: str, changed_at=None) -> bool:
+    """Documents by Status REQ-04: a record that Core has just created with a
+    specification type and no status starts as Draft, with one history row
+    whose previous value is empty and whose actor is who added the document.
+
+    Call it in the creation's transaction, after ``Artifact.objects.create``
+    and before the record's ``artifact.uploaded`` event: that event reads the
+    whole record, so no second event is written. It is Core's own step and
+    needs no right to set a status. Returns whether it set Draft."""
+    doc_type = artifact.document_type
+    if artifact.status or doc_type is None or not doc_type.is_specification:
+        return False
+    ArtifactStatusChange.objects.create(
+        artifact=artifact, previous_status=None, new_status=STATUS_DRAFT, actor=actor,
+        changed_at=changed_at or timezone.now(),
+    )
+    artifact.status = STATUS_DRAFT
+    artifact.save(update_fields=['status'])
+    return True
+
+
 def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, document_type=UNSET, status=UNSET,
                    supersedes=(), agent_id: str | None = None, task_id=None, basis=None,
                    governing_prd=UNSET) -> bool:
@@ -483,6 +510,9 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
       Delivered itself only through ``artifacts.delivered_fill``.
     - A retype to a type without a status, or removing the type, clears the
       status, with that change in the status history.
+    - A retype from no type, or from a type without a status, to a
+      specification type, with no status named, sets Draft (Documents by
+      Status REQ-04), with that change in the status history.
     - The governing PRD follows ``check_governing_prd``: a retype into
       Feature Specification names one, a retype out of it clears it, a PRD
       that governs a specification keeps its type (409), and a specification
@@ -516,6 +546,7 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
                 if new_type is None:
                     raise MetadataRefused(f'{document_type!r} is not a valid document type')
         new_type_name = new_type.pk if new_type else None
+        had_status = artifact.document_type is not None and artifact.document_type.is_specification
         previous_prd = artifact.governing_prd
         new_prd = check_governing_prd(artifact, new_type_name, governing_prd, records)
         if new_type_name != artifact.document_type_id:
@@ -546,6 +577,12 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
             new_status = status
         elif not has_status:
             new_status = None
+        elif not had_status:
+            # Documents by Status REQ-04: a retype from no type, or from a
+            # type without a status, to a specification type starts as
+            # Draft. A retype between the two specification types keeps the
+            # status, also an empty one.
+            new_status = STATUS_DRAFT
         if new_status != artifact.status:
             ArtifactStatusChange.objects.create(
                 artifact=artifact, previous_status=artifact.status, new_status=new_status, actor=actor,

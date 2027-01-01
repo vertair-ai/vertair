@@ -22,7 +22,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 
 from artifacts.models import Artifact
-from tests.artifacts_support import MARKDOWN_BYTES, admin_client, stored_path, upload
+from tests.artifacts_support import MARKDOWN_BYTES, admin_client, stored_path, upload, without_status
 from tests.test_library_access_support import record, status_call
 from tests.test_library_app_support import csrf, lib, person  # noqa: F401 - lib is a fixture
 from workitems import assignment, store
@@ -194,7 +194,7 @@ def test_an_empty_required_section_suggests_draft_and_changes_nothing(lib, memor
     assert hint['available'] is True and hint['suggestedStatus'] == 'Draft'
     assert hint['message'] == 'Draft suggested: section Goals is empty'
     assert read_status(alice, prd)['status'] == 'Ready for Audit'
-    assert len(record(prd.id)['statusHistory']) == 1
+    assert len(record(prd.id)['statusHistory']) == 2
 
 
 def test_a_missing_required_section_is_named_and_a_filled_one_removes_the_hint(lib, memory):
@@ -207,7 +207,7 @@ def test_a_missing_required_section_is_named_and_a_filled_one_removes_the_hint(l
 
     body = read_status(alice, prd)
     assert body['contentHint'] is None and body['status'] == 'Ready for Audit'
-    assert len(body['statusHistory']) == 1
+    assert len(body['statusHistory']) == 2
 
 
 def test_a_section_holding_only_a_question_key_line_reads_as_empty(lib, memory):
@@ -381,7 +381,7 @@ def test_a_document_whose_file_is_gone_has_an_unavailable_suggestion(lib, memory
 
 def test_a_status_other_than_the_three_asks_memory_nothing_and_returns_no_hint(lib, memory):
     alice = person('alice')
-    prd = new_prd()
+    prd = without_status(new_prd())
     assert read_status(alice, prd)['contentHint'] is None                 # no status yet
     Artifact.objects.filter(pk=prd.pk).update(status='Audited')           # a status only Core's own v8.2 call sets
     assert read_status(alice, prd)['contentHint'] is None
@@ -398,7 +398,7 @@ def test_the_set_does_not_compute_the_hint_and_the_record_holds_none(lib, memory
     read_status(alice, prd)
     rec = record(prd.id)
     assert 'contentHint' not in rec and 'suggestion' not in rec
-    assert rec['status'] == 'Ready for Audit' and len(rec['statusHistory']) == 1
+    assert rec['status'] == 'Ready for Audit' and len(rec['statusHistory']) == 2
     assert not WorkItem.objects.exists()
 
 
