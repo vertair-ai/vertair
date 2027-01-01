@@ -435,6 +435,10 @@ def done(request, caller, decision_id):
                 raise _not_a_decision()
             if state == decision_state.CLOSED:
                 return JsonResponse(body)
+            # decision-status.md REQ-05: a decision that went back is with
+            # its asker, so nobody closes it.
+            if decision_state.went_back(item, tasks):
+                raise Refused(409, 'WITH_THE_ASKER', decision_state.WENT_BACK_TEXT)
             if body['answer'] is None and body['record'] is None:
                 raise Refused(409, 'NOT_ANSWERED_YET', 'This decision has no answer yet, so it cannot be '
                                                        'marked done.')

@@ -912,6 +912,13 @@ def _recompute_parent_rollup(parent_id, actor: Optional[str], *, deploying: bool
     # verdict, is left open.
     if target == 'done' and audit_story.done_refusal(parent):
         target = None
+    # decision-status.md REQ-05: nor does it close a decision that the close
+    # check refuses; the decision keeps its status.
+    if target == 'done':
+        from library import decision_state  # it imports this module
+
+        if decision_state.done_refusal(parent, write_gate.Origins.ROLLUP):
+            target = None
 
     if target == 'done' and story_gate.is_gated(parent):
         if not deploying:
@@ -1192,14 +1199,15 @@ def transition_status(work_item_id, new_status: str, *, actor: Optional[str] = N
         # gate above included), with no row locked and nothing written, then
         # the Jira write. The change reaches this store only from Jira's own
         # webhook, so nothing is recorded here.
-        _validate_transition(item, new_status)
+        _validate_transition(item, new_status, origin=origin)
         return jira_writer.push_status(item, new_status, completion_key=completion_key)
 
     return _transition_status_core(work_item_id, new_status, actor=actor, origin=origin,
                                     expected_status=expected_status, deploying=deploying)
 
 
-def _validate_transition(item: WorkItem, new_status: str, *, accepting: bool = False) -> dict:
+def _validate_transition(item: WorkItem, new_status: str, *, origin: str = write_gate.Origins.DIRECT,
+                          accepting: bool = False) -> dict:
     """Every validation a status transition runs apart from the gate
     itself: the status vocabulary, a story's required fields, and the
     dependency gate. Shared by the recording path (inside its transaction,
@@ -1252,6 +1260,16 @@ def _validate_transition(item: WorkItem, new_status: str, *, accepting: bool = F
         if refusal:
             raise ValidationError(f'transitionStatus: {refusal}')
 
+    # decision-status.md REQ-05: a decision that went back never closes, and
+    # an unanswered or cancelled one closes only by the administration form.
+    # A repeated `done` stays "no change".
+    if validity['baseline'] == 'done' and new_status != item.status:
+        from library import decision_state  # it imports this module
+
+        refusal = decision_state.done_refusal(item, origin)
+        if refusal:
+            raise ValidationError(refusal)
+
     # Release in Vertair REQ-08: a release reaches `done` only by its
     # approval, and leaves it, or a recorded merge, by almost nothing.
     refusal = release_approval.transition_refusal(item, new_status, approving=accepting)
@@ -1286,7 +1304,7 @@ def _transition_status_core(work_item_id, new_status: str, *, actor: Optional[st
         raise ValidationError(f'transitionStatus: no work item {work_item_id}')
 
     _assert_expected_status(item, new_status, expected_status)
-    validity = _validate_transition(item, new_status, accepting=accepting)
+    validity = _validate_transition(item, new_status, origin=origin, accepting=accepting)
 
     changed = _apply_status_change(item, new_status, actor or 'system', origin)
     if changed and item.parent_id:
@@ -2016,6 +2034,20 @@ def _append_comment_core(work_item_id, author: str, body: str, *, reference_file
     if not item:
         raise ValidationError(f'appendComment: no work item {work_item_id}')
 
+    # decision-status.md REQ-03: a comment on a decision locks the decision's
+    # row and then its record tasks, in the one order every write takes them,
+    # before it looks for a redelivery and before it writes. Any other item
+    # takes no new lock.
+    was_open = False
+    if item.assignee_user_id is not None and WorkItemLink.objects.filter(
+            to_work_item_id=item.id, link_type=RECORDS_LINK_TYPE).exists():
+        from library import decision_state  # it imports this module
+
+        item, tasks = decision_state.lock_with_record_tasks(work_item_id)
+        if not item:
+            raise ValidationError(f'appendComment: no work item {work_item_id}')
+        was_open = decision_state.decision_state(item, tasks) == decision_state.OPEN
+
     if source_message_id:
         existing = WorkItemComment.objects.filter(source_message_id=source_message_id).first()
         if existing:
@@ -2031,8 +2063,41 @@ def _append_comment_core(work_item_id, author: str, body: str, *, reference_file
         project=item.project, event_type='work_item.comment_added', work_item_id=work_item_id,
         payload={'id': str(comment.id), 'workItemId': str(work_item_id), 'author': author, 'body': body},
     )
-    _ready_record_tasks_on_answer(item, author)
+    moved = _ready_record_tasks_on_answer(item, author)
+    if moved and was_open:
+        _send_back_on_answer(item, body, author)
     return _row_to_comment(comment)
+
+
+def _send_back_on_answer(item: WorkItem, body: str, author: str) -> None:
+    """decision-status.md REQ-03: the answer that this comment made the
+    decision's answer moves the open decision, in the comment's transaction.
+    An answer that names a marked option sends it back to
+    `needs-clarification`. A settling answer, an own answer or one that names
+    an option without a mark, moves a decision that stands at
+    `needs-clarification` to `ready`, so it does not count as one that went
+    back. An answer that names no option changes nothing: the record task
+    judges it (REQ-04). The caller holds the decision's row. The move is
+    Vertair's own, so a blocked item does not start."""
+    from library import decision_state  # it imports this module
+
+    if write_gate.route(item.project, write_gate.Origins.ROLLUP) != write_gate.RECORD:
+        return
+    marks = item.settles_nothing or []
+    own = body.startswith(decision_state.OWN_ANSWER_START)
+    option = decision_state.named_option(body)
+    baseline = work_item_baseline(item)
+    if option is not None and option in marks:
+        target = None if baseline == decision_state.SENT_BACK_STATUS else decision_state.SENT_BACK_STATUS
+    elif own or option is not None:
+        target = 'ready' if baseline == decision_state.SENT_BACK_STATUS else None
+    else:
+        target = None
+    if target is None:
+        return
+    changed = _apply_status_change(item, target, 'system:answer', write_gate.Origins.ROLLUP)
+    if changed and item.parent_id:
+        _recompute_parent_rollup(item.parent_id, author)
 
 
 # PM Agents REQ-17: the link type from a record task to the open decision it
@@ -2065,20 +2130,25 @@ def _type_decision(work_item_id, actor: str) -> None:
         _append_history(work_item_id, 'type', 'task', DECISION_TYPE, actor)
 
 
-def _ready_record_tasks_on_answer(item: WorkItem, author: str) -> None:
+def _ready_record_tasks_on_answer(item: WorkItem, author: str) -> bool:
     """PM Agents REQ-17: when the open decision's User Assignee comments,
     move each `proposed` record task linked to it by `records` (the link runs
     from the record task to the open decision) to `ready`, the way
     `_unblock_dependents` readies a dependent. Only the comment's author being
     the item's User Assignee's username counts; anyone else's comment, or no
     linked `proposed` task, moves nothing. The author is the one Core records,
-    so this is attribution, not authorization."""
+    so this is attribution, not authorization.
+
+    The tasks are read in order of id, the lock order of
+    `decision_state.lock_with_record_tasks`. Returns whether this call moved
+    at least one task from `proposed` to `ready` (decision-status.md REQ-03)."""
     assignee = _username(item.assignee_user)
     if not assignee or author != assignee:
-        return
+        return False
     task_ids = list(WorkItemLink.objects.filter(
         to_work_item_id=item.id, link_type=RECORDS_LINK_TYPE,
-    ).values_list('from_work_item_id', flat=True))
+    ).order_by('from_work_item_id').values_list('from_work_item_id', flat=True))
+    moved = False
     for task_id in task_ids:
         task = WorkItem.objects.filter(id=task_id).first()
         if not task:
@@ -2094,8 +2164,11 @@ def _ready_record_tasks_on_answer(item: WorkItem, author: str) -> None:
             jira_writer.register_derived_status_push(task, 'ready')
             continue
         changed = _apply_status_change(task, 'ready', 'system:answer', write_gate.Origins.ROLLUP)
+        if changed:
+            moved = True
         if changed and task.parent_id:
             _recompute_parent_rollup(task.parent_id, author)
+    return moved
 
 
 # ---------------------------------------------------------------------------
