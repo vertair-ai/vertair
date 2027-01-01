@@ -495,6 +495,30 @@ def _counted_unknown(monkeypatch) -> list:
     return counts
 
 
+def test_req07_a_prd_whose_features_are_all_delivered_is_delivered_whatever_its_own_status(delivered):
+    answer = body()
+    assert answer['failures'] == []
+    assert group_of(answer, delivered['plain']) == 'Delivered'  # its own status is Audited
+    assert group_of(answer, delivered['mixed']) == 'In Progress'  # one feature is still Planned
+
+
+def test_req07_a_feature_of_a_project_that_cannot_be_read_has_no_state(delivered, monkeypatch):
+    Artifact.objects.filter(id=delivered['away'].id).update(file='git/broken/away.md')
+    monkeypatch.setattr(features, 'library_projects', lambda: ['broken', PROJECT])
+    real = features._features_of
+
+    def features_of(project):
+        if project == 'broken':
+            raise RuntimeError('no repository')
+        return real(project)
+
+    monkeypatch.setattr(features, '_features_of', features_of)
+    answer = body()
+    assert [failure['project'] for failure in answer['failures']] == ['broken']
+    assert group_of(answer, delivered['mixed']) == 'Audited'
+    assert group_of(answer, delivered['plain']) == 'Delivered'
+
+
 def test_req14_a_prd_with_a_feature_outside_keeps_its_status_when_the_outside_fails(delivered, monkeypatch):
     _outside_fails(monkeypatch)
     counts = _counted_unknown(monkeypatch)

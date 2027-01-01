@@ -113,10 +113,11 @@ class StubChatProcess:
             if self.start_delay:
                 time.sleep(self.start_delay)
             live = int(fields['liveSeconds'])
-            self.client.set(chat.live_key(session_id), '1', ex=live)
+            # Recorded before the live key: Core answers as soon as it reads the key.
             self.sessions[session_id] = SimpleNamespace(
                 token=fields['token'], repo=fields['repo'], live=live, idle=int(fields['idleSeconds']),
                 refreshed=time.monotonic(), checked=time.monotonic(), held=False)
+            self.client.set(chat.live_key(session_id), '1', ex=live)
         elif session_id in self.sessions:
             if kind == chat.COMMAND_MESSAGE:
                 if self.hold_replies:

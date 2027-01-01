@@ -680,6 +680,28 @@ describe('Documents opens with the list by status (Documents by Status REQ-11, R
     expect(docText()).toBe('Mine\n');
   });
 
+  test('Back returns to the earlier list, and an unsaved edit survives each change', async () => {
+    mockApi({ files, documentsByStatus: LIST });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(REF)}`);
+    await screen.findByTestId('editor');
+    await vi.waitFor(() => expect(docText()).toBe('Mine\n'));
+    caretAt('Mine');
+    typeText('!');
+    const edited = () => {
+      expect(docText()).toBe('Mine!\n');
+      expect(screen.getByLabelText('unsaved changes')).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).toBeNull();
+    };
+    await user.click(choice('Folders'));
+    expect(choice('Folders')).toHaveAttribute('aria-pressed', 'true');
+    edited();
+    act(() => window.history.back());
+    await vi.waitFor(() => expect(choice('By status')).toHaveAttribute('aria-pressed', 'true'));
+    expect(window.location.hash).toBe(`#/documents?ref=${encodeURIComponent(REF)}`);
+    expect(screen.getByRole('navigation', { name: 'Documents by status' })).toBeInTheDocument();
+    edited();
+  });
+
   test('a title in the list opens its document, keeps the choice out of the address, and closes the tray', async () => {
     mockApi({ files, documentsByStatus: LIST });
     const user = renderApp('#/documents');
