@@ -252,6 +252,10 @@ export function DocumentView({
     [listing, activeId, session.close, session.open, refreshListing, refreshStatus],
   );
 
+  const [saving, setSaving] = useState(false);
+  // The document whose last save succeeded, so that the button says "Saved" until its next edit.
+  const [savedId, setSavedId] = useState<number | null>(null);
+
   /** Writes the open document; true when Core has it. A 409 offers Overwrite or Cancel (REQ-13). */
   const save = useCallback(async (): Promise<boolean> => {
     if (activeId === null || opened === null) return true;
@@ -262,6 +266,7 @@ export function DocumentView({
     let etag = tab.meta.etag ?? '';
     for (;;) {
       try {
+        setSaving(true);
         etag = await saveDocument(opened.ref, snapshot, etag);
         break;
       } catch (e) {
@@ -269,15 +274,19 @@ export function DocumentView({
           failed(e);
           return false;
         }
+        setSaving(false);
         const choice = await new Promise<ConflictChoice>((resolve) => setConflict({ name: opened.name, resolve }));
         setConflict(null);
         // Cancel leaves the editor's text unsaved; Overwrite saves again with the present hash.
         if (choice === 'cancel') return false;
         etag = e.etag;
+      } finally {
+        setSaving(false);
       }
     }
     setError(null);
     session.saved(activeId, { ...tab.meta, etag }, snapshot);
+    setSavedId(activeId);
     await refreshListing();
     await refreshStatus(opened.id);
     return true;
@@ -596,13 +605,13 @@ export function DocumentView({
           </button>
           {opened !== null && (
             <>
-              <h1 className="score-subheading m-0 min-w-[10rem] flex-1 truncate md:min-w-0" title={opened.ref}>
-              {opened.name}
-              {session.dirty && <span aria-label="unsaved changes" title="Unsaved changes" className="ml-1.5 text-primary">●</span>}
+              <h1 className="score-subheading m-0 flex min-w-[10rem] flex-1 md:min-w-0" title={opened.ref}>
+              <span className="truncate">{opened.name}</span>
+              {session.dirty && <span aria-label="unsaved changes" title="Unsaved changes" className="ml-1.5 shrink-0 text-primary">●</span>}
             </h1>
             {meta !== null && (
               <button type="button" aria-label="Save document" title="Save (Ctrl+S)" onClick={() => void save()} className="score-ui cursor-pointer rounded-control border border-border bg-transparent px-3 py-1 text-foreground disabled:opacity-50">
-                Save
+                {saving ? 'Saving…' : !session.dirty && savedId !== null && savedId === activeId ? 'Saved' : 'Save'}
               </button>
             )}
             {meta !== null && (

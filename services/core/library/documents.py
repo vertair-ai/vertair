@@ -179,7 +179,8 @@ def save(document: Document, content: bytes, if_match: str | None) -> dict:
         present = read_bytes(document)
         if present is None:
             raise DocumentError(409, {'error': 'the document is gone'})
-        if etag_of(present) not in expected:
+        # Equal bytes are no conflict: a save whose answer was lost is sent again with its old ETag.
+        if content != present and etag_of(present) not in expected:
             raise DocumentError(409, {'error': 'the document changed since it was read',
                                       'etag': etag_of(present)})
         _write(document, content)
