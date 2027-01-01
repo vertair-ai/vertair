@@ -685,7 +685,7 @@ def test_req08_a_file_that_cannot_be_read_gives_the_documents_group_its_error(li
 def test_req08_a_failed_query_gives_an_error_and_the_log_does_not_hold_the_searched_text(
         library, alice, monkeypatch, caplog):
     monkeypatch.setattr(search, '_WORK_ITEMS', 'SELECT %s, %s, %s nonsense {name_holds_every_word} '
-                                               '{body_holds_every_word} {decisions} {open_decisions} %s')
+                                               '{body_holds_every_word} {decisions} {open_decisions} {record_tasks} %s')
     with caplog.at_level(logging.DEBUG, logger='library.search'):
         body = answer(alice, 'marmots')
     assert _is_error(body['decisions']) and _is_error(body['workItems']) and body['documents'] == EMPTY

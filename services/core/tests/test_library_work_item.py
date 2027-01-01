@@ -226,6 +226,7 @@ def test_bf126_a_records_link_to_an_item_without_a_user_assignee_leaves_the_task
 
 
 def test_bf126_the_internal_list_still_holds_the_record_task(lib):
+    person()
     decision, [task] = new_decision()
     response = Client().get('/work-items', {'project': PROJECT})
     assert response.status_code == 200, response.content
