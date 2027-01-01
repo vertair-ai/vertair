@@ -5,11 +5,6 @@ for the moves that Core makes for releases, audits and splits.
 Each scenario prepares its item with the status set directly in the database
 (`new_item`), starts the real act that the row's sentence names, and finds
 the move in the item's history with the right maker (`assert_moved`).
-
-The three rows of the audit (`pass-refused`, `audit-passed`,
-`pass-recorded`) have no scenario here: their real acts make their moves,
-but the kind of the moved item is not the kind of the row. See the section
-"The audit" below.
 """
 
 from __future__ import annotations
@@ -125,16 +120,8 @@ def test_split_off_a_subtask_that_nothing_blocks_moves_to_ready(clean_db, parent
 # ---------------------------------------------------------------------------
 # The audit
 #
-# BLOCKED 2d503b56-8364-587c-ad76-38403670e628 The rows `pass-refused` and
-# `pass-recorded` name a part of a story, and `audit-passed` names a story.
-# An audit story has the type `AUDIT_STEP_IRI`, not `story`, so `kind_of`
-# reads it as a task, and its `audit-pass` task, whose direct parent is that
-# audit story, as a task too. The real acts `start_pass` and `record_pass`
-# make their moves, but no scenario of these three rows can pass without a
-# change to the table or to `kind_of`, which this track may not make. The two
-# tests below start the real acts and pin the gap: each fails once the table
-# and the kind agree, and then becomes a scenario with `shows` and without
-# the `pytest.raises`.
+# An audit has the type `AUDIT_STEP_IRI`, not `story`, and its passes stand
+# under it, so `kind_of` reads both as tasks.
 # ---------------------------------------------------------------------------
 
 def _pass_task(story) -> str:
@@ -148,16 +135,8 @@ def _pass_task(story) -> str:
     return task
 
 
-def _does_not_fit(item_id, row_id, new):
-    """The last move reached `new` by Vertair itself, and the row does not
-    fit it because the item is a task."""
-    old, got_new, maker, _actor = last_move(item_id)
-    assert (got_new, maker) == (new, moves.VERTAIR)
-    with pytest.raises(AssertionError, match=f'the row "{row_id}" does not fit the move of a task '):
-        assert_moved(item_id, row_id, old, new)
-
-
-def test_gap_pass_refused_start_pass_cancels_the_pass_task_which_is_a_task_not_a_part(audit_env):
+@shows('pass-refused', 'task')
+def test_pass_refused_a_pass_by_the_writer_of_the_document_cancels_its_task(audit_env):
     story = audit_story(audit_env)
     # The session that wrote an audited document may not audit it.
     agent_write(audit_env, audit_env.drafting.token, 'drafter', PRD_PATH, b'# PRD\n\nRevised.\n')
@@ -166,15 +145,17 @@ def test_gap_pass_refused_start_pass_cancels_the_pass_task_which_is_a_task_not_a
     response = start(audit_env, task, 'drafter')
 
     assert response.status_code == 409, response.content
-    _does_not_fit(task, 'pass-refused', 'cancelled')
+    assert_moved(task, 'pass-refused', 'in-progress', 'cancelled')
 
 
-def test_gap_audit_passed_and_pass_recorded_record_pass_ends_a_story_and_a_task_that_are_tasks(audit_env):
+@shows('audit-passed', 'task')
+@shows('pass-recorded', 'task')
+def test_audit_passed_and_pass_recorded_a_pass_without_findings_ends_the_audit_and_its_task(audit_env):
     story = audit_story(audit_env)
     task = _pass_task(story)
 
     _, response = run_pass(audit_env, task, 'p', 'Pass')
 
     assert response.status_code == 200, response.content
-    _does_not_fit(story, 'audit-passed', 'done')
-    _does_not_fit(task, 'pass-recorded', 'done')
+    assert_moved(story, 'audit-passed', 'proposed', 'done')
+    assert_moved(task, 'pass-recorded', 'in-progress', 'done')
