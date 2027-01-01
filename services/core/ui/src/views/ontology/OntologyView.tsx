@@ -2,45 +2,39 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GateError } from '../../platform/api';
 import { readListing } from '../../platform/library';
 import { query, readProfile, semanticsRefusal, type Profile, type QueryAnswer } from '../../platform/semantics';
-import type { Route } from '../../route';
+import { formatRoute, type Route } from '../../route';
 import { GraphCanvas, Legend, type Selection } from './GraphCanvas';
 import { addPage, clearAround, loadedOffsets, nextOffset, startGraph, type Graph } from './graph';
 import { layout, type Point } from './layout';
 import { LookupPage } from './LookupPage';
 import { EdgePanel, NodePanel } from './Panels';
-import { neighboursQuery, nodeQuery, searchQuery } from './queries';
+import { neighboursQuery, nodeQuery } from './queries';
 import { listedDocuments, type ListedDocument } from './sources';
-import { VocabularyPanel } from './VocabularyPanel';
-import { compact, termLabel } from './vocabulary';
 
 type GraphRoute = Extract<Route, { view: 'graph' }>;
 
-interface Match {
-  iri: string;
-  label: string;
-}
-
 /**
- * The ontology view (Ontology View REQ-04 … REQ-08). The graph starts from one node, picked by a search or named in the
- * fragment, draws that node and its neighbours one hop away, and draws more only when a person asks: one node's next
+ * The ontology view (Ontology View REQ-04 … REQ-08). The graph starts from the one node the fragment names, draws that node and its neighbours one hop away, and draws more only when a person asks: one node's next
  * hop, or the next page of its neighbours. Every read is one bounded query through Core's relay.
  */
-export function OntologyView({ route, go }: { route: GraphRoute; go: (next: Route) => void }) {
+export function OntologyView({ route }: { route: GraphRoute; go: (next: Route) => void }) {
   // Without a node the page is the lookup of workflows and definitions (REQ-08); the graph shows only at an address that names one.
-  return route.node === undefined ? <LookupPage route={route} /> : <GraphView route={route} go={go} />;
+  return route.node === undefined ? <LookupPage route={route} /> : <GraphView node={route.node} />;
 }
 
+/** The lookup page, the graph's entry point (REQ-08). */
+const LOOKUP = formatRoute({ view: 'graph' });
+
 /** The graph, from the node the fragment names. */
-function GraphView({ route, go }: { route: GraphRoute; go: (next: Route) => void }) {
+function GraphView({ node }: { node: string }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [documents, setDocuments] = useState<ListedDocument[]>([]);
   const [graph, setGraph] = useState<Graph | null>(null);
   const [selection, setSelection] = useState<Selection>(null);
   const [signal, setSignal] = useState<{ incomplete: boolean; reasons: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [term, setTerm] = useState('');
-  const [matches, setMatches] = useState<Match[] | null>(null);
-  const [showVocabulary, setShowVocabulary] = useState(false);
+  // Set once both reads of the start node answered and the graph holds nothing about it: no statement, no neighbour.
+  const [unknown, setUnknown] = useState(false);
   const graphRef = useRef<Graph | null>(null);
   const positionsRef = useRef<Record<string, Point>>({});
   const generation = useRef(0);
@@ -111,7 +105,7 @@ function GraphView({ route, go }: { route: GraphRoute; go: (next: Route) => void
 
   // The start node: its own read, then its first page of neighbours.
   useEffect(() => {
-    const start = route.node;
+    const start = node;
     generation.current++;
     const mine = generation.current;
     graphRef.current = null;
@@ -119,16 +113,24 @@ function GraphView({ route, go }: { route: GraphRoute; go: (next: Route) => void
     setGraph(null);
     setSelection(null);
     setError(null);
-    if (start === undefined) return;
+    setUnknown(false);
     void (async () => {
       const own = await run(() => nodeQuery(start));
       if (own === null || mine !== generation.current) return;
+      const ownStatement = own.rows.some((row) => Object.values(row).some((v) => v !== undefined));
       graphRef.current = startGraph(start, own.rows);
-      setGraph(graphRef.current);
+      // A node with no statement of its own is drawn only once its first page shows it has a neighbour.
+      if (ownStatement) setGraph(graphRef.current);
       setSelection({ kind: 'node', iri: start });
       await expand(start);
+      if (mine !== generation.current) return;
+      // A failed page read leaves no paging, so only an answered read can say the node has no neighbour.
+      if (!ownStatement && graphRef.current?.paging[start]?.total === 0) {
+        setGraph(null);
+        setUnknown(true);
+      }
     })();
-  }, [route.node, run, expand]);
+  }, [node, run, expand]);
 
   const positions = useMemo(() => {
     if (graph === null) return {};
@@ -136,26 +138,16 @@ function GraphView({ route, go }: { route: GraphRoute; go: (next: Route) => void
     return positionsRef.current;
   }, [graph]);
 
-  const search = async () => {
-    setMatches(null);
-    const answer = await run(() => searchQuery(term.trim(), route.class));
-    if (answer === null) return;
-    const seen = new Set<string>();
-    const out: Match[] = [];
-    for (const row of answer.rows) {
-      const iri = row.node?.value;
-      if (iri === undefined || seen.has(iri)) continue;
-      seen.add(iri);
-      out.push({ iri, label: row.label?.value ?? compact(iri) });
-    }
-    setMatches(out);
-  };
-
   const selectedEdge = selection?.kind === 'edge' && graph !== null ? graph.edges[selection.key] : undefined;
 
   return (
-    <div className="flex h-full min-h-0 flex-col px-6 py-4">
-      <h1 className="score-title m-0 mb-3">Ontology</h1>
+    <div className="flex min-h-0 flex-col px-4 py-4 md:h-full md:px-6">
+      <div className="mb-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <h1 className="score-title m-0">Ontology</h1>
+        <a href={LOOKUP} className="text-primary underline">
+          Look up a word or a workflow
+        </a>
+      </div>
       {error !== null && (
         <p role="alert" className="mb-3 rounded-control border border-destructive px-3 py-2 text-destructive">
           {error}
@@ -166,78 +158,44 @@ function GraphView({ route, go }: { route: GraphRoute; go: (next: Route) => void
           The graph is incomplete: {signal.reasons === '' ? 'Memory gave no reason.' : signal.reasons}
         </p>
       )}
-      <div className="flex min-h-0 flex-1 gap-4">
-        <aside className="flex w-[260px] shrink-0 flex-col gap-3 overflow-y-auto">
-          <form
-            aria-label="Search the graph"
-            className="flex flex-col gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void search();
-            }}
-          >
-            <label className="flex flex-col gap-1">
-              Title or identifier
-              <input type="search" value={term} onChange={(e) => setTerm(e.target.value)} className="rounded-control border border-border bg-surface-sunken px-2 py-1" />
-            </label>
-            {route.class !== undefined && (
-              <p className="m-0 text-[12px]" data-field="class-filter">
-                Only instances of {termLabel(profile, route.class)}.{' '}
-                <button type="button" onClick={() => go({ ...route, class: undefined })} className="text-primary underline">
-                  Search every class
-                </button>
-              </p>
-            )}
-            <button type="submit" className="score-ui self-start rounded-control border border-border px-2 py-1">
-              Search
-            </button>
-          </form>
-          {matches !== null && (
-            <ul aria-label="Matches" className="m-0 flex list-none flex-col gap-1 p-0">
-              {matches.length === 0 && <li className="text-muted-foreground">No matches.</li>}
-              {matches.map((m) => (
-                <li key={m.iri}>
-                  <button type="button" onClick={() => go({ view: 'graph', node: m.iri, class: route.class })} className="text-left text-primary underline">
-                    {m.label}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <button type="button" aria-expanded={showVocabulary} onClick={() => setShowVocabulary((v) => !v)} className="score-ui self-start rounded-control border border-border px-2 py-1">
-            Vocabulary
-          </button>
-          {showVocabulary && profile !== null && (
-            <VocabularyPanel profile={profile} selected={route.class} onSelectClass={(iri) => go({ ...route, class: iri })} />
-          )}
-        </aside>
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <Legend />
-          <div className="min-h-0 flex-1 rounded-container border border-border bg-surface">
-            {graph === null ? (
-              <p className="m-4 text-muted-foreground">{route.node === undefined ? 'Search for a node to start from.' : error === null ? 'Loading…' : 'No graph to draw.'}</p>
-            ) : (
-              <GraphCanvas graph={graph} positions={positions} profile={profile} selection={selection} onSelect={setSelection} />
-            )}
+      {unknown ? (
+        <p data-field="unknown" className="m-0 break-all">
+          The graph holds nothing about {node}.{' '}
+          <a href={LOOKUP} className="text-primary underline">
+            Go to the lookup page
+          </a>
+        </p>
+      ) : (
+        // Below 768 pixels the canvas takes the page's width and a height of its own, and the panel follows below it.
+        <div className="flex min-h-0 flex-1 flex-col gap-4 md:flex-row">
+          <div className="flex w-full min-w-0 flex-col gap-2 md:flex-1">
+            <Legend />
+            <div data-field="canvas" className="h-[60vh] min-h-[280px] w-full rounded-container border border-border bg-surface md:h-auto md:min-h-0 md:flex-1">
+              {graph === null ? (
+                <p className="m-4 text-muted-foreground">{error === null ? 'Loading…' : 'No graph to draw.'}</p>
+              ) : (
+                <GraphCanvas graph={graph} positions={positions} profile={profile} selection={selection} onSelect={setSelection} />
+              )}
+            </div>
           </div>
+          <aside aria-label="Panel" className="w-full md:w-[340px] md:shrink-0 md:overflow-y-auto">
+            {graph !== null && selection?.kind === 'node' && (
+              <NodePanel key={selection.iri} iri={selection.iri} graph={graph} profile={profile} documents={documents} run={run} onExpand={expand} onChanged={refresh} />
+            )}
+            {graph !== null && selectedEdge !== undefined && (
+              <EdgePanel
+                key={selectedEdge.key}
+                edge={selectedEdge}
+                graph={graph}
+                profile={profile}
+                documents={documents}
+                run={run}
+                onSelectNode={(iri) => setSelection({ kind: 'node', iri })}
+              />
+            )}
+          </aside>
         </div>
-        <aside aria-label="Panel" className="w-[340px] shrink-0 overflow-y-auto">
-          {graph !== null && selection?.kind === 'node' && (
-            <NodePanel key={selection.iri} iri={selection.iri} graph={graph} profile={profile} documents={documents} run={run} onExpand={expand} onChanged={refresh} />
-          )}
-          {graph !== null && selectedEdge !== undefined && (
-            <EdgePanel
-              key={selectedEdge.key}
-              edge={selectedEdge}
-              graph={graph}
-              profile={profile}
-              documents={documents}
-              run={run}
-              onSelectNode={(iri) => setSelection({ kind: 'node', iri })}
-            />
-          )}
-        </aside>
-      </div>
+      )}
     </div>
   );
 }

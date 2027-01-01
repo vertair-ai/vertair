@@ -174,7 +174,7 @@ describe('the Search button (Universal Search REQ-01)', () => {
     const buttons = within(header).getAllByRole('button', { name: 'Search' });
     expect(buttons).toHaveLength(1);
     const [button] = buttons;
-    // Any other button of that name is a view's own: the ontology view submits its graph search with one.
+    // Any other button of that name is a view's own, inside the main area.
     for (const other of screen.getAllByRole('button', { name: 'Search' })) if (other !== button) expect(screen.getByRole('main').contains(other)).toBe(true);
     expect(screen.getByRole('navigation', { name: 'Views' }).contains(button)).toBe(false);
     expect(button.previousElementSibling).toHaveTextContent('Vertair');

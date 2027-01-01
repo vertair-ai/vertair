@@ -19,9 +19,9 @@ test('format and parse round-trip every route', () => {
     { view: 'tasks' as const, project: 'a b', type: 'task', mine: true, status: ['in-progress', 'needs-clarification'] },
     { view: 'tasks' as const, project: 'p', type: undefined, mine: false, status: [] },
     { view: 'documents' as const, ref: 'git/library/strategy/a b.md' },
-    { view: 'graph' as const, node: 'urn:vertair:artifact:0a1b#x', class: 'urn:vertair:ontology:WorkItem' },
-    { view: 'graph' as const, node: undefined, class: undefined },
-    { view: 'graph' as const, node: undefined, class: undefined, q: ' a  b ' },
+    { view: 'graph' as const, node: 'urn:vertair:artifact:0a1b#x' },
+    { view: 'graph' as const, node: undefined },
+    { view: 'graph' as const, node: undefined, q: ' a  b ' },
   ];
   for (const r of routes) expect(parseHash(formatRoute(r))).toEqual({ ...(r.view === 'tasks' ? { type: undefined } : {}), ...r });
   expect(formatRoute({ view: 'tasks', project: 'alpha', mine: false })).toBe('#/tasks?project=alpha');
@@ -29,7 +29,7 @@ test('format and parse round-trip every route', () => {
 });
 
 test("the lookup page keeps its text in the fragment's own key q, inner and outer spaces as typed (Ontology View REQ-08)", () => {
-  expect(parseHash('#/graph?q=draft')).toEqual({ view: 'graph', node: undefined, class: undefined, q: 'draft' });
+  expect(parseHash('#/graph?q=draft')).toEqual({ view: 'graph', node: undefined, q: 'draft' });
   expect(formatRoute({ view: 'graph', q: 'draft  the ' })).toBe('#/graph?q=draft++the+');
   expect(parseHash(formatRoute({ view: 'graph', q: ' draft  the ' }))).toMatchObject({ view: 'graph', q: ' draft  the ' });
   expect(formatRoute({ view: 'graph', q: '' })).toBe('#/graph');
@@ -39,11 +39,14 @@ test("the lookup page keeps its text in the fragment's own key q, inner and oute
   expect(formatRoute({ view: 'graph', q: 'bug', search: 'x' })).toBe('#/graph?q=bug&search=x');
 });
 
-test('the ontology view keeps its node and its class in the fragment', () => {
-  expect(parseHash('#/graph?node=urn%3Avertair%3Awork-item%3Aw1')).toEqual({ view: 'graph', node: 'urn:vertair:work-item:w1', class: undefined });
-  expect(parseHash('#/graph')).toEqual({ view: 'graph', node: undefined, class: undefined });
+test('the ontology view keeps its node in the fragment, and ignores the old key class', () => {
+  expect(parseHash('#/graph?node=urn%3Avertair%3Awork-item%3Aw1')).toEqual({ view: 'graph', node: 'urn:vertair:work-item:w1' });
+  expect(parseHash('#/graph')).toEqual({ view: 'graph', node: undefined });
   expect(formatRoute({ view: 'graph', node: 'urn:vertair:work-item:w1' })).toBe('#/graph?node=urn%3Avertair%3Awork-item%3Aw1');
   expect(formatRoute({ view: 'graph' })).toBe('#/graph');
+  // An old address that still carries `class` opens the same page.
+  expect(parseHash('#/graph?node=n&class=urn%3Avertair%3Aontology%3AWorkItem')).toEqual({ view: 'graph', node: 'n' });
+  expect(parseHash('#/graph?class=urn%3Avertair%3Aontology%3AWorkItem')).toEqual({ view: 'graph', node: undefined });
 });
 
 test('the workflow view keeps its project and its tab in the fragment', () => {
@@ -65,7 +68,7 @@ test('every view accepts item, which stands beside its own parameters and change
   expect(parseHash('#/tasks?project=alpha&type=story&item=w1')).toEqual({ view: 'tasks', project: 'alpha', type: 'story', mine: false, status: undefined, item: 'w1' });
   expect(parseHash('#/overview?item=w1')).toEqual({ view: 'overview', item: 'w1' });
   expect(parseHash('#/documents?ref=git%2Fa&item=w1')).toEqual({ view: 'documents', ref: 'git/a', item: 'w1' });
-  expect(parseHash('#/graph?node=n&item=w1')).toEqual({ view: 'graph', node: 'n', class: undefined, item: 'w1' });
+  expect(parseHash('#/graph?node=n&item=w1')).toEqual({ view: 'graph', node: 'n', item: 'w1' });
   expect(parseHash('#/workflow?tab=lifecycle&item=w1')).toEqual({ view: 'workflow', project: undefined, tab: 'lifecycle', item: 'w1' });
   expect(parseHash('#/prototypes?project=p&item=w1')).toEqual({ view: 'prototypes', project: 'p', item: 'w1' });
   expect(parseHash('#/decisions?item=w1')).toEqual({ view: 'decisions', project: undefined, mine: true, closed: false, item: 'w1' });
@@ -112,7 +115,7 @@ describe('search in the fragment (Universal Search REQ-03)', () => {
     expect(parseHash('#/overview?search=a+b&item=w1')).toEqual({ view: 'overview', search: 'a b', item: 'w1' });
     // Both orders are read.
     expect(parseHash('#/documents?ref=git%2Fa&item=w1&search=x')).toEqual({ view: 'documents', ref: 'git/a', search: 'x', item: 'w1' });
-    expect(parseHash('#/graph?search=x')).toEqual({ view: 'graph', node: undefined, class: undefined, search: 'x' });
+    expect(parseHash('#/graph?search=x')).toEqual({ view: 'graph', node: undefined, search: 'x' });
     expect(parseHash('#/workflow?search=x')).toEqual({ view: 'workflow', project: undefined, tab: undefined, search: 'x' });
     expect(parseHash('#/prototypes?search=x')).toEqual({ view: 'prototypes', project: undefined, search: 'x' });
     expect(parseHash('#/decisions?mine=0&search=x')).toEqual({ view: 'decisions', project: undefined, mine: false, closed: false, search: 'x' });

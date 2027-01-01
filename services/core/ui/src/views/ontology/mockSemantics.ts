@@ -2,7 +2,7 @@ import type { MockApi } from '../../testing/mockApi';
 import type { Assertion, Evidence, Profile, Row, Term } from '../../platform/semantics';
 import type { LifecycleStep } from '../../platform/statuses';
 import { LIFECYCLE_STEPS } from '../workflow/lifecycleFixture';
-import { AIG, RDF_TYPE, neighboursQuery, nodeQuery, searchQuery, sourcesQuery, type StatementPattern } from './queries';
+import { AIG, RDF_TYPE, neighboursQuery, nodeQuery, sourcesQuery, type StatementPattern } from './queries';
 
 /**
  * A stand-in for Core's ontology routes as their specification states them (Ontology View REQ-01 … REQ-03 and the
@@ -113,18 +113,6 @@ export function mockSemantics(api: MockApi, options: MockSemanticsOptions) {
   };
   const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-  function search(term: string, cls: string | undefined): Row[] {
-    const rows = new Map<string, Row>();
-    for (const s of statements()) {
-      if (!(s.property === `${AIG}title` || s.property === `${AIG}localIdentifier`) || !('literal' in s.object)) continue;
-      if (!s.object.literal.toLowerCase().includes(term.toLowerCase())) continue;
-      const types = typesOf(s.subject);
-      if (types.includes(`${AIG}Diagnostic`) || (cls !== undefined && !types.includes(cls))) continue;
-      rows.set(`${s.subject}\u0000${s.object.literal}`, { node: uri(s.subject), label: lit(s.object.literal) });
-    }
-    return [...rows.entries()].sort(([a], [b]) => cmp(a, b)).map(([, r]) => r);
-  }
-
   function node(iri: string): Row[] {
     const typed = statements().filter((s) => s.subject === iri && s.property === RDF_TYPE && 'iri' in s.object);
     const pairs = [...new Set(typed.map((s) => `${(s.object as { iri: string }).iri}\u0000${s.category}`))].sort();
@@ -188,8 +176,6 @@ export function mockSemantics(api: MockApi, options: MockSemanticsOptions) {
     return rows;
   }
 
-  const unescape = (s: string) => s.replace(/\\(.)/g, (_, c: string) => ({ n: '\n', r: '\r', t: '\t' })[c] ?? c);
-
   /** The rows for one query the view builds, or a refusal for any other text. */
   function answerQuery(text: string): Answer {
     const refuse = (error: string): Answer => ({ status: 400, body: { error } });
@@ -199,12 +185,7 @@ export function mockSemantics(api: MockApi, options: MockSemanticsOptions) {
     const focus = /VALUES \?focus \{ <([^>]+)> \}/.exec(text)?.[1];
     let rows: Row[];
     let rebuilt: string;
-    if (kind === 'search') {
-      const term = unescape(/VALUES \?term \{ "((?:[^"\\]|\\.)*)" \}/.exec(text)?.[1] ?? '');
-      const cls = /\?node rdf:type <([^>]+)> \./.exec(text)?.[1];
-      rebuilt = searchQuery(term, cls);
-      rows = search(term, cls);
-    } else if (kind === 'node' && focus !== undefined) {
+    if (kind === 'node' && focus !== undefined) {
       rebuilt = nodeQuery(focus);
       rows = node(focus);
     } else if (kind === 'neighbours' && focus !== undefined) {

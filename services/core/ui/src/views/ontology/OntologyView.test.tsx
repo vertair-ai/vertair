@@ -19,6 +19,8 @@ async function setup(hash: string, patch: Partial<MockSemanticsOptions> = {}) {
   return { api, sem, user };
 }
 
+/** An IRI the graph holds nothing about: no statement of its own and no neighbour. */
+const UNKNOWN = 'urn:vertair:artifact:ffffffff-0000-4000-8000-00000000ffff';
 const open = (iri: string) => `#/graph?node=${encodeURIComponent(iri)}`;
 const graph = () => screen.getByTestId('graph');
 const node = (name: string) => within(graph()).findByRole('button', { name: `Node ${name}` });
@@ -50,25 +52,6 @@ describe('the graph view (REQ-04)', () => {
     expect(await screen.findByRole('heading', { name: 'Ontology' })).toBeInTheDocument();
     expect(screen.getByRole('searchbox', { name: 'Look up a word or a workflow' })).toBeInTheDocument();
     expect(screen.queryByTestId('graph')).toBeNull();
-  });
-
-  it('starts from a node a search finds', async () => {
-    const { user } = await setup(open(REQ04));
-    await drawn();
-    await user.type(screen.getByRole('searchbox', { name: 'Title or identifier' }), 'ontology');
-    await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Search' }));
-    const matches = await screen.findByRole('list', { name: 'Matches' });
-    await user.click(within(matches).getByRole('button', { name: 'Ontology View' }));
-    expect(parseHash(window.location.hash)).toEqual({ view: 'graph', node: SPEC, class: undefined });
-    expect(await node('Ontology View')).toBeInTheDocument();
-  });
-
-  it('finds a node by its local identifier, and never a diagnostic', async () => {
-    const { user } = await setup(open(SPEC));
-    await user.type(screen.getByRole('searchbox', { name: 'Title or identifier' }), 'req-04');
-    await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Search' }));
-    const matches = await screen.findByRole('list', { name: 'Matches' });
-    expect(within(matches).getAllByRole('button').map((b) => b.textContent)).toEqual(['REQ-04']);
   });
 
   it("draws a document's items and the documents that cite it, and a node's next hop when asked", async () => {
@@ -154,14 +137,74 @@ describe('the graph view (REQ-04)', () => {
     expect(screen.queryByText('Loading…')).toBeNull();
   });
 
-  it('shows a message when Search runs with a malformed class IRI in the fragment, and sends no query', async () => {
-    const { sem, user } = await setup(`${open(SPEC)}&class=a%20b`);
+  it('has no field that searches for nodes, and no vocabulary panel', async () => {
+    await setup(open(SPEC));
     await drawn();
-    const sent = sem.queries.length;
-    await user.type(screen.getByRole('searchbox', { name: 'Title or identifier' }), 'ontology');
-    await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Search' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Not an IRI: a b');
-    expect(sem.queries).toHaveLength(sent);
+    expect(screen.queryAllByRole('searchbox')).toEqual([]);
+    expect(screen.queryByRole('form', { name: 'Search the graph' })).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Matches' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Vocabulary' })).toBeNull();
+    expect(within(screen.getByRole('main')).queryByRole('button', { name: 'Search' })).toBeNull();
+  });
+
+  it('links back to the lookup page', async () => {
+    const { user } = await setup(open(SPEC));
+    await drawn();
+    const back = screen.getByRole('link', { name: 'Look up a word or a workflow' });
+    expect(back).toHaveAttribute('href', '#/graph');
+    await user.click(back);
+    expect(parseHash(window.location.hash)).toEqual({ view: 'graph', node: undefined });
+    expect(await screen.findByRole('searchbox', { name: 'Look up a word or a workflow' })).toBeInTheDocument();
+    expect(screen.queryByTestId('graph')).toBeNull();
+  });
+
+  it('opens an old address that still carries the key class, and ignores the key', async () => {
+    const { sem } = await setup(`${open(SPEC)}&class=${encodeURIComponent(`${AIG}Item`)}`);
+    await drawn();
+    expect(await node('Ontology View')).toBeInTheDocument();
+    expect(sem.queries.some((q) => q.includes(`${AIG}Item>`))).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says the graph holds nothing about a node it does not know, links to the lookup page, and draws no node', async () => {
+    const { user } = await setup(open(UNKNOWN));
+    const sentence = await screen.findByText(`The graph holds nothing about ${UNKNOWN}.`, { exact: false });
+    expect(sentence).toHaveTextContent(`The graph holds nothing about ${UNKNOWN}.`);
+    expect(screen.queryByTestId('graph')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Node' })).toBeNull();
+    const link = within(sentence).getByRole('link', { name: 'Go to the lookup page' });
+    expect(link).toHaveAttribute('href', '#/graph');
+    await user.click(link);
+    expect(await screen.findByRole('searchbox', { name: 'Look up a word or a workflow' })).toBeInTheDocument();
+  });
+
+  it('shows the incomplete notice beside the sentence about an unknown node', async () => {
+    await setup(open(UNKNOWN), { incomplete: 'library: 3 events not yet derived' });
+    expect(await screen.findByText(`The graph holds nothing about ${UNKNOWN}.`, { exact: false })).toBeInTheDocument();
+    expect(screen.getByRole('status', { name: 'Incomplete' })).toHaveTextContent('library: 3 events not yet derived');
+  });
+
+  it('does not say the graph holds nothing while the reads run, or when a read fails', async () => {
+    const api = mockApi({ files: FILES });
+    const sem = mockSemantics(api, semanticsOptions());
+    sem.boundNext = true;
+    renderApp(open(UNKNOWN));
+    expect(screen.queryByText(/The graph holds nothing about/)).toBeNull();
+    expect(await screen.findByRole('alert')).toHaveTextContent('the result passed the result-size bound');
+    expect(screen.queryByText(/The graph holds nothing about/)).toBeNull();
+    expect(screen.queryByTestId('graph')).toBeNull();
+  });
+
+  it('gives the canvas the page width and a height of its own below 768 pixels, with the panel below it', async () => {
+    await setup(open(SPEC));
+    await drawn();
+    const canvas = graph().closest('[data-field="canvas"]')!;
+    expect(canvas).toHaveClass('w-full', 'h-[60vh]', 'min-h-[280px]');
+    const row = canvas.parentElement!.parentElement!;
+    expect(row).toHaveClass('flex-col', 'md:flex-row');
+    expect(canvas.parentElement).toHaveClass('w-full');
+    expect(panel()).toHaveClass('w-full', 'md:w-[340px]');
+    expect(canvas.compareDocumentPosition(panel()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('sends only bounded queries, each one the view builds, and nothing outside its routes', async () => {
@@ -170,10 +213,9 @@ describe('the graph view (REQ-04)', () => {
     await user.click(within(panel()).getByRole('button', { name: 'Load the next 11' }));
     await user.click(await edge('Release brief cites Ontology View'));
     await screen.findByRole('region', { name: 'Edge' });
-    await user.type(screen.getByRole('searchbox', { name: 'Title or identifier' }), 'brief');
-    await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Search' }));
-    await screen.findByRole('list', { name: 'Matches' });
-    expect(sem.queries.length).toBeGreaterThanOrEqual(6);
+    await within(screen.getByRole('region', { name: 'Edge' })).findByRole('list', { name: 'Source references' });
+    // The start node, its two pages, the node's sources and the edge's sources.
+    expect(sem.queries.length).toBeGreaterThanOrEqual(5);
     for (const q of sem.queries) expect(q).toMatch(/\nLIMIT \d+\n$/);
     // The stand-in refuses any query it does not rebuild exactly; no refusal was shown.
     expect(screen.queryByRole('alert')).toBeNull();
@@ -214,6 +256,35 @@ describe('the node and edge panels (REQ-05)', () => {
     expect(await screen.findByTestId('editor')).toBeInTheDocument();
   });
 
+  it("links a node's class names to their entries on the lookup page, by the text that finds them", async () => {
+    const { user } = await setup(open(SPEC));
+    await drawn();
+    const nodePanel = within(panel()).getByRole('region', { name: 'Node' });
+    const links = within(field(nodePanel, 'class') as HTMLElement).getAllByRole('link');
+    expect(links.map((l) => [l.textContent, l.getAttribute('href')])).toEqual([
+      ['document (aig:Document)', '#/graph?q=aig%3ADocument'],
+      ['specification document (aig:SpecificationDocument)', '#/graph?q=aig%3ASpecificationDocument'],
+    ]);
+    await user.click(links[1]);
+    expect(parseHash(window.location.hash)).toEqual({ view: 'graph', node: undefined, q: 'aig:SpecificationDocument' });
+    const box = await screen.findByRole('searchbox', { name: 'Look up a word or a workflow' });
+    expect(box).toHaveValue('aig:SpecificationDocument');
+    await waitFor(() => expect(document.querySelectorAll('[data-field="identifier"]')).not.toHaveLength(0));
+    expect([...document.querySelectorAll('[data-field="identifier"]')].map((e) => e.textContent)).toContain('aig:SpecificationDocument');
+  });
+
+  it("links an edge's property name to its entry on the lookup page, by the text that finds it", async () => {
+    const { user } = await setup(open(SPEC));
+    await drawn();
+    await user.click(await edge('Release brief cites Ontology View'));
+    const edgePanel = await screen.findByRole('region', { name: 'Edge' });
+    const link = within(field(edgePanel, 'label') as HTMLElement).getByRole('link', { name: 'cites' });
+    expect(link).toHaveAttribute('href', '#/graph?q=aig%3Acites');
+    await user.click(link);
+    expect(await screen.findByRole('searchbox', { name: 'Look up a word or a workflow' })).toHaveValue('aig:cites');
+    await waitFor(() => expect([...document.querySelectorAll('[data-field="identifier"]')].map((e) => e.textContent)).toContain('aig:cites'));
+  });
+
   it("links a work item's node to the item's modal", async () => {
     await setup(open(WORK_ITEM));
     await drawn();
@@ -221,64 +292,6 @@ describe('the node and edge panels (REQ-05)', () => {
     const link = await within(nodePanel).findByRole('link', { name: 'Work item w-7' });
     expect(link).toHaveAttribute('href', `${window.location.hash}&item=w-7`);
     expect(field(nodePanel, 'class')).toHaveTextContent('work item (aig:WorkItem)');
-  });
-});
-
-describe('the vocabulary view (REQ-06)', () => {
-  it("lists every class as a tree and every property with its kind, parents, domain and range, read-only", async () => {
-    const { user } = await setup(open(SPEC));
-    await user.click(screen.getByRole('button', { name: 'Vocabulary' }));
-    const vocabulary = await screen.findByRole('region', { name: 'Vocabulary' });
-    expect(vocabulary).toHaveTextContent('The vocabulary ships with Vertair and is not edited here.');
-    const classes = within(vocabulary).getByRole('list', { name: 'Classes' });
-    for (const c of PROFILE.classes) expect(within(classes).getByRole('button', { name: `${c.label} ${c.iri.replace(AIG, 'aig:')}` })).toBeInTheDocument();
-    const entity = within(classes).getByRole('button', { name: 'entity aig:Entity' }).closest('li')!;
-    expect(within(entity).getByRole('button', { name: 'specification document aig:SpecificationDocument' })).toBeInTheDocument();
-    const properties = within(vocabulary).getByRole('list', { name: 'Properties' });
-    expect(within(properties).getAllByRole('listitem')).toHaveLength(PROFILE.properties.length);
-    const implements_ = within(properties).getByRole('listitem', { name: 'Property implements' });
-    expect(field(implements_, 'kind')).toHaveTextContent('object property');
-    expect(field(implements_, 'domain')).toHaveTextContent('domain work item');
-    expect(field(implements_, 'range')).toHaveTextContent('range item');
-    const title = within(properties).getByRole('listitem', { name: 'Property title' });
-    expect(field(title, 'kind')).toHaveTextContent('datatype property');
-    expect(field(title, 'parents')).toHaveTextContent('under dcterms:title');
-    expect(field(within(properties).getByRole('listitem', { name: 'Property value' }), 'kind')).toHaveTextContent('property');
-    expect(within(vocabulary).queryAllByRole('textbox')).toEqual([]);
-  });
-
-  it("selecting a class limits the search to that class's instances", async () => {
-    const { user, sem } = await setup(open(SPEC));
-    const search = async (term: string) => {
-      const box = screen.getByRole('searchbox', { name: 'Title or identifier' });
-      await user.clear(box);
-      await user.type(box, term);
-      await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Search' }));
-      return within(await screen.findByRole('list', { name: 'Matches' }));
-    };
-    const pick = async (name: string) => {
-      if (screen.queryByRole('region', { name: 'Vocabulary' }) === null) await user.click(screen.getByRole('button', { name: 'Vocabulary' }));
-      await user.click(within(screen.getByRole('list', { name: 'Classes' })).getByRole('button', { name }));
-    };
-
-    expect((await search('o')).getAllByRole('button').map((b) => b.textContent)).toContain('Ontology View');
-    await pick('item aig:Item');
-    expect(parseHash(window.location.hash)).toMatchObject({ view: 'graph', class: `${AIG}Item` });
-    expect(field(document.body, 'class-filter')).toHaveTextContent('Only instances of item.');
-    let matches = await search('o');
-    expect(matches.getAllByRole('button').map((b) => b.textContent).sort()).toEqual([
-      'Every node and edge opens its source',
-      'The graph view starts from a node',
-      'The vocabulary view lists classes',
-    ]);
-    await pick('section aig:Section');
-    matches = await search('o');
-    expect(matches.getByText('No matches.')).toBeInTheDocument();
-    await pick('work item aig:WorkItem');
-    await search('w-7');
-    expect(sem.queries[sem.queries.length - 1]).toContain(`?node rdf:type <${AIG}WorkItem> .`);
-    await user.click(screen.getByRole('button', { name: 'Search every class' }));
-    expect(parseHash(window.location.hash)).toMatchObject({ view: 'graph', class: undefined });
   });
 });
 
