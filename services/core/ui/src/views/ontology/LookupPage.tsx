@@ -8,6 +8,9 @@ import { compact, termLabel } from './vocabulary';
 
 type GraphRoute = Extract<Route, { view: 'graph' }>;
 
+/** Ontology's Lifecycle tab, where a step and a status of the lookup lead (R18); a status does not lead to Tasks. */
+const LIFECYCLE = formatRoute({ view: 'graph', tab: 'lifecycle' });
+
 /** One read of the page: running, answered, or refused with the reason the page shows. */
 type Read<T> = { state: 'loading' } | { state: 'ok'; value: T } | { state: 'failed'; reason: string };
 
@@ -81,7 +84,7 @@ function readGroups(lifecycle: Read<LifecycleStep[]>, profile: Read<Profile>): G
                     </Detail>
                   )}
                   <p className="m-0">
-                    <a href={formatRoute({ view: 'workflow', tab: 'lifecycle' })} className="text-primary underline">
+                    <a href={LIFECYCLE} className="text-primary underline">
                       See it in the Lifecycle tab
                     </a>
                   </p>
@@ -148,8 +151,8 @@ const FIXED_GROUPS: Group[] = [
       keys: [],
       details: (
         <p className="m-0">
-          <a href={formatRoute({ view: 'workflow', tab: 'statuses' })} className="text-primary underline">
-            See it in the Statuses tab
+          <a href={LIFECYCLE} className="text-primary underline">
+            See it in the Lifecycle tab
           </a>
         </p>
       ),
@@ -208,7 +211,6 @@ export function LookupPage({ route }: { route: GraphRoute }) {
   return (
     <div className={`h-full min-w-0 overflow-y-auto px-4 pt-4 sm:px-6 ${CHAT_SPACE}`}>
       <div className="mx-auto flex min-w-0 max-w-[960px] flex-col gap-4">
-        <h1 className="score-title m-0">Ontology</h1>
         <p className="m-0 text-muted-foreground">The vocabulary ships with Vertair and is not edited here.</p>
         <label className="flex min-w-0 flex-col gap-1">
           Look up a word or a workflow

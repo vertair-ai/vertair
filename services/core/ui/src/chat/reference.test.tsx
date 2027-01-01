@@ -69,6 +69,7 @@ describe('the reference of each view (REQ-07)', () => {
     expect(ref(`#/features?project=${long}&open=row-3`, FEATURE).address).toBe('#/features?open=row-3');
     expect(ref(`#/decisions?project=${long}&mine=0`).address).toBe('#/decisions');
     expect(ref(`#/documents?ref=prd-ui&list=folders&search=${long}`).address).toBe('#/documents?ref=prd-ui&list=folders');
+    expect(ref(`#/graph?q=${long}&tab=lifecycle`).address).toBe('#/graph?tab=lifecycle');
   });
 
   it('leaves `open` out when the id is longer than 200 characters, and the address still names the thing', () => {
