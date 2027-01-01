@@ -3,7 +3,8 @@
 // The walk adapter's tool (walk.js), a plain Node program that starts no
 // agent and calls no address other than Core's. It reads the person's text
 // on standard input, acts on its first line only, and writes one contract
-// event per line on standard output:
+// event per line on standard output. Vertair's last line (chat-process.js)
+// and the instructions, its argument, change nothing it does:
 //
 //   read item <id>     GET /api/work-items/<id>
 //   change item <id>   a harmless change of the item: POST

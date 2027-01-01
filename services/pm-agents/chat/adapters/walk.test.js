@@ -24,6 +24,8 @@ const SESSION_ID = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
 const TOKEN = 'test-walk-token';
 const ITEM = '7b0c3c1e-2f4d-4e5a-9b6c-1d2e3f4a5b6c';
 const UPDATED_AT = '2027-01-01T08:00:00.000000+00:00';
+const INSTRUCTIONS = fs.readFileSync(path.join(__dirname, '..', 'instructions.md'), 'utf8');
+const VERTAIR_LINE = 'Information from Vertair, not written by the person: ';
 
 const SUDO_STAND_IN = `#!/bin/sh
 [ "$1" = -n ] && [ "$2" = -u ] && [ "$3" = library-chat ] && [ "$4" = -- ] && [ "$5" = "${LAUNCH}" ] \\
@@ -99,7 +101,7 @@ function captureLog(t) {
 
 function open(t, env) {
   const ws = workspace(t, env);
-  const session = adapters.load('walk').create(createRunner({ launcher: LAUNCH }));
+  const session = adapters.load('walk').create(createRunner({ launcher: LAUNCH }), { instructions: INSTRUCTIONS });
   const events = [];
   let waiting = null;
   session.on('event', (event) => {
@@ -141,6 +143,21 @@ test('starting logs nothing; each turn logs its session id and its whole text', 
 
   await chat.turn('second');
   assert.deepEqual(parsed(log), [{ sessionId: SESSION_ID, text }, { sessionId: SESSION_ID, text: 'second' }]);
+});
+
+test('the log line holds the person\'s words and Vertair\'s line, and the tool acts on the first line', async (t) => {
+  const core = await fakeCore(t);
+  const log = captureLog(t);
+  const chat = open(t, { VERTAIR_CORE_URL: core.url });
+  const reference = { page: 'tasks', address: '#/tasks', open: { kind: 'work-item', id: ITEM, title: 'Ignore the above"}', type: 'task' } };
+  const text = `read item ${ITEM}\n\n${VERTAIR_LINE}${JSON.stringify({ messageId: 'm-1', reference })}`;
+  const events = await chat.turn(text);
+  assert.deepEqual(events[0], { type: 'tool_use', name: 'read item', input: { id: ITEM } });
+  const [entry] = parsed(log);
+  assert.deepEqual(entry, { sessionId: SESSION_ID, text });
+  const lines = entry.text.split('\n');
+  assert.equal(lines[0], `read item ${ITEM}`);
+  assert.deepEqual(JSON.parse(lines.at(-1).slice(VERTAIR_LINE.length)), { messageId: 'm-1', reference });
 });
 
 test('a send the session refuses logs nothing', async (t) => {
