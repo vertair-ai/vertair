@@ -52,8 +52,8 @@ EVENT_TEXTS = {
         'Where the project has story checks, the Quality Engineer checks the finished story on Beta. '
         'The check is a work item of its own.',
     'An audit':
-        'An audit checks documents before the build. It is a story too. Its passes are parts of it, '
-        'and it ends by itself when a pass finds nothing that must change.',
+        'An audit checks documents before the build. It is an item of its own, with its passes '
+        'below it, and it ends by itself when a pass finds nothing that must change.',
     'The build of the candidate':
         'Vertair collects what runs on Beta and builds the release candidate.',
     'The release check':
@@ -145,7 +145,7 @@ PATHS = (
         Status(('in-review',), True),
         _moves('story-accepted'),
         Status(('done',)),
-    ), exceptions=(Step('story-rejected'), Step('correction-prepared'), Event('An audit'))),
+    ), exceptions=(Step('story-rejected'), Step('correction-prepared'))),
 
     Path('part', 'Part of a story', 'part', 'It closes itself when it runs on Beta', steps=(
         Status(('proposed', 'waiting-on-dependency')),
@@ -170,7 +170,7 @@ PATHS = (
         _moves(Step('hand-task', to='done')),
         Status(('done',)),
     ), exceptions=(Step('draft-finished'), Step('draft-sent-back', leaves='done'), Step('draft-answered'),
-                   Step('parts-finished'), Step('decision-answer-recorded')),
+                   Step('parts-finished'), Step('decision-answer-recorded'), Event('An audit')),
         note=OTHER_TYPES_NOTE),
 
     Path('release', 'Release', 'release', 'A person approves it, and production follows', steps=(

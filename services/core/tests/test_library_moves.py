@@ -52,7 +52,7 @@ EXPECTED_PATHS = [
         'story-check-passed in-progress>in-review, story-parts-finished in-progress>in-review, '
         'work-on-beta in-progress>in-review',
         'in-review (waits)', 'story-accepted in-review>done', 'done',
-    ], ['story-rejected in-review>in-progress', 'correction-prepared proposed>ready', 'event: An audit']),
+    ], ['story-rejected in-review>in-progress', 'correction-prepared proposed>ready']),
     ('part', 'Part of a story', 'Parts of a story', 'It closes itself when it runs on Beta', None, [
         'proposed/waiting-on-dependency',
         'split-off proposed>ready, blockers-finished waiting-on-dependency>ready',
@@ -63,7 +63,7 @@ EXPECTED_PATHS = [
          'proposed (waits)', 'hand-task proposed>ready', 'ready', 'work-started ready>in-progress', 'in-progress',
          *BUILD, 'work-on-beta in-progress>in-review', 'in-review (waits)', 'hand-task in-review>done', 'done',
      ], ['draft-finished any status>done', 'draft-sent-back done>ready', 'draft-answered any open status>done',
-         'parts-finished any status>done', 'decision-answer-recorded proposed>ready']),
+         'parts-finished any status>done', 'decision-answer-recorded proposed>ready', 'event: An audit']),
     ('release', 'Release', 'Releases', 'A person approves it, and production follows', None, [
         'proposed (waits)', 'release-requested proposed>in-progress', 'in-progress',
         'event: The build of the candidate', 'candidate-built in-progress>in-review', 'in-review (waits)',
@@ -199,8 +199,8 @@ def test_a_row_that_is_taken_out_is_gone_from_moves_its_path_and_its_group(monke
 
 def test_a_row_of_an_event_that_is_taken_out_leaves_the_event(monkeypatch):
     monkeypatch.setattr(moves, 'MOVES', tuple(m for m in moves.MOVES if m.id != 'pass-refused'))
-    story = move_paths.drawing()['paths'][0]
-    audit = next(e for e in story['exceptions'] if e['type'] == 'event')
+    task = next(p for p in move_paths.drawing()['paths'] if p['id'] == 'task')
+    audit = next(e for e in task['exceptions'] if e['type'] == 'event')
     assert audit['moves'] == ['pass-recorded', 'audit-passed']
 
 
