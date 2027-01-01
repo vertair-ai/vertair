@@ -1,0 +1,462 @@
+"""
+Documents by Status REQ-06, REQ-07, REQ-08, Core's part of REQ-14 and the
+"no write" of REQ-15: ``GET /api/documents/by-status`` through Core's real
+HTTP routes and session, on a real library repository whose files are read
+from ``main``.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import uuid
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.db import connection
+from django.test import Client
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from artifacts.models import FEATURE_TYPE, PRD_TYPE, Artifact, ArtifactSupersession
+from library import documents_by_status, features, gitrepo
+from tests.test_features_list import FOLDER, record, story, typed
+from tests.test_library_app_support import bearer, csrf, issue, lib, person
+from tests.test_library_prd_projects import import_into
+from tests.test_library_work_item import PROJECT
+from workitems import store
+from workitems.models import WorkItem, WorkItemApproval, WorkItemArtifactLink, WorkItemHistory, WorkItemLink
+
+__all__ = ['lib']
+
+URL = '/api/documents/by-status'
+GROUPS = ['Draft', 'WIP', 'Ready for Audit', 'Audited', 'In Progress', 'Delivered', None]
+
+TABLE = (
+    '| Capability | Classification | Detailed specification |\n'
+    '| --- | --- | --- |\n'
+    '| Story gate | Required | [gate.md](features/gate.md) |\n'
+    '| Batch merge | Optional | to be drafted |\n'
+)
+
+
+def body(client: Client | None = None) -> dict:
+    response = (client or person(f'reader-{uuid.uuid4()}')).get(URL)
+    assert response.status_code == 200, response.content
+    return response.json()
+
+
+def groups_of(answer: dict) -> dict:
+    return {group['status']: [d['id'] for d in group['documents']] for group in answer['groups']}
+
+
+def group_of(answer: dict, document: Artifact):
+    found = [status for status, ids in groups_of(answer).items() if str(document.id) in ids]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def user(username: str):
+    return get_user_model().objects.get(username=username)
+
+
+def item(username: str | None = None, *, status: str = 'ready', type: str = 'task', name: str = 'an item') -> WorkItem:
+    item_id = str(uuid.uuid4())
+    store.create_work_item({'id': item_id, 'project': PROJECT, 'type': 'story', 'displayName': name,
+                            'status': 'proposed'}, actor='tester')
+    changes = {'status': status, 'type': type}
+    if username is not None:
+        changes['assignee_user'] = user(username)
+    WorkItem.objects.filter(id=item_id).update(**changes)
+    return WorkItem.objects.get(id=item_id)
+
+
+def link_document(work_item: WorkItem, document: Artifact, position: int = 0) -> None:
+    WorkItemArtifactLink.objects.create(work_item=work_item, artifact=document, position=position)
+
+
+def approval(username: str, document: Artifact, **item_fields) -> WorkItem:
+    asked = item(username, name='Approve it', **item_fields)
+    WorkItemApproval.objects.create(work_item=asked, artifact=document, document_path=document.path, commit='c0',
+                                    sha256='0' * 64, allows='a', does_not_allow='b', requested_by='manager')
+    return asked
+
+
+def review(username: str, document: Artifact, **item_fields) -> WorkItem:
+    reviewing = item(username, name='Review it', **item_fields)
+    drafting = item(None, name='Draft it')
+    step = item(None, name='The step')
+    WorkItemLink.objects.create(from_work_item=reviewing, to_work_item=drafting, link_type='reviews')
+    WorkItemLink.objects.create(from_work_item=drafting, to_work_item=step, link_type='drafts')
+    link_document(step, document)
+    return reviewing
+
+
+def decision(username: str, *documents: Artifact, **item_fields) -> WorkItem:
+    deciding = item(username, name='Decide it', **item_fields)
+    record_task = item(None, name='Record it')
+    WorkItemLink.objects.create(from_work_item=record_task, to_work_item=deciding, link_type=store.RECORDS_LINK_TYPE)
+    for position, document in enumerate(documents):
+        link_document(deciding, document, position)
+    return deciding
+
+
+@pytest.fixture
+def library(lib):
+    """One specification in each of the seven groups, and three plain
+    documents for the first group."""
+    import_into(lib, PROJECT, {
+        'prds/ui/PRD.md': ('# Vertair \u2014 Work in the UI\n\n' + TABLE).encode(),
+        'prds/ui/features/gate.md': b'# Feature Specification: Story gate\n',
+        'prds/ui/features/draft.md': b'# Feature Specification: Drafted\n',
+        'prds/ui/features/wip.md': b'# Feature Specification: Half done\n',
+        'prds/ui/features/ready.md': b'# Feature Specification: Ready one\n',
+        'prds/ui/features/audited.md': b'# Feature Specification: Audited one\n',
+        'prds/ui/features/done.md': b'# Feature Specification: Finished\n',
+        'prds/ui/features/none.md': b'No heading.\n',
+        'prds/ui/features/old.md': b'# Feature Specification: Old\n',
+        'notes/brief.md': b'# A brief\n',
+        'notes/review.md': b'# A draft under review\n',
+        'notes/question.md': b'Nothing but text.\n',
+    }, folder=FOLDER)
+    ui = typed('prds/ui/PRD.md', PRD_TYPE, status='Audited')
+    docs = {'ui': ui}
+    for key, path, status in [('gate', 'gate.md', 'Audited'), ('draft', 'draft.md', 'Draft'),
+                              ('wip', 'wip.md', 'WIP'), ('ready', 'ready.md', 'Ready for Audit'),
+                              ('audited', 'audited.md', 'Audited'), ('done', 'done.md', 'Draft'),
+                              ('none', 'none.md', None), ('old', 'old.md', 'WIP')]:
+        # Without a status and stories, "none" has no state, so it has no PRD:
+        # a feature without a state would keep the PRD at its own status.
+        docs[key] = typed(f'prds/ui/features/{path}', FEATURE_TYPE, prd=None if key == 'none' else ui,
+                          status=status)
+    story(docs['gate'], 'ready')  # In Progress
+    story(docs['done'], 'done')  # Delivered
+    ArtifactSupersession.objects.create(superseding=docs['wip'], superseded=docs['old'], actor='tester')
+    for key in ('brief', 'review', 'question'):
+        docs[key] = record(f'notes/{key}.md')
+    return docs
+
+
+# ----------------------------------------------------------------- REQ-06
+
+def test_req06_the_body_has_the_contract_and_seven_groups_in_order(library):
+    answer = body()
+    assert set(answer) == {'attention', 'groups', 'failures'}
+    assert answer['attention'] == [] and answer['failures'] == []
+    assert [group['status'] for group in answer['groups']] == GROUPS
+    found = groups_of(answer)
+    assert found == {
+        'Draft': [str(library['draft'].id)],
+        'WIP': [str(library['wip'].id)],
+        'Ready for Audit': [str(library['ready'].id)],
+        'Audited': [str(library['audited'].id)],
+        # The PRD: one feature In Progress, one Delivered, one planned row.
+        'In Progress': [str(library['gate'].id), str(library['ui'].id)],  # "Story gate", "Work in the UI"
+        'Delivered': [str(library['done'].id)],
+        None: [str(library['none'].id)],
+    }
+    draft = answer['groups'][0]['documents'][0]
+    assert draft == {'id': str(library['draft'].id), 'ref': f'git/{PROJECT}/{FOLDER}/prds/ui/features/draft.md',
+                     'title': 'Drafted', 'type': FEATURE_TYPE, 'prdTitle': 'Work in the UI'}
+    prd = next(d for d in answer['groups'][4]['documents'] if d['id'] == str(library['ui'].id))
+    assert prd['prdTitle'] is None and prd['type'] == PRD_TYPE and prd['title'] == 'Work in the UI'
+    # The file name in words for a specification without a heading, and
+    # no PRD title for a specification without a PRD.
+    lone = answer['groups'][6]['documents'][0]
+    assert lone['title'] == 'None' and lone['prdTitle'] is None
+
+
+def test_req06_a_replaced_specification_is_not_listed(library):
+    ids = [i for ids in groups_of(body()).values() for i in ids]
+    assert str(library['old'].id) not in ids
+    assert len(ids) == len(set(ids))
+
+
+def test_req06_access(library):
+    assert Client().get(URL).status_code == 401
+    assert person('nobody', permitted=False).get(URL).status_code == 403
+    assert Client().get(URL, headers=bearer(issue().token)).status_code == 403
+    alice = person('alice')
+    assert alice.post(URL, headers={'X-CSRFToken': csrf(alice)}).status_code == 405
+    # The catch-all of the documents still answers for a document.
+    assert alice.get(f'/api/documents/{library["draft"].id}').status_code == 200
+
+
+def test_req06_the_statements_do_not_grow_with_the_specifications(lib):
+    files = {f'many/features/f{n}.md': f'# Feature Specification: F{n}\n'.encode() for n in range(30)}
+    files['many/PRD.md'] = ('# A PRD\n\n' + TABLE).encode()
+    import_into(lib, PROJECT, files, folder=FOLDER)
+    prd = typed('many/PRD.md', PRD_TYPE)
+    client = person('counter')
+
+    def typed_up_to(count: int) -> int:
+        for n in range(count):
+            spec = typed(f'many/features/f{n}.md', FEATURE_TYPE, prd=prd, status='Draft')
+            if not WorkItem.objects.filter(specification_link__artifact_id=spec.id).exists():
+                story(spec, 'ready')
+        assert client.get(URL).status_code == 200  # the session's first read
+        with CaptureQueriesContext(connection) as queries:
+            answer = client.get(URL)
+        assert answer.status_code == 200
+        assert len(groups_of(answer.json())['In Progress']) == count + 1  # and the PRD
+        return len(queries)
+
+    assert typed_up_to(3) == typed_up_to(30)
+
+
+def test_req06_git_runs_once_for_the_repository_without_attention(library, monkeypatch):
+    runs = []
+    real = gitrepo.Repo.git
+
+    def counted(self, *args, **kwargs):
+        runs.append((self.name, args[:1]))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(gitrepo.Repo, 'git', counted)
+    body()
+    assert [run for run in runs if run[1] == ('cat-file',)] == [(PROJECT, ('cat-file',))]
+
+
+def test_req06_the_answer_of_api_features_does_not_change(library):
+    client = person('features-reader')
+    answer = client.get('/api/features', {'project': PROJECT}).json()
+    assert set(answer) == {'projects', 'project', 'prds', 'features', 'unreadable', 'storiesWithoutFeature'}
+    assert all(set(f) == {'key', 'name', 'document', 'prd', 'state', 'stories', 'needsAttention', 'shippedIn',
+                          'replaced'} for f in answer['features'])
+
+
+# ----------------------------------------------------------------- REQ-07
+
+@pytest.fixture
+def prds(lib):
+    import_into(lib, PROJECT, {
+        'a/PRD.md': ('# A\n\n' + TABLE).encode(),
+        'a/features/gate.md': b'# Feature Specification: Gate\n',
+        'a/features/other.md': b'# Feature Specification: Other\n',
+        'b/PRD.md': b'# B\n\nNo table.\n',
+        'b/features/one.md': b'# Feature Specification: One\n',
+        'c/PRD.md': b'# C\n',
+    }, folder=FOLDER)
+    return lib
+
+
+@pytest.mark.parametrize('stories, status, group', [
+    (['proposed'], 'Audited', 'Audited'),
+    (['ready'], None, 'In Progress'),
+    (['done', 'done'], 'Draft', 'Delivered'),
+    (['cancelled'], 'WIP', 'WIP'),
+    (['proposed'], 'In Progress', 'In Progress'),
+])
+def test_req07_a_feature_specification(prds, stories, status, group):
+    spec = typed('a/features/gate.md', FEATURE_TYPE, status=status)
+    for baseline in stories:
+        story(spec, baseline)
+    assert group_of(body(), spec) == group
+
+
+def test_req07_a_prd_without_features_has_its_own_status(prds):
+    prd = typed('c/PRD.md', PRD_TYPE, status='WIP')
+    assert group_of(body(), prd) == 'WIP'
+
+
+def test_req07_a_prd_with_a_delivered_feature_and_a_planned_row_is_in_progress(prds):
+    prd = typed('a/PRD.md', PRD_TYPE, status='Audited')
+    spec = typed('a/features/gate.md', FEATURE_TYPE, prd=prd)
+    story(spec, 'done')
+    assert group_of(body(), prd) == 'In Progress'
+
+
+def test_req07_a_prd_with_a_delivered_feature_and_one_without_a_state_has_its_own_status(prds):
+    prd = typed('a/PRD.md', PRD_TYPE, status='Ready for Audit')
+    story(typed('a/features/gate.md', FEATURE_TYPE, prd=prd), 'done')
+    typed('a/features/other.md', FEATURE_TYPE, prd=prd)  # no stories, no status: no state
+    assert group_of(body(), prd) == 'Ready for Audit'
+
+
+def test_req07_a_prd_with_a_feature_in_progress_in_another_repository(prds):
+    prd = typed('a/PRD.md', PRD_TYPE, status='Audited')
+    typed('a/features/gate.md', FEATURE_TYPE, prd=prd, status='Audited')
+    outside = typed('b/features/one.md', FEATURE_TYPE, prd=prd)
+    # Moved outside every project's repository; its state still counts.
+    Artifact.objects.filter(id=outside.id).update(file='git/elsewhere/one.md')
+    story(outside, 'ready')
+    answer = body()
+    assert group_of(answer, prd) == 'In Progress'
+    assert group_of(answer, outside) == 'In Progress'
+
+
+def test_req07_a_prd_without_a_capability_table_has_its_own_status(prds):
+    prd = typed('b/PRD.md', PRD_TYPE, status='Audited')
+    spec = typed('b/features/one.md', FEATURE_TYPE, prd=prd)
+    story(spec, 'done')
+    assert group_of(body(), prd) == 'Audited'
+
+
+def test_req07_a_delivered_prd_with_planned_features_keeps_its_status(prds):
+    prd = typed('a/PRD.md', PRD_TYPE, status='Delivered')
+    typed('a/features/gate.md', FEATURE_TYPE, prd=prd, status='Audited')
+    assert group_of(body(), prd) == 'Delivered'
+
+
+def test_req07_a_replaced_feature_does_not_count(prds):
+    prd = typed('a/PRD.md', PRD_TYPE, status='Audited')
+    spec = typed('a/features/gate.md', FEATURE_TYPE, prd=prd)
+    story(spec, 'ready')
+    other = typed('b/features/one.md', FEATURE_TYPE)
+    ArtifactSupersession.objects.create(superseding=other, superseded=spec, actor='tester')
+    # The planned row "Batch merge" stays: Planned, so the PRD keeps its status.
+    assert group_of(body(), prd) == 'Audited'
+
+
+def test_req07_the_group_and_the_features_view_agree(prds):
+    prd = typed('a/PRD.md', PRD_TYPE)
+    spec = typed('a/features/gate.md', FEATURE_TYPE, prd=prd)
+    story(spec, 'ready')
+    story(spec, 'done')
+    view = {f['key']: f for f in person('viewer').get('/api/features', {'project': PROJECT}).json()['features']}
+    assert view[str(spec.id)]['state'] == 'in-progress'
+    assert group_of(body(), spec) == 'In Progress'
+
+
+# ----------------------------------------------------------------- REQ-08
+
+def test_req08_three_documents_for_the_person_and_none_for_another(library):
+    alice = person('alice')
+    approval('alice', library['brief'])
+    review('alice', library['review'])
+    decision('alice', library['question'])
+    answer = body(alice)
+    assert [entry['document']['title'] for entry in answer['attention']] == [
+        'A brief', 'A draft under review', 'question.md']
+    assert [[i['kind'] for i in entry['items']] for entry in answer['attention']] == [
+        ['approval'], ['review'], ['decision']]
+    brief = answer['attention'][0]['document']
+    assert brief == {'id': str(library['brief'].id), 'ref': f'git/{PROJECT}/{FOLDER}/notes/brief.md',
+                     'title': 'A brief', 'type': brief['type']}
+    assert body(person('bob'))['attention'] == []
+
+
+def test_req08_one_entry_with_all_its_items_in_order(library):
+    alice = person('alice')
+    second = decision('alice', library['brief'])
+    first = decision('alice', library['brief'])
+    WorkItem.objects.filter(id=first.id).update(created_at=second.created_at.replace(year=2020))
+    asked = approval('alice', library['brief'])
+    entry, = body(alice)['attention']
+    assert [(i['kind'], i['id']) for i in entry['items']] == [
+        ('approval', str(asked.id)), ('decision', str(first.id)), ('decision', str(second.id))]
+
+
+def test_req08_a_specification_stays_in_its_status_group(library):
+    alice = person('alice')
+    approval('alice', library['draft'])
+    answer = body(alice)
+    assert answer['attention'][0]['document']['id'] == str(library['draft'].id)
+    assert group_of(answer, library['draft']) == 'Draft'
+
+
+def test_req08_a_document_leaves_when_its_item_is_closed(library):
+    alice = person('alice')
+    asked = approval('alice', library['brief'])
+    reviewing = review('alice', library['review'])
+    deciding = decision('alice', library['question'])
+    assert len(body(alice)['attention']) == 3
+    WorkItemApproval.objects.filter(work_item_id=asked.id).update(
+        outcome='approved', answered_by='alice', answered_at=timezone.now())
+    WorkItem.objects.filter(id=reviewing.id).update(status='done')
+    WorkItem.objects.filter(id=deciding.id).update(status='done')
+    assert body(alice)['attention'] == []
+
+
+def test_req08_an_approval_closed_by_a_status_change_leaves(library):
+    alice = person('alice')
+    approval('alice', library['brief'], status='cancelled')
+    assert body(alice)['attention'] == []
+
+
+def test_req08_a_story_that_links_a_document_adds_nothing(library):
+    alice = person('alice')
+    linked = item('alice', type='story')
+    link_document(linked, library['brief'])
+    assert body(alice)['attention'] == []
+
+
+# ----------------------------------------------------------------- REQ-14
+
+def _fails(monkeypatch, module, name):
+    def broken(*args, **kwargs):
+        raise RuntimeError('broken')
+    monkeypatch.setattr(module, name, broken)
+
+
+@pytest.mark.parametrize('part', ['_approval_items', '_review_items', '_decision_items'])
+def test_req14_a_failed_part_of_the_first_group(library, monkeypatch, part):
+    _fails(monkeypatch, documents_by_status, part)
+    answer = body()
+    assert answer['attention'] is None
+    assert answer['failures'] == [{'part': 'attention', 'project': None,
+                                   'reason': documents_by_status.ATTENTION_REASON}]
+    assert groups_of(answer)['Draft'] == [str(library['draft'].id)]
+
+
+def test_req14_one_of_two_projects_fails(library, lib, monkeypatch):
+    monkeypatch.setattr(features, 'library_projects', lambda: ['broken', PROJECT])
+    real = features._features_of
+
+    def features_of(project):
+        if project == 'broken':
+            raise RuntimeError('no repository')
+        return real(project)
+
+    monkeypatch.setattr(features, '_features_of', features_of)
+    answer = body()
+    assert answer['failures'] == [{'part': 'specifications', 'project': 'broken',
+                                   'reason': documents_by_status.PROJECT_REASON}]
+    assert groups_of(answer)['Draft'] == [str(library['draft'].id)]
+
+
+def test_req14_a_failed_run_of_git_is_a_failure_of_the_project(library, monkeypatch):
+    real = gitrepo.Repo.git
+
+    def failing(self, *args, **kwargs):
+        if args[:1] == ('cat-file',):
+            return subprocess.CompletedProcess(args, 128, b'', b'fatal: broken')
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(gitrepo.Repo, 'git', failing)
+    answer = body()
+    assert answer['failures'] == [{'part': 'specifications', 'project': PROJECT,
+                                   'reason': documents_by_status.PROJECT_REASON}]
+    assert all(group['documents'] == [] for group in answer['groups'])
+
+
+def test_req14_a_file_missing_from_main_keeps_its_row(library):
+    Artifact.objects.filter(id=library['draft'].id).update(file=f'git/{PROJECT}/{FOLDER}/prds/ui/features/gone.md')
+    answer = body()
+    assert answer['failures'] == []
+    draft = answer['groups'][0]['documents'][0]
+    assert draft['id'] == str(library['draft'].id) and draft['title'] == 'Gone'
+
+
+def test_read_main_checked_tells_a_missing_file_from_a_failed_git(library, monkeypatch):
+    repo = gitrepo.Repo(PROJECT)
+    assert features.read_main_checked(repo, [f'{FOLDER}/nothing.md']) == ({f'{FOLDER}/nothing.md': None}, True)
+    monkeypatch.setattr(gitrepo.Repo, 'git',
+                        lambda self, *a, **k: subprocess.CompletedProcess(a, 128, b'', b'fatal'))
+    assert features.read_main_checked(repo, [f'{FOLDER}/nothing.md']) == ({f'{FOLDER}/nothing.md': None}, False)
+
+
+# ----------------------------------------------------------------- REQ-15
+
+def test_req15_the_read_writes_nothing(library):
+    alice = person('alice')
+    approval('alice', library['brief'])
+    before = (Artifact.objects.count(), WorkItem.all_objects.count(), WorkItemHistory.objects.count(),
+              list(Artifact.objects.order_by('id').values_list('id', 'status')))
+    with CaptureQueriesContext(connection) as queries:
+        body(alice)
+    writes = [q['sql'] for q in queries.captured_queries
+              if q['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))
+              and 'django_session' not in q['sql']]
+    assert writes == []
+    assert before == (Artifact.objects.count(), WorkItem.all_objects.count(), WorkItemHistory.objects.count(),
+                      list(Artifact.objects.order_by('id').values_list('id', 'status')))
