@@ -124,9 +124,13 @@ def test_req02_the_whole_flow_uses_only_the_chat_routes_and_the_two_streams(env,
     assert not [f for _id, f in redis_client.xrange(chat.COMMAND_STREAM) if f['type'] == 'start']
 
     reader = EventReader(events(client, session_id))
-    assert send(client, token, session_id, 'hello').status_code == 202
-    reply = reader.take(3)
+    sent = send(client, token, session_id, 'hello')
+    assert sent.status_code == 202
+    message_id = sent.json()['id']
+    # REQ-05: the person's message stands in the stream before the reply.
+    reply = reader.take(4)
     assert [e['data'] for e in reply] == [
+        {'type': 'user', 'id': message_id, 'text': 'hello'},
         {'type': 'text', 'text': 'You wrote: hello. '}, {'type': 'text', 'text': 'That is the whole reply.'},
         {'type': 'turn_end'}]
     assert [e['id'] for e in reply] == [i for i, _f in redis_client.xrange(chat.events_key(session_id))]
@@ -134,7 +138,8 @@ def test_req02_the_whole_flow_uses_only_the_chat_routes_and_the_two_streams(env,
     assert interrupt(client, token, session_id).status_code == 202
     assert reader.next()['data'] == {'type': 'turn_end', 'reason': 'interrupted'}
     assert send(client, token, session_id, 'again').status_code == 202
-    assert reader.take(3)[-1]['data'] == {'type': 'turn_end'}
+    again = reader.take(4)
+    assert (again[0]['data']['type'], again[-1]['data']) == ('user', {'type': 'turn_end'})
 
     response = stop(client, token, session_id)
     assert response.status_code == 200, response.content
@@ -152,7 +157,8 @@ def test_req02_a_reply_streams_before_it_finishes(env):
     session_id = started(client, token)
     reader = EventReader(events(client, session_id))
 
-    send(client, token, session_id, 'a long one')
+    message_id = send(client, token, session_id, 'a long one').json()['id']
+    assert reader.next()['data'] == {'type': 'user', 'id': message_id, 'text': 'a long one'}
     first = reader.next()
     assert first['data'] == {'type': 'text', 'text': 'You wrote: a long one. '}
     assert reader.events.empty()  # the turn has not ended
@@ -184,23 +190,24 @@ def test_req02_a_reconnect_with_last_event_id_resumes_after_it_and_repeats_none(
     session_id = started(client, token)
     reader = EventReader(events(client, session_id))
     send(client, token, session_id, 'one')
-    first_three = reader.take(3)
+    first_four = reader.take(4)  # the person's message, the reply's two texts, turn_end
     reader.close()
 
     send(client, token, session_id, 'two')
-    resumed = EventReader(events(client, session_id, last_event_id=first_three[1]['id']))
-    after = resumed.take(4)
+    resumed = EventReader(events(client, session_id, last_event_id=first_four[2]['id']))
+    after = resumed.take(5)
     resumed.close()
-    assert [e['id'] for e in after][0] == first_three[2]['id']
-    assert [e['data'].get('text') for e in after[1:3]] == ['You wrote: two. ', 'That is the whole reply.']
+    assert [e['id'] for e in after][0] == first_four[3]['id']
+    assert [e['data'].get('text') for e in after[1:4]] == ['two', 'You wrote: two. ', 'That is the whole reply.']
+    assert after[1]['data']['type'] == 'user'
     assert resumed.events.empty()
 
     # Without Last-Event-ID, the stream starts at the session's first event.
     fresh = EventReader(events(client, session_id))
-    whole = fresh.take(6)
+    whole = fresh.take(8)
     fresh.close()
-    assert [e['id'] for e in whole] == [e['id'] for e in first_three] + [e['id'] for e in after[1:]]
-    assert len({e['id'] for e in whole}) == 6
+    assert [e['id'] for e in whole] == [e['id'] for e in first_four] + [e['id'] for e in after[1:]]
+    assert len({e['id'] for e in whole}) == 8
 
 
 def test_req02_a_malformed_last_event_id_is_refused_400(env):
