@@ -210,6 +210,43 @@ def test_req05_fifty_matches_take_as_many_queries_as_five(library, alice):
     assert queries(50) == few
 
 
+# ------------------------------------------- BF-126: a record task is not shown
+
+def question_with_record_task(question: str = 'Where do marmots go?') -> tuple[str, str]:
+    """A decision that asks ``question``, and its record task, named as
+    ``create_person_task`` names it."""
+    decision, [task] = new_decision()
+    WorkItem.objects.filter(pk=decision).update(display_name=question)
+    WorkItem.objects.filter(pk=task).update(display_name=f'Record the answer: {question}')
+    return decision, task
+
+
+def test_bf126_the_words_of_the_question_find_the_decision_and_not_its_record_task(alice):
+    decision, task = question_with_record_task()
+    body = answer(alice, 'marmots')
+    assert [found['id'] for found in body['decisions']['results']] == [decision]
+    assert body['decisions']['total'] == 1
+    assert body['workItems'] == EMPTY
+    assert task not in str(body)
+
+
+def test_bf126_the_exact_id_of_a_record_task_finds_it(alice):
+    _, task = question_with_record_task()
+    assert items_found(alice, task) == [(task, 'id')]
+    assert answer(alice, task)['workItems']['total'] == 1
+
+
+def test_bf126_more_matching_record_tasks_than_one_group_shows_leave_an_ordinary_task_shown(alice):
+    for n in range(search.RESULT_COUNT + 5):
+        question_with_record_task(f'Marmots {n}?')
+    ordinary = new_item(displayName='marmots, the ordinary task')
+    body = answer(alice, 'marmots')
+    assert body['workItems'] == {'total': 1, 'results': [
+        {'id': ordinary, 'external_key': None, 'display_name': 'marmots, the ordinary task', 'type': 'task',
+         'status': 'proposed', 'project': PROJECT, 'matched': 'name', 'decisionNumber': None}]}
+    assert body['decisions']['total'] == search.RESULT_COUNT + 5
+
+
 # ------------------------------------------------------ REQ-06: what matches
 
 def test_req06_a_work_item_is_found_by_its_id_and_by_its_external_key_in_either_case(alice):
@@ -648,7 +685,7 @@ def test_req08_a_file_that_cannot_be_read_gives_the_documents_group_its_error(li
 def test_req08_a_failed_query_gives_an_error_and_the_log_does_not_hold_the_searched_text(
         library, alice, monkeypatch, caplog):
     monkeypatch.setattr(search, '_WORK_ITEMS', 'SELECT %s, %s, %s nonsense {name_holds_every_word} '
-                                               '{body_holds_every_word} {decisions} {open_decisions} %s')
+                                               '{body_holds_every_word} {decisions} {open_decisions} {record_tasks} %s')
     with caplog.at_level(logging.DEBUG, logger='library.search'):
         body = answer(alice, 'marmots')
     assert _is_error(body['decisions']) and _is_error(body['workItems']) and body['documents'] == EMPTY

@@ -8,6 +8,12 @@ baseline status is terminal (``done``, ``cancelled`` or ``failed``), so a
 project's custom status counts as the baseline it declares, and open
 otherwise.
 
+The reads: ``decisions`` and ``open_decisions`` give the decisions as a query,
+and ``all_record_tasks`` gives every record task as one: a work item that is
+not deleted with a ``records`` link to a decision that is not deleted. The
+lists and the search leave those out, so a person sees one item for each
+decision (BF-126); ``record_tasks`` gives one item's record tasks.
+
 A comment by the decision's User Assignee moves a ``proposed`` record task to
 ``ready`` (``store._ready_record_tasks_on_answer``), whatever the decision's
 own status. A free comment would then count as an answer, so
@@ -84,6 +90,15 @@ def decisions():
                                            from_work_item__deleted_at__isnull=True)),
         assignee_user__isnull=False,
     )
+
+
+def all_record_tasks():
+    """Every record task, as a query: a work item that is not deleted with an
+    outgoing ``records`` link to a decision, as ``decisions`` selects it.
+    ``WorkItem.objects`` and ``decisions`` leave out deleted items."""
+    return WorkItem.objects.filter(Exists(WorkItemLink.objects.filter(
+        from_work_item_id=OuterRef('id'), link_type=store.RECORDS_LINK_TYPE,
+        to_work_item_id__in=decisions().values('id'))))
 
 
 def open_decisions():
