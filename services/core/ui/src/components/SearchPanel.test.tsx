@@ -478,7 +478,10 @@ describe('REQ-07: the display', () => {
     // Above the view, below the modal at z-50, and outside the shell.
     expect(d.parentElement).toHaveClass('fixed', 'inset-0', 'z-40');
     expect(screen.getByRole('banner').contains(d)).toBe(false);
-    expect(d.parentElement!.parentElement).toBe(screen.getByRole('banner').closest('.isolate')!.parentElement);
+    // The layers stand in one element beside the shell, never inside it.
+    const shell = screen.getByRole('banner').closest('.isolate')!;
+    expect(shell.contains(d)).toBe(false);
+    expect(d.parentElement!.parentElement!.parentElement).toBe(shell.parentElement);
   });
 });
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { GateError, onGate, type Gate } from './platform/api';
 import { readDecisions } from './platform/decisions';
 import { readMe, refusalText } from './platform/library';
-import { formatRoute, parseHash, useRoute, type ViewName } from './route';
+import { formatRoute, parseHash, useRoute, type Route, type ViewName } from './route';
 import { Overview } from './views/Overview';
 import { TaskView } from './views/TaskView';
 import { FeaturesView } from './views/FeaturesView';
@@ -19,6 +19,12 @@ import { SearchPanel } from './components/SearchPanel';
 import { FeatureModal } from './components/FeatureModal';
 import { DocumentModal } from './components/DocumentModal';
 import { sidewaysScroll } from './components/ui/sidewaysScroll';
+import { ChatDock } from './chat/ChatDock';
+import { ChatPanel } from './chat/ChatPanel';
+import { useChat } from './chat/useChat';
+import { useQuestionOpen } from './chat/openQuestion';
+import { useWide } from './chat/wide';
+import { CHAT_SPACE } from './chat/space';
 
 /** Django's admin, one click from every view (UI Core Views REQ-03). */
 const ADMIN_HREF = '/django-admin/';
@@ -66,6 +72,15 @@ function GatePage({ gate }: { gate: Gate }) {
   );
 }
 
+/** The views that fill the main area's height and scroll inside it; every other view scrolls in the main area itself. */
+const FILLING: ViewName[] = ['tasks', 'documents', 'graph'];
+
+/** The project of the page, for the repository a new chat starts in: the route's `project`, or the repository of a document in Documents. */
+function pageProject(route: Route): string | undefined {
+  if (route.view === 'documents') return /^git\/([^/]+)\//.exec(route.ref ?? '')?.[1];
+  return 'project' in route ? route.project : undefined;
+}
+
 /** The shell (REQ-03): navigation with the current view marked, the person's name, the admin link and log-out. */
 export default function App() {
   const [route, go] = useRoute();
@@ -74,6 +89,23 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   // The document view stays mounted once opened, so unsaved edits survive a visit to another view.
   const [documentsOpened, setDocumentsOpened] = useState(route.view === 'documents');
+
+  // The chat (Chat on every page, REQ-01 to REQ-04): its state lives here, above every view, so it survives a change of the
+  // view, a layer and a closed panel. After a reload the panel is closed, and nothing about the chat is kept in the browser.
+  const chat = useChat(pageProject(route));
+  const [chatOpen, setChatOpen] = useState(false);
+  const wide = useWide();
+  const question = useQuestionOpen();
+  // On a phone the open panel fills the screen, and what lies behind it is out of reach. A blocking question hides the
+  // panel, so it ends this too, as does a window that becomes wide.
+  const chatCovers = chatOpen && !question && !wide;
+  const openChat = useCallback(() => setChatOpen(true), []);
+  const closeChat = useCallback(() => setChatOpen(false), []);
+  // A link in the chat changes the address in this window; on a phone the panel closes first, so the person sees what opened.
+  const onChatLink = useCallback(() => {
+    if (!wide) setChatOpen(false);
+  }, [wide]);
+  const layers = useRef<HTMLDivElement>(null);
 
   useEffect(() => onGate(setGate), []);
   useEffect(() => {
@@ -131,8 +163,13 @@ export default function App() {
   const openDoc = route.view === 'features' && username !== null && gate === null ? route.doc : undefined;
   const docOpen = openDoc !== undefined;
   useLayoutEffect(() => {
-    shell.current?.toggleAttribute('inert', modalOpen || panelOpen || featureOpen || docOpen);
-  }, [modalOpen, panelOpen, featureOpen, docOpen]);
+    shell.current?.toggleAttribute('inert', modalOpen || panelOpen || featureOpen || docOpen || chatCovers);
+  }, [modalOpen, panelOpen, featureOpen, docOpen, chatCovers]);
+  // The layers' own `covered` is not used for the chat, because its end moves the focus into the layer. The element runs
+  // after the early returns, so the effect also reads `username`.
+  useLayoutEffect(() => {
+    layers.current?.toggleAttribute('inert', chatCovers);
+  }, [chatCovers, username, gate]);
   const { item: openItem } = route;
   // When the panel closes, focus goes to the header's Search button, except after a document result, when it goes nowhere (R-3).
   // This passive effect runs after the layout effect above has taken `inert` off the shell.
@@ -258,7 +295,8 @@ export default function App() {
             Log out
           </a>
         </header>
-        <main className="min-h-0 flex-1 overflow-auto">
+        {/* Tasks, Documents and Ontology fill the height and scroll inside, so only the other views get the chat's free space here. */}
+        <main className={`min-h-0 flex-1 overflow-auto ${FILLING.includes(route.view) ? '' : CHAT_SPACE}`}>
           {route.view === 'overview' && <Overview username={username} />}
           {route.view === 'tasks' && <TaskView route={route} go={go} />}
           {route.view === 'features' && <FeaturesView route={route} go={go} />}
@@ -284,12 +322,20 @@ export default function App() {
           )}
         </main>
       </div>
-      {/* The work item modal comes first, so that its layout effect reads the link that opened it before the layers below it turn inert.
+      {/* The four layers in one element, with no position and no z-index of its own, so that on a phone it can be inert beside the shell.
+          The work item modal comes first, so that its layout effect reads the link that opened it before the layers below it turn inert.
           For the same reason the document modal comes before the feature modal, whose links open it. */}
-      {openItem !== undefined && <WorkItemModal key={openItem} itemId={openItem} username={username} onClose={closeItem} onAnswered={onAnswered} card={DecisionCard} />}
-      {docOpen && <DocumentModal docId={openDoc} covered={modalOpen || panelOpen} onClose={closeDoc} />}
-      {featureOpen && route.view === 'features' && <FeatureModal featureKey={openFeature} route={route} covered={modalOpen || panelOpen || docOpen} onClose={closeFeature} />}
-      {panelOpen && <SearchPanel search={route.search} covered={modalOpen} onSubmit={submitSearch} onClose={closeSearch} onDocument={onDocumentResult} />}
+      <div ref={layers}>
+        {openItem !== undefined && <WorkItemModal key={openItem} itemId={openItem} username={username} onClose={closeItem} onAnswered={onAnswered} card={DecisionCard} />}
+        {docOpen && <DocumentModal docId={openDoc} covered={modalOpen || panelOpen} onClose={closeDoc} />}
+        {featureOpen && route.view === 'features' && <FeatureModal featureKey={openFeature} route={route} covered={modalOpen || panelOpen || docOpen} onClose={closeFeature} />}
+        {panelOpen && <SearchPanel search={route.search} covered={modalOpen} onSubmit={submitSearch} onClose={closeSearch} onDocument={onDocumentResult} />}
+      </div>
+      {/* The dock stands last, outside the shell, whose `isolate` would put it below the layers. Document order then gives the Tab key
+          the end of a layer, the chat, the start of the layer. */}
+      <ChatDock open={chatOpen} onOpen={openChat} onClose={closeChat}>
+        <ChatPanel chat={chat} onLink={onChatLink} />
+      </ChatDock>
     </>
   );
 }

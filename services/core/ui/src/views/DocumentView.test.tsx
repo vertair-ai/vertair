@@ -74,11 +74,14 @@ describe('the tree (REQ-09)', () => {
     expect(screen.queryByTestId('editor')).toBeNull();
   });
 
-  test('the left panel keeps a place for the Chat panel below the tree', async () => {
+  test('Documents shows no chat: the left panel holds only the lists, and the Chat button stands outside the view (Chat on every page, REQ-06)', async () => {
     mockApi({ files });
     renderApp('#/documents?list=folders');
     const panel = await screen.findByRole('complementary', { name: 'Library' });
     expect(within(panel).getByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
+    expect(within(panel).queryByRole('region', { name: 'Chat' })).toBeNull();
+    expect(within(screen.getByRole('main')).queryByRole('textbox', { name: 'Message' })).toBeNull();
+    expect(screen.getByRole('main').contains(await screen.findByRole('button', { name: 'Chat' }))).toBe(false);
   });
 });
 
