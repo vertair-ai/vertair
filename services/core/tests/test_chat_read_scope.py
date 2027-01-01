@@ -58,7 +58,7 @@ CHAT_MAY_CALL = {
     'api/documents/<uuid:artifact_id>/status': set(),
     'api/documents/by-status': set(),
     'api/documents/<path:ref>': set(),
-    'api/merge': set(),  # a POST with the scope ``merge``: an agent's call, not a read (Chat Panel REQ-05)
+    'api/merge': {'POST'},  # the scope ``merge``: a chat merges its documents (Chat Panel REQ-05), not a read
     'api/work-items': {'GET'},
     'api/work-items/new': set(),
     'api/work-items/<uuid:work_item_id>': {'GET'},
@@ -230,6 +230,7 @@ def test_the_record_of_each_read_names_the_chat_and_never_the_person(lib, redis_
 # ------------------------------------------------------- refusals on the seven
 
 def test_an_agent_token_is_refused_on_the_seven_reads(lib):
+    person('alice')
     item = new_item()
     decision, _ = new_decision()
     agent = issue(AGENT)
@@ -322,9 +323,12 @@ def test_a_chat_token_may_call_only_the_gets_of_the_written_list(lib, redis_clie
                     method, route, response.status_code, response.content)
                 allowed.append((method, route))
             else:
-                assert response.status_code == 403, (method, route, response.status_code, response.content)
+                # The merge route accepts the token's scope, so its method is what it refuses.
+                refused = 405 if route == 'api/merge' else 403
+                assert response.status_code == refused, (method, route, response.status_code, response.content)
     assert sorted(allowed) == sorted((m, r) for r, methods in CHAT_MAY_CALL.items() for m in methods)
-    assert len(allowed) == 7
+    assert len([method for method, _ in allowed if method == 'GET']) == 7
+    assert [(method, route) for method, route in allowed if method != 'GET'] == [('POST', 'api/merge')]
 
 
 # ------------------------------------------------------- exactly seven in the code
