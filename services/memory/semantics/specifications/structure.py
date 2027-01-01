@@ -29,6 +29,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from semantics.markers import strip_markers_with_offsets
+
 _FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
 _HEADING = re.compile(r'^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$')
 _ITEM = re.compile(r'^(?P<indent>[ \t]*)(?:[-*+]|\d+[.)])[ \t]+\*\*(?P<body>.+?)\*\*(?P<rest>.*)$')
@@ -100,6 +102,15 @@ def _title(after: str) -> str:
     return after
 
 
+def _without_markers(title_text: str) -> tuple[str, list[int]]:
+    """A heading's text without comment markers and without the blanks a
+    marker before it leaves at its start, and for each character its index
+    in ``title_text``."""
+    clean, origin = strip_markers_with_offsets(title_text)
+    lead = len(clean) - len(clean.lstrip(' \t'))
+    return clean[lead:], origin[lead:]
+
+
 def _heading_definition(text: str, patterns: Patterns):
     """(local identifier, title, span) a heading's text defines, or None."""
     number = patterns.section_number(text)
@@ -166,21 +177,28 @@ def parse(text: str, patterns: Patterns) -> Structure:
             continue
         indent = len(line) - len(line.lstrip(' \t'))
         heading = _HEADING.match(line)
-        if heading and heading.group(2):
+        # A comment marker is not part of the heading: its anchor and what it
+        # defines are read from the text without markers, and a heading that
+        # holds only a marker is an empty heading.
+        clean, origin = _without_markers(heading.group(2) or '') if heading else ('', [])
+        if heading and clean:
             level, title_text = len(heading.group(1)), heading.group(2)
             while sections and sections[-1][0] >= level:
                 sections.pop()
             items.clear()
-            digest = anchor(title_text)
+            digest = anchor(clean)
             count = seen.get(digest, 0)
             seen[digest] = count + 1
-            definition = _heading_definition(title_text, patterns)
+            definition = _heading_definition(clean, patterns)
             index = None
             if definition:
                 local, title, span = definition
                 index = add('section', local, title, number, current_section())
                 start = line.index(title_text)
-                result.defining[number] = (start + span[0], start + span[1])
+                # The span is found in the unchanged text; a marker before the
+                # identifier is skipped, and the span never leaves title_text.
+                first, last = origin[span[0]], origin[span[1] - 1] + 1
+                result.defining[number] = (start + first, start + last)
             result.anchors.append((number, digest if not count else f'{digest}-{count}', index))
             sections.append((level, index))
             result.owner[number] = index if index is not None else current_section()

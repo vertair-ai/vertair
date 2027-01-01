@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from semantics.markers import strip_markers
+
 _FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
 _HEADING = re.compile(r'^ {0,3}#(?!#)[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$')
 # A level-two ATX heading, an empty one (``##`` alone, or with a closing
@@ -99,8 +101,11 @@ def read(text: str) -> Header:
             continue
         if heading is None:
             match = _HEADING.match(line)
-            if match and match.group(1):
-                heading = Declared(match.group(1).strip(), number)
+            # A comment marker is not part of the title; a heading that
+            # holds only a marker is an empty heading, and the next one is read.
+            title = strip_markers(match.group(1)) if match else ''
+            if title:
+                heading = Declared(title.strip(), number)
         if _LEVEL_TWO.match(line):
             table_state = 'after'      # the header is the table before the first ##
         if line.lstrip().startswith('|'):
