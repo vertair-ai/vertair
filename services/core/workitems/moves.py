@@ -441,3 +441,91 @@ def full_sentence(move: Move) -> str:
             words.extend(('a task', 'a bug') if kind == T else (_KIND_WORDS[kind],))
         items = _join_items(words)
     return f'{maker} moves {items} from {_start_words(move)} to {_target_words(move)}. {move.sentence}'
+
+
+def _table_faults() -> list:
+    """The faults of the table's rows that need no import: a repeated id, an
+    unknown kind, status or maker, and an unknown condition. Each fault is a
+    sentence that names the row's id and the value."""
+    faults = []
+    known_conditions = {condition.name for condition in CONDITIONS}
+    seen = set()
+    for move in MOVES:
+        if move.id in seen:
+            faults.append(f'the id "{move.id}" stands on more than one row')
+        seen.add(move.id)
+        for kind in move.kinds:
+            if kind not in KINDS:
+                faults.append(f'the row "{move.id}" names the unknown kind "{kind}"')
+        if isinstance(move.leaves, tuple):
+            for status in move.leaves:
+                if status not in STATUSES:
+                    faults.append(f'the row "{move.id}" leaves the unknown status "{status}"')
+        elif move.leaves not in (ANY_STATUS, OPEN):
+            faults.append(f'the row "{move.id}" leaves the unknown status "{move.leaves}"')
+        for status in move.leaves_out:
+            if status not in STATUSES:
+                faults.append(f'the row "{move.id}" leaves out the unknown status "{status}"')
+        if move.to != ANY_STATUS and move.to not in STATUSES:
+            faults.append(f'the row "{move.id}" moves to the unknown status "{move.to}"')
+        if move.maker not in MAKERS:
+            faults.append(f'the row "{move.id}" names the unknown maker "{move.maker}"')
+        for kind, names in move.kind_conditions.items():
+            if kind not in KINDS:
+                faults.append(f'the row "{move.id}" names the unknown kind "{kind}" for its further conditions')
+        for name in _named_conditions(move):
+            if name not in known_conditions:
+                faults.append(f'the row "{move.id}" names the unknown condition "{name}"')
+    return faults
+
+
+def _named_conditions(move: Move) -> tuple:
+    """Every condition a row names: its own, then those of each kind."""
+    names = list(move.conditions)
+    for extra in move.kind_conditions.values():
+        names.extend(extra)
+    return tuple(names)
+
+
+def _function_fault(dotted: str) -> Optional[str]:
+    """None when the module of `dotted` imports and holds the function, or
+    else what is wrong."""
+    import importlib
+
+    module_name, _, function_name = dotted.rpartition('.')
+    if not module_name:
+        return f'"{dotted}" names no module'
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as error:  # noqa: BLE001 — any failure of the import is a fault of the table
+        return f'the module "{module_name}" of "{dotted}" cannot be imported: {error}'
+    if not callable(getattr(module, function_name, None)):
+        return f'the function "{function_name}" of "{dotted}" does not exist'
+    return None
+
+
+def check_table() -> None:
+    """The check at the start (REQ-06). Raises ImproperlyConfigured when a
+    row repeats an id, or names an unknown kind, status, maker or condition,
+    or when a condition that a row names has a function whose module does not
+    import or that does not exist there. The message names the row's id and
+    the value, and for a function also the condition. Reads the module's
+    MOVES and CONDITIONS at each call, and never the database."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    faults = _table_faults()
+    by_name = {condition.name: condition for condition in CONDITIONS}
+    checked = {}
+    for move in MOVES:
+        for name in _named_conditions(move):
+            condition = by_name.get(name)
+            if condition is None:
+                continue  # Already a fault above.
+            for dotted in condition.functions:
+                if dotted not in checked:
+                    checked[dotted] = _function_fault(dotted)
+                if checked[dotted] is not None:
+                    faults.append(f'the row "{move.id}" names the condition "{name}", '
+                                  f'and {checked[dotted]}')
+    if faults:
+        raise ImproperlyConfigured('The table of moves (workitems/moves.py) is wrong: ' + '; '.join(faults) + '.')
