@@ -5,6 +5,7 @@ import type { FeatureState } from '../platform/features';
 import { refusalText } from '../platform/library';
 import { announceWorkItem, readWorkItem } from '../platform/workItems';
 import { useSendFocus } from './useSendFocus';
+import { useSwapFocus } from './useSwapFocus';
 import { button, listedOf } from './WorkItemModal';
 
 /** The button that opens the confirmation (Reshape Features REQ-16). */
@@ -38,7 +39,8 @@ type Read = { kind: 'none' } | { kind: 'read'; start: BuildStart } | { kind: 'fa
 
 /**
  * The start of a build on the page of its build brief (Reshape Features REQ-16). It reads `GET /api/build-briefs/<id>/start`
- * when it mounts, at each new value of `reads`, and after a start or a refusal; an answer of an earlier read is ignored. It
+ * when it mounts, at each new value of `reads`, and after a start or a refusal; an answer of an earlier read is ignored. A
+ * refusal stays over the read that it causes, until a new value of `reads`, and never shows beside the same `missing`. It
  * lists the covered features, then "Start this build" or `missing` with the link to the task. "Start this build" opens a
  * confirmation in place, which keeps what it showed when it opened, whatever a read gives meanwhile, and sends those keys.
  * The document view mounts it again for another brief, so a confirmation never shows for, or starts, another brief.
@@ -70,6 +72,7 @@ export function StartBuild({
   const confirmation = useRef<HTMLDivElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
   const refused = useRef<HTMLParagraphElement>(null);
+  const missing = useRef<HTMLParagraphElement>(null);
   const done = useRef<HTMLParagraphElement>(null);
   // Where the focus goes after the next render: the confirmation when it opens, "Start this build" after "Cancel" or a refusal.
   const focusNext = useRef<'confirmation' | 'open' | null>(null);
@@ -93,6 +96,7 @@ export function StartBuild({
   }, [briefId]);
 
   useEffect(() => {
+    setRefusal(null);
     void readAgain();
   }, [readAgain, reads]);
 
@@ -107,6 +111,9 @@ export function StartBuild({
     if (task !== null) done.current?.focus();
   }, [task]);
   useSendFocus(lost ? 'lost' : null, sending, sendButton);
+  // `missing` can be the refusal's own sentence, which then shows once; the focus goes with it.
+  const refusalIsMissing = refusal !== null && read.kind === 'read' && !read.start.offered && read.start.missing === refusal;
+  useSwapFocus(refusalIsMissing, missing, refused);
 
   const open = () => {
     if (read.kind !== 'read' || !read.start.offered) return;
@@ -233,7 +240,7 @@ export function StartBuild({
     );
   } else if (read.kind === 'read') {
     action = (
-      <p data-field="start-missing" className="m-0 min-w-0 break-words">
+      <p ref={missing} tabIndex={-1} data-field="start-missing" className="m-0 min-w-0 break-words outline-none">
         {read.start.missing}
         {read.start.task !== null && <> {taskLink(read.start.task)}</>}
       </p>
@@ -257,7 +264,7 @@ export function StartBuild({
           ))}
         </ul>
       )}
-      {refusal !== null && (
+      {refusal !== null && !refusalIsMissing && (
         <p ref={refused} role="alert" tabIndex={-1} data-field="start-refusal" className="m-0 min-w-0 break-words text-[13px] text-destructive outline-none">
           {refusal}
         </p>

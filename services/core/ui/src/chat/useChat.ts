@@ -57,8 +57,10 @@ export interface Chat {
   sendOutcome: 'sent' | 'refused' | null;
   /** Opens a live chat from the list. Opening starts nothing. */
   openChat: (session: ChatSession) => void;
-  /** Goes back to the list; the chat stays live, and a running turn goes on. */
+  /** Goes back to the list and reads it again; the chat stays live, and a running turn goes on. */
   closeChat: () => void;
+  /** Reads the list of live chats again, and resolves to it, or to null when it could not be read. */
+  refresh: () => Promise<ChatSession[] | null>;
   /** Sends the box's text, and first starts a chat when none is open. */
   send: () => Promise<void>;
   /** Ends the open chat's current turn; resolves true when Core accepted it. */
@@ -71,8 +73,9 @@ export interface Chat {
  * The chat's state (Chat Panel REQ-05): the list of live chats, the open chat, its one `EventSource` with the browser's
  * reconnect, the transcript folded from that stream, the text in the box and the last refusal.
  *
- * Each message gets an id, made at the first press and kept until Core answers 202 or the person changes the text, so a
- * repeat after a lost answer sends the same id and Core starts no second turn. The page reference (Chat on every page,
+ * Each message gets an id, made at the first press and kept until Core accepts or refuses it or the person changes the text,
+ * so a repeat after a lost answer or a 5xx sends the same id and Core starts no second turn. After a failed start or a 4xx
+ * Core does not have the message, and the next press makes a new one. The page reference (Chat on every page,
  * REQ-07) is made at that same press, from the address and the open thing as they are then, and a repeat sends it
  * unchanged. After "Remove" the message goes without one, and the reference is back once Core has accepted that message. The person's message shows when its `user`
  * event arrives in the stream, so every panel on the same chat shows the same order.
@@ -104,7 +107,7 @@ export function useChat(project?: string | null): Chat {
   openThingRef.current = openThing;
   const openRef = useRef(open);
   const sendingRef = useRef(false);
-  // The message that waits for Core's 202, with its id.
+  // The message that waits for Core's 202, or for its repeat, with its id.
   const pending = useRef<OutgoingMessage | null>(null);
 
   const setOpen = useCallback((s: ChatSession | null) => {
@@ -233,7 +236,8 @@ export function useChat(project?: string | null): Chat {
     setOpen(null);
     setEndedNote(null);
     setTranscript(emptyTranscript);
-  }, [setOpen]);
+    void refresh();
+  }, [setOpen, refresh]);
 
   const send = useCallback(async () => {
     const message = text.trim();
@@ -259,6 +263,8 @@ export function useChat(project?: string | null): Chat {
         try {
           made = await startSession(libraryRepos.length > 1 ? repoChoice : null);
         } catch (e) {
+          // The message was never sent, so the next press makes its reference from the page as it is then.
+          pending.current = null;
           setSendOutcome('refused');
           fail(e, setRefusal, START_LOST);
           void refresh();
@@ -282,6 +288,8 @@ export function useChat(project?: string | null): Chat {
       setTextState((t) => (t.trim() === message ? '' : t));
       setSendOutcome('sent');
     } catch (err) {
+      // A 4xx says that Core did not take the message. After a lost answer or a 5xx Core may have it, so the repeat is the same one.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) pending.current = null;
       setSendOutcome('refused');
       fail(err, setRefusal, MESSAGE_LOST);
       if (sentTo !== null) void checkEnded(sentTo);
@@ -342,6 +350,7 @@ export function useChat(project?: string | null): Chat {
     sendOutcome,
     openChat,
     closeChat,
+    refresh,
     send,
     interrupt,
     end,

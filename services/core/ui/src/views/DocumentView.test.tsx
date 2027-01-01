@@ -724,6 +724,19 @@ describe('Documents opens with the list by status (Documents by Status REQ-11, R
     expect(docText()).toBe('Mine\n');
   });
 
+  test('Back to the address of the open document closes the tray that the menu link opened', async () => {
+    mockApi({ files });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(REF)}`);
+    await screen.findByTestId('editor');
+    await user.click(screen.getByRole('link', { name: 'Documents' }));
+    await vi.waitFor(() => expect(window.location.hash).toBe('#/documents'));
+    expect(tray()).toHaveAttribute('data-state', 'open');
+    act(() => window.history.back());
+    await vi.waitFor(() => expect(window.location.hash).toBe(`#/documents?ref=${encodeURIComponent(REF)}`));
+    await vi.waitFor(() => expect(tray()).toHaveAttribute('data-state', 'closed'));
+    expect(docText()).toBe('Mine\n');
+  });
+
   test('a link to the document already open closes the tray, and reads the list again', async () => {
     const api = mockApi({ files });
     const user = renderApp(`#/documents?ref=${encodeURIComponent(REF)}`);

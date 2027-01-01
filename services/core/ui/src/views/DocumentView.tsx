@@ -315,6 +315,11 @@ export function DocumentView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRef]);
 
+  // An address that names a document shows the document, not the list, also when Back led to it.
+  useEffect(() => {
+    if (openRef !== undefined) setLibraryOpen(false);
+  }, [openRef]);
+
   const openFile = useCallback((ref: string) => go({ view: 'documents', ref, list }), [go, list]);
   // The control "By status" and "Folders" (REQ-11) writes its choice into the address, and keeps the rest of it.
   const chooseList = useCallback(
