@@ -42,13 +42,19 @@ function onlyAllowedCalls(api: MockApi) {
 }
 
 describe('the graph view (REQ-04)', () => {
-  it('is one click from the shell, and starts from a node a search finds', async () => {
+  it('is one click from the shell, and opens on the lookup page until an address names a node (REQ-08)', async () => {
     const api = mockApi({ files: FILES });
     mockSemantics(api, semanticsOptions());
     const user = renderApp('#/overview');
     await user.click(await screen.findByRole('link', { name: 'Ontology' }));
     expect(await screen.findByRole('heading', { name: 'Ontology' })).toBeInTheDocument();
-    expect(screen.getByText('Search for a node to start from.')).toBeInTheDocument();
+    expect(screen.getByRole('searchbox', { name: 'Look up a word or a workflow' })).toBeInTheDocument();
+    expect(screen.queryByTestId('graph')).toBeNull();
+  });
+
+  it('starts from a node a search finds', async () => {
+    const { user } = await setup(open(REQ04));
+    await drawn();
     await user.type(screen.getByRole('searchbox', { name: 'Title or identifier' }), 'ontology');
     await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Search' }));
     const matches = await screen.findByRole('list', { name: 'Matches' });
@@ -58,7 +64,7 @@ describe('the graph view (REQ-04)', () => {
   });
 
   it('finds a node by its local identifier, and never a diagnostic', async () => {
-    const { user } = await setup('#/graph');
+    const { user } = await setup(open(SPEC));
     await user.type(screen.getByRole('searchbox', { name: 'Title or identifier' }), 'req-04');
     await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Search' }));
     const matches = await screen.findByRole('list', { name: 'Matches' });
@@ -149,11 +155,13 @@ describe('the graph view (REQ-04)', () => {
   });
 
   it('shows a message when Search runs with a malformed class IRI in the fragment, and sends no query', async () => {
-    const { sem, user } = await setup('#/graph?class=a%20b');
+    const { sem, user } = await setup(`${open(SPEC)}&class=a%20b`);
+    await drawn();
+    const sent = sem.queries.length;
     await user.type(screen.getByRole('searchbox', { name: 'Title or identifier' }), 'ontology');
     await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Search' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Not an IRI: a b');
-    expect(sem.queries).toHaveLength(0);
+    expect(sem.queries).toHaveLength(sent);
   });
 
   it('sends only bounded queries, each one the view builds, and nothing outside its routes', async () => {
@@ -218,7 +226,7 @@ describe('the node and edge panels (REQ-05)', () => {
 
 describe('the vocabulary view (REQ-06)', () => {
   it("lists every class as a tree and every property with its kind, parents, domain and range, read-only", async () => {
-    const { user } = await setup('#/graph');
+    const { user } = await setup(open(SPEC));
     await user.click(screen.getByRole('button', { name: 'Vocabulary' }));
     const vocabulary = await screen.findByRole('region', { name: 'Vocabulary' });
     expect(vocabulary).toHaveTextContent('The vocabulary ships with Vertair and is not edited here.');
@@ -240,7 +248,7 @@ describe('the vocabulary view (REQ-06)', () => {
   });
 
   it("selecting a class limits the search to that class's instances", async () => {
-    const { user, sem } = await setup('#/graph');
+    const { user, sem } = await setup(open(SPEC));
     const search = async (term: string) => {
       const box = screen.getByRole('searchbox', { name: 'Title or identifier' });
       await user.clear(box);
