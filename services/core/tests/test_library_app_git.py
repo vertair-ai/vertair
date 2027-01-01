@@ -98,13 +98,13 @@ def one_project(settings, tmp_path):
     registry.load(force=True)
 
 
-NO_PROJECT = 'will belong to no project'
+NO_PROJECT = 'will belong to no registered project'
 
 
 def test_import_into_a_repository_no_project_is_named_says_so_first_and_goes_on(lib, one_project):
     output = _three(lib)
     line = next(line for line in output.splitlines() if NO_PROJECT in line)
-    assert 'library' in line and '--repo' in line
+    assert 'library' in line and 'without a stored project' in line and 'on the open document' in line
     assert output.index(NO_PROJECT) < output.index('will register 3 file(s)')
     assert record_for('strategy/a.md') is not None
 
@@ -505,6 +505,10 @@ def _import_into(env, repo: str, files: dict[str, bytes]) -> None:
     for relative, content in files.items():
         (source / relative).parent.mkdir(parents=True, exist_ok=True)
         (source / relative).write_bytes(content)
+    # A second repository is created first: the import creates only the
+    # first one (Shared Library REQ-01).
+    if not gitrepo.Repo(repo).exists():
+        gitrepo.Repo(repo).create()
     call_command('library_import', '--folder', 'strategy/', '--from', str(source), '--repo', repo, stdout=io.StringIO())
 
 
@@ -681,3 +685,35 @@ def test_import_refuses_a_folder_outside_the_repository(lib, folder):
     with pytest.raises(CommandError):
         call_command('library_import', '--folder', folder, '--from', str(source))
     assert not lib.main.exists()
+
+
+# ------------------------------------------------------- Shared Library REQ-01
+
+def test_an_import_that_would_create_a_second_repository_is_refused_and_leaves_no_folder(lib):
+    from django.core.management import CommandError, call_command
+    _three(lib)
+    before = sorted(p.name for p in (lib.root / 'git').iterdir())
+    source = lib.tmp / 'second-source'
+    source.mkdir()
+    (source / 'd.md').write_bytes(b'# D\n')
+    with pytest.raises(CommandError) as raised:
+        call_command('library_import', '--folder', 'strategy/', '--from', str(source), '--repo', 'second')
+    assert 'library' in str(raised.value) and '--repo library' in str(raised.value)
+    assert not (lib.root / 'git' / 'second').exists()
+    assert sorted(p.name for p in (lib.root / 'git').iterdir()) == before
+    assert record_for('strategy/d.md') is None
+    assert not Artifact.objects.filter(file__startswith='git/second/').exists()
+
+
+def test_an_import_into_each_of_two_repositories_still_works(lib):
+    _three(lib)
+    gitrepo.Repo('second').create()
+    _import_into(lib, 'second', {'d.md': b'# D\n'})
+    second = lib.root / 'git' / 'second'
+    assert git(second, 'ls-tree', '-r', '--name-only', 'main').split() == ['strategy/d.md']
+    assert Artifact.objects.get(file='git/second/strategy/d.md').latest_commit == git(second, 'rev-parse', 'main')
+    output = import_folder(lib, {'e.md': b'# E\n'}, name='again')
+    assert 'will register 1 file(s) in library' in output
+    assert record_for('strategy/e.md') is not None
+    _import_into(lib, 'second', {'d.md': b'# D\n', 'f.md': b'# F\n'})
+    assert Artifact.objects.filter(file='git/second/strategy/f.md').exists()

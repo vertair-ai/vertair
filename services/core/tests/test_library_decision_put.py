@@ -19,6 +19,7 @@ from django.contrib.auth.models import Permission
 from django.test import Client
 
 from artifacts.models import SOURCE_GIT, Artifact
+from library import gitrepo
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
 from tests.test_library_approvals import import_into
@@ -878,6 +879,7 @@ def test_documents_req09_a_document_not_in_a_library_repository_answers_400(lib,
 def test_documents_req09_a_document_in_another_projects_repository_answers_400(lib, pm_agents):
     person()
     [known] = library_documents(lib, 1)
+    gitrepo.Repo('library').create()
     other = str(import_into(lib, {'x.md': b'# X\n'}, repo='library')['strategy/x.md'].id)
     before = all_counts()
     message = refused(put(manager(), put_body(documents=[known, other])), 400, 'DOCUMENT_IN_ANOTHER_PROJECT')
@@ -982,6 +984,7 @@ def test_documents_req09_a_put_again_whose_earlier_document_is_not_in_the_librar
 def test_documents_req09_a_put_again_whose_earlier_document_is_in_another_project_answers_400(lib, pm_agents):
     person()
     session = manager()
+    gitrepo.Repo('library').create()
     other = str(import_into(lib, {'x.md': b'# X\n'}, repo='library')['strategy/x.md'].id)
     earlier = put_decision(session)
     store.add_artifact_link(earlier, other, actor='an-admin')

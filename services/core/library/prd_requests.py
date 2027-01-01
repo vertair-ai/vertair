@@ -285,11 +285,26 @@ def prd_requests(request, caller):
 # ----------------------------------------------------------------- projects
 
 def project_repository(project: str) -> gitrepo.Repo | None:
-    """The project's repository: the library repository of the project's
-    name, with a working tree; or None. The rule of ``library_import``: a
-    repository belongs to the project of the same name."""
+    """The project's repository, with a working tree, or None (Shared
+    Library REQ-01). Every module asks here, and nowhere else:
+
+    - no library repository: no project has one;
+    - exactly one: every registered project is connected to it, and a name
+      the registry does not know gets None;
+    - two or more: each project gets only the repository of its own name,
+      as before the shared library, and a project without one gets None.
+    """
+    repos = gitrepo.list_repos()
+    if not repos:
+        return None
+    if len(repos) == 1:
+        if project not in registry.get_project_names():
+            return None
+        name = repos[0]
+    else:
+        name = project
     try:
-        return library_repository(project)
+        return library_repository(name)
     except Refused:
         return None
 

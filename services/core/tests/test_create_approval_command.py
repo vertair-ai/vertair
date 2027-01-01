@@ -18,7 +18,7 @@ import uuid
 
 import pytest
 
-from library import approvals
+from library import approvals, gitrepo
 from tests.test_library_app_support import lib
 from tests.test_library_approvals import DOC, OTHER, ask_body, counts, import_into, setup, sha, tree_of
 from tests.test_library_work_item import PROJECT, new_item
@@ -132,6 +132,7 @@ def test_req06_a_missing_document_file_is_refused_for_good(lib):
 
 def test_req06_a_document_of_another_project_is_refused(lib):
     _, _, _docs = setup(lib)
+    gitrepo.Repo('library').create()
     other = import_into(lib, {'c.md': b'# C\n'}, repo='library')
     agent_item = new_item()
 

@@ -23,6 +23,8 @@ from django.core.management import call_command
 from django.test import Client
 
 from artifacts.models import PRD_TYPE, Artifact, apply_metadata
+from library import gitrepo
+from library.prd_requests import project_repository
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, REPO, bearer, csrf, issue, lib, person as library_person
 from tests.test_library_decision_put import manager, pm_agents
@@ -114,6 +116,7 @@ def test_req03_the_proposal_never_goes_above_the_repository(lib, pm_agents):
 
 def test_req03_a_prd_in_another_repository_does_not_count(lib, pm_agents):
     import_into(lib, PROJECT, {'README.md': b'# Strategy\n'})
+    gitrepo.Repo(REPO).create()  # the import creates only the first repository
     import_into(lib, REPO, {'prds/billing/PRD.md': b'# Billing\n'})
     typed_prd(REPO, 'strategy/prds/billing/PRD.md')
     assert row_of()['folder'] == f'{PROJECT}/prds'
@@ -121,13 +124,18 @@ def test_req03_a_prd_in_another_repository_does_not_count(lib, pm_agents):
 
 def test_req03_a_repository_whose_name_only_starts_with_the_projects_does_not_count(lib, pm_agents):
     import_into(lib, PROJECT, {'README.md': b'# Strategy\n'})
+    gitrepo.Repo(f'{PROJECT}-old').create()  # the import creates only the first repository
     import_into(lib, f'{PROJECT}-old', {'prds/billing/PRD.md': b'# Billing\n'})
     typed_prd(f'{PROJECT}-old', 'strategy/prds/billing/PRD.md')
     assert row_of()['folder'] == f'{PROJECT}/prds'
 
 
 def test_req03_a_project_without_a_repository_has_no_proposal(lib, pm_agents):
+    # Two repositories, neither of a project's name: with one, every
+    # project would be connected to it (Shared Library REQ-01).
     import_into(lib, REPO, {'prds/billing/PRD.md': b'# Billing\n'})
+    gitrepo.Repo('archive').create()
+    import_into(lib, 'archive', {'README.md': b'# Archive\n'})
     typed_prd(REPO, 'strategy/prds/billing/PRD.md')
     rows = listing(manager())
     assert {project: (row['repository'], row['folder']) for project, row in rows.items()} == {
@@ -218,3 +226,50 @@ def test_req03_only_get_is_served(lib, pm_agents, method):
                                         headers={'X-CSRFToken': csrf(session)})
     assert response.status_code == 405
     assert response['Allow'] == 'GET'
+
+
+# ------------------------------------------------------- Shared Library REQ-01
+# Each library here has a name of its own, no project's, so that the rule
+# is proven and not a name that happens to match.
+
+SHARED = 'shared-docs'
+
+
+def test_req01_one_repository_serves_every_registered_project(lib, pm_agents):
+    import_into(lib, SHARED, {'prds/billing/PRD.md': b'# Billing\n'})
+    typed_prd(SHARED, 'strategy/prds/billing/PRD.md')
+    assert len(PROJECTS) == 3
+    for project in PROJECTS:
+        assert project_repository(project).name == SHARED
+    rows = listing(manager())
+    assert {project: (row['repository'], row['folder']) for project, row in rows.items()} == {
+        project: (SHARED, f'{SHARED}/strategy/prds') for project in PROJECTS}
+
+
+def test_req01_with_one_repository_an_unregistered_name_gets_none(lib, pm_agents):
+    import_into(lib, SHARED, {'README.md': b'# Strategy\n'})
+    assert project_repository(PROJECT).name == SHARED
+    assert project_repository('no-such-project') is None
+    assert project_repository(SHARED) is None  # the library's own name is no project
+
+
+def test_req01_with_two_repositories_each_project_gets_the_one_of_its_name(lib, pm_agents):
+    import_into(lib, SHARED, {'README.md': b'# Shared\n'})
+    gitrepo.Repo(PROJECT).create()
+    import_into(lib, PROJECT, {'README.md': b'# Strategy\n'})
+    assert project_repository(PROJECT).name == PROJECT
+    assert project_repository(BARE_PROJECT) is None
+    assert project_repository(HELLO_WORLD) is None
+    assert project_repository(SHARED).name == SHARED  # as before: a repository of the name asked
+    rows = listing(manager())
+    assert {project: row['repository'] for project, row in rows.items()} == {
+        PROJECT: PROJECT, BARE_PROJECT: None, HELLO_WORLD: None}
+
+
+def test_req01_with_no_repository_no_project_is_connected(lib, pm_agents):
+    assert gitrepo.list_repos() == []
+    for project in PROJECTS:
+        assert project_repository(project) is None
+    rows = listing(manager())
+    assert {project: (row['repository'], row['folder']) for project, row in rows.items()} == {
+        project: (None, None) for project in PROJECTS}
