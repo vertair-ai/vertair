@@ -15,6 +15,7 @@ from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from artifacts.models import FEATURE_TYPE, PRD_TYPE, Artifact, ArtifactSupersession
 from library import documents_by_status, features, gitrepo
@@ -359,7 +360,8 @@ def test_req08_a_document_leaves_when_its_item_is_closed(library):
     reviewing = review('alice', library['review'])
     deciding = decision('alice', library['question'])
     assert len(body(alice)['attention']) == 3
-    WorkItemApproval.objects.filter(work_item_id=asked.id).update(outcome='approved')
+    WorkItemApproval.objects.filter(work_item_id=asked.id).update(
+        outcome='approved', answered_by='alice', answered_at=timezone.now())
     WorkItem.objects.filter(id=reviewing.id).update(status='done')
     WorkItem.objects.filter(id=deciding.id).update(status='done')
     assert body(alice)['attention'] == []
