@@ -7,6 +7,7 @@ import { CommentsSidebar } from '../components/CommentsSidebar';
 import { UnsavedChangesDialog, type UnsavedChoice } from '../components/UnsavedChangesDialog';
 import { ConflictDialog, type ConflictChoice } from '../components/ConflictDialog';
 import { ChatPanel } from '../chat/ChatPanel';
+import { useChat } from '../chat/useChat';
 import { useOpenQuestion } from '../chat/openQuestion';
 import { FolderSidebar } from '../components/FolderSidebar';
 import { StatusPanel } from '../components/StatusPanel';
@@ -146,6 +147,8 @@ export function DocumentView({
   documentLinks?: { count: number; ref?: string };
 }) {
   const session = useDocument();
+  // The chat's state, drawn below the tree until the panel moves to every page (Chat on every page, REQ-06).
+  const chat = useChat();
   const { meta, text } = session;
   const rawAll = session.raw;
   const activeId = session.activeId;
@@ -572,7 +575,7 @@ export function DocumentView({
             <FolderSidebar listing={listing} currentRef={opened?.ref ?? null} onOpenFile={chooseFile} />
           )}
         </div>
-        <ChatPanel repos={listing === null ? [] : listing.git.map((g) => g.repo)} />
+        <ChatPanel chat={chat} />
       </LibraryTray>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* With no document open the row holds only the Library button, so a wide window, which has no such button, shows no row. */}

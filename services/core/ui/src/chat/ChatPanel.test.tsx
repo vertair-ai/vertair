@@ -35,17 +35,21 @@ describe('the Chat panel (REQ-01)', () => {
     expect(await within(left).findByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
   });
 
-  it('offers the message box for a new chat with no "Start session", and interrupt and end session once a chat is open', async () => {
+  it('offers the message box for a new chat with no "Start session", and "Stop" during a turn and "End chat" once a chat is open', async () => {
     const env = await setup();
     expect(screen.queryByRole('button', { name: 'Start session' })).toBeNull();
     expect(message()).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-    expect(screen.queryByRole('button', { name: 'Interrupt' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'End chat' })).toBeNull();
     const session = await startAndOpen(env);
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     // The message's user event started the turn.
-    expect(screen.getByRole('button', { name: 'Interrupt' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: /^End session/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
+    env.chat.emit(session.sessionId, { type: 'turn_end' });
+    // "Stop" stands only during a turn.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'End chat' })).toBeInTheDocument();
     expect(session.repo).toBe('library');
   });
 
@@ -76,7 +80,7 @@ describe('the Chat panel (REQ-01)', () => {
     env.chat.emit(session.sessionId, { type: 'text', text: 'The doc ' });
     expect(await screen.findByText('The doc')).toBeInTheDocument();
     // The reply shows while the turn is still running.
-    expect(screen.getByRole('button', { name: 'Interrupt' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
     env.chat.emit(session.sessionId, { type: 'text', text: 'is short.' });
     expect(await screen.findByText('The doc is short.')).toBeInTheDocument();
     expect(screen.queryByText('Turn finished.')).toBeNull();
@@ -85,7 +89,7 @@ describe('the Chat panel (REQ-01)', () => {
     expect(await screen.findByText('Tool: read_file')).toBeInTheDocument();
     env.chat.emit(session.sessionId, { type: 'turn_end' });
     expect(await screen.findByText('Turn finished.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Interrupt' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
   });
 
   it('shows a Markdown reply formatted, with HTML in it as characters, and the person\'s prompt as plain text', async () => {
@@ -167,13 +171,13 @@ describe('the Chat panel (REQ-01)', () => {
     }
   });
 
-  it('ends the current turn on interrupt and the session still takes a prompt', async () => {
+  it('ends the current turn on "Stop", and the chat stays live and takes a prompt', async () => {
     const env = await setup();
     const session = await startAndOpen(env, 'First');
     env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
     await screen.findByText('working');
 
-    await env.user.click(screen.getByRole('button', { name: 'Interrupt' }));
+    await env.user.click(screen.getByRole('button', { name: 'Stop' }));
     await waitFor(() => expect(env.chat.interrupts).toBe(1));
     const call = env.api.requests.find((r) => r.path.endsWith('/interrupt'))!;
     expect(call.method).toBe('POST');
@@ -181,22 +185,27 @@ describe('the Chat panel (REQ-01)', () => {
     env.chat.emit(session.sessionId, { type: 'turn_end', reason: 'interrupted' });
     expect(await screen.findByText('Turn interrupted.')).toBeInTheDocument();
 
-    // Interrupt did not end the session: it is listed, open, and takes a prompt.
-    expect(screen.getByRole('list', { name: 'Chat sessions' })).toBeInTheDocument();
+    // "Stop" did not end the chat: it is live, open, and takes a prompt.
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'End chat' })).toBeInTheDocument();
+    expect(screen.queryByText('This chat has ended.')).toBeNull();
     expect(env.chat.sessions.has(session.sessionId)).toBe(true);
     await env.user.type(message(), 'Second');
     await env.user.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(env.chat.messages).toEqual(['First', 'Second']));
   });
 
-  it('removes the session from the panel and from the session list when it is ended', async () => {
+  it('"End chat" ends the chat and removes it from the list, and its messages stay with "This chat has ended."', async () => {
     const env = await setup();
     const session = await startAndOpen(env);
     const stream = env.chat.streams(session.sessionId)[0];
-    await env.user.click(screen.getByRole('button', { name: /^End session/ }));
+    await env.user.click(screen.getByRole('button', { name: 'End chat' }));
 
-    await waitFor(() => expect(screen.queryByRole('list', { name: 'Chat sessions' })).toBeNull());
-    expect(screen.queryByRole('log', { name: 'Conversation' })).toBeNull();
+    expect(await screen.findByText('This chat has ended.')).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Live chats' })).toBeNull();
+    expect(within(screen.getByRole('log', { name: 'Conversation' })).getByText('Hello')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'End chat' })).toBeNull();
+    expect(message()).toHaveAttribute('placeholder', 'A message starts a new chat');
     const del = env.api.requests.find((r) => r.method === 'DELETE')!;
     expect(del.path).toBe(`/api/chat/sessions/${session.sessionId}`);
     expect(del.headers.get('X-CSRFToken')).toBe('tok');
@@ -217,11 +226,11 @@ describe('the Chat panel (REQ-01)', () => {
     cleanup();
     FakeEventSource.instances.length = 0;
     renderApp('#/documents');
-    const item = within(await screen.findByRole('list', { name: 'Chat sessions' })).getByRole('listitem');
+    const item = within(await screen.findByRole('list', { name: 'Live chats' })).getByRole('listitem');
     expect(item).toHaveTextContent('library');
     expect(screen.queryByRole('log', { name: 'Conversation' })).toBeNull();
 
-    await env.user.click(within(item).getByRole('button', { name: /^Open session/ }));
+    await env.user.click(within(item).getByRole('button', { name: /^Open chat/ }));
     expect(await screen.findByText('Earlier reply.')).toBeInTheDocument();
     expect(await screen.findByText('Turn finished.')).toBeInTheDocument();
     expect(env.chat.streams()[0].connections).toEqual([null]);
@@ -233,16 +242,24 @@ describe('the Chat panel (REQ-01)', () => {
     const b = env.chat.seed();
     cleanup();
     renderApp('#/documents');
-    const items = within(await screen.findByRole('list', { name: 'Chat sessions' })).getAllByRole('listitem');
+    const items = within(await screen.findByRole('list', { name: 'Live chats' })).getAllByRole('listitem');
     expect(items).toHaveLength(2);
     env.chat.emit(b.sessionId, { type: 'text', text: 'from b' });
-    await env.user.click(within(items[1]).getByRole('button', { name: /^Open session/ }));
+    await env.user.click(within(items[1]).getByRole('button', { name: /^Open chat/ }));
     expect(await screen.findByText('from b')).toBeInTheDocument();
-    await env.user.click(within(items[0]).getByRole('button', { name: /^End session/ }));
+    // An open chat hides the list; "All chats" leads back to it and ends nothing.
+    expect(screen.queryByRole('list', { name: 'Live chats' })).toBeNull();
+    await env.user.click(screen.getByRole('button', { name: 'All chats' }));
+    expect(screen.queryByRole('log', { name: 'Conversation' })).toBeNull();
+    expect(env.chat.calls.filter((c) => c.startsWith('DELETE'))).toEqual([]);
+    const again = within(screen.getByRole('list', { name: 'Live chats' })).getAllByRole('listitem');
+    await env.user.click(within(again[0]).getByRole('button', { name: /^End chat/ }));
     await waitFor(() => expect(env.chat.sessions.has(a.sessionId)).toBe(false));
-    // The other session stays listed and open.
-    expect(within(screen.getByRole('list', { name: 'Chat sessions' })).getAllByRole('listitem')).toHaveLength(1);
-    expect(screen.getByText('from b')).toBeInTheDocument();
+    // The other chat stays listed, and opens again with its events.
+    const left = within(screen.getByRole('list', { name: 'Live chats' })).getAllByRole('listitem');
+    expect(left.map((li) => li.getAttribute('data-session'))).toEqual([b.sessionId]);
+    await env.user.click(within(left[0]).getByRole('button', { name: /^Open chat/ }));
+    expect(await screen.findByText('from b')).toBeInTheDocument();
   });
 
   it.each([
@@ -303,16 +320,27 @@ describe('the Chat panel (REQ-01)', () => {
     expect(screen.queryByText('Reconnecting…')).toBeNull();
   });
 
-  it('drops a session whose stream answers 404 and says it ended', async () => {
+  it('says "This chat has ended." when the stream answers 404, and keeps the messages and the unsent text', async () => {
     const env = await setup();
     const session = await startAndOpen(env);
     env.chat.emit(session.sessionId, { type: 'text', text: 'hello' });
     await screen.findByText('hello');
+    await env.user.type(message(), 'not sent yet');
     env.chat.vanish(session.sessionId);
     env.chat.reconnect();
-    expect(await screen.findByText('The session has ended.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole('list', { name: 'Chat sessions' })).toBeNull());
-    expect(screen.queryByRole('log', { name: 'Conversation' })).toBeNull();
+    expect(await screen.findByText('This chat has ended.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Live chats' })).toBeNull());
+    const log = screen.getByRole('log', { name: 'Conversation' });
+    expect(within(log).getByText('Hello')).toBeInTheDocument();
+    expect(within(log).getByText('hello')).toBeInTheDocument();
+    expect(message()).toHaveValue('not sent yet');
+    // The box is now for a new chat.
+    await env.user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(env.chat.messages).toEqual(['Hello', 'not sent yet']));
+    expect(env.chat.sessions.size).toBe(1);
+    expect(env.chat.sessions.has(session.sessionId)).toBe(false);
+    await waitFor(() => expect(screen.queryByText('This chat has ended.')).toBeNull());
+    expect(screen.queryByText('hello')).toBeNull();
   });
 
   it.each([
@@ -328,12 +356,12 @@ describe('the Chat panel (REQ-01)', () => {
     env.chat.reconnect();
     expect(await screen.findByRole('alert')).toHaveTextContent("The session's events could not be read. Open it again to retry.");
     // Core's list still holds the session, so the panel does too, and says nothing about it ending.
-    const item = within(screen.getByRole('list', { name: 'Chat sessions' })).getByRole('listitem');
+    const item = within(screen.getByRole('list', { name: 'Live chats' })).getByRole('listitem');
     expect(item).toHaveAttribute('data-session', session.sessionId);
-    expect(screen.queryByText('The session has ended.')).toBeNull();
+    expect(screen.queryByText('This chat has ended.')).toBeNull();
     expect(env.chat.sessions.has(session.sessionId)).toBe(true);
     // Opening it again connects afresh and shows its events from the first.
-    await env.user.click(within(item).getByRole('button', { name: /^Open session/ }));
+    await env.user.click(within(item).getByRole('button', { name: /^Open chat/ }));
     expect(await screen.findByText('hello')).toBeInTheDocument();
     expect(env.chat.streams(session.sessionId)).toHaveLength(2);
     // The retry worked, so the alert that asked for it is gone.
@@ -350,9 +378,9 @@ describe('the Chat panel (REQ-01)', () => {
     env.chat.reconnect();
     expect(await screen.findByRole('alert')).toHaveTextContent("The session's events could not be read. Open it again to retry.");
     expect(screen.getByText('Chat is unavailable.')).toBeInTheDocument();
-    const items = within(screen.getByRole('list', { name: 'Chat sessions' })).getAllByRole('listitem');
+    const items = within(screen.getByRole('list', { name: 'Live chats' })).getAllByRole('listitem');
     expect(items.map((li) => li.getAttribute('data-session'))).toEqual([session.sessionId]);
-    expect(screen.queryByText('The session has ended.')).toBeNull();
+    expect(screen.queryByText('This chat has ended.')).toBeNull();
   });
 
   it('keeps a reopened session listed when its first connection is refused with 503', async () => {
@@ -360,11 +388,11 @@ describe('the Chat panel (REQ-01)', () => {
     const session = env.chat.seed();
     cleanup();
     renderApp('#/documents');
-    const item = within(await screen.findByRole('list', { name: 'Chat sessions' })).getByRole('listitem');
+    const item = within(await screen.findByRole('list', { name: 'Live chats' })).getByRole('listitem');
     env.chat.refuseNext('events', 503, { error: 'Chat is unavailable.' });
-    await env.user.click(within(item).getByRole('button', { name: /^Open session/ }));
+    await env.user.click(within(item).getByRole('button', { name: /^Open chat/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent("The session's events could not be read.");
-    expect(within(screen.getByRole('list', { name: 'Chat sessions' })).getByRole('listitem')).toHaveAttribute('data-session', session.sessionId);
+    expect(within(screen.getByRole('list', { name: 'Live chats' })).getByRole('listitem')).toHaveAttribute('data-session', session.sessionId);
   });
 
   it('shows an error event from the session in the conversation', async () => {
@@ -381,6 +409,8 @@ describe('the Chat panel (REQ-01)', () => {
     await env.user.type(message(), 'hello?');
     await env.user.click(screen.getByRole('button', { name: 'Send' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('no such session');
+    // The list read again lacks the chat, so it ended.
+    expect(await screen.findByText('This chat has ended.')).toBeInTheDocument();
     // The text stays for the person to copy; nothing was sent.
     expect(message()).toHaveValue('hello?');
     expect(env.chat.messages).toEqual(['Hello']);
@@ -399,8 +429,8 @@ describe('the Chat panel (REQ-01)', () => {
     const env = await setup();
     const session = await startAndOpen(env, 'x');
     env.chat.emit(session.sessionId, { type: 'text', text: 'y' });
-    await env.user.click(screen.getByRole('button', { name: 'Interrupt' }));
-    await env.user.click(screen.getByRole('button', { name: /^End session/ }));
+    await env.user.click(screen.getByRole('button', { name: 'Stop' }));
+    await env.user.click(screen.getByRole('button', { name: 'End chat' }));
     await waitFor(() => expect(env.chat.sessions.size).toBe(0));
     const id = session.sessionId;
     expect(env.chat.calls).toEqual([
@@ -416,9 +446,66 @@ describe('the Chat panel (REQ-01)', () => {
 });
 
 
+describe('the repository and the focus mark (REQ-02, REQ-06)', () => {
+  const combo = () => screen.queryByRole('combobox', { name: 'Repository' });
+
+  it('offers no choice of repository with one, and a choice of the library\'s repositories with two', async () => {
+    await setup();
+    expect(combo()).toBeNull();
+    cleanup();
+    await setup({ repos: ['library', 'notes'] });
+    await waitFor(() => expect(combo()).not.toBeNull());
+    expect(within(combo()!).getAllByRole('option').map((o) => o.textContent)).toEqual(['library', 'notes']);
+    // Documents names no project, so the first is preselected.
+    expect(combo()).toHaveValue('library');
+  });
+
+  it('hides the choice while a chat is open, and shows the open chat\'s repository', async () => {
+    const env = await setup({ repos: ['library', 'notes'] });
+    await env.user.selectOptions(await screen.findByRole('combobox', { name: 'Repository' }), 'notes');
+    await startAndOpen(env);
+    expect(combo()).toBeNull();
+    expect(within(env.panel).getByText('notes')).toBeInTheDocument();
+  });
+
+  it('marks the message box for the focus when no chat is listed', async () => {
+    const { panel } = await setup();
+    await waitFor(() => expect(panel.querySelectorAll('[data-chat-focus]')).toHaveLength(1));
+    expect(panel.querySelector('[data-chat-focus]')).toBe(message());
+  });
+
+  it('marks the list\'s first control for the focus when the list shows first, and the box once a chat is open', async () => {
+    const env = await setup();
+    env.chat.seed();
+    env.chat.seed();
+    cleanup();
+    renderApp('#/documents');
+    const items = within(await screen.findByRole('list', { name: 'Live chats' })).getAllByRole('listitem');
+    const panel = screen.getByRole('region', { name: 'Chat' });
+    expect([...panel.querySelectorAll('[data-chat-focus]')]).toEqual([within(items[0]).getByRole('button', { name: /^Open chat/ })]);
+    await env.user.click(within(items[0]).getByRole('button', { name: /^Open chat/ }));
+    await waitFor(() => expect([...panel.querySelectorAll('[data-chat-focus]')]).toEqual([message()]));
+  });
+
+  it('refuses a third chat with Core\'s 409 from the list, and keeps both live chats listed', async () => {
+    const env = await setup({ limit: 2 });
+    env.chat.seed();
+    env.chat.seed();
+    cleanup();
+    renderApp('#/documents');
+    await screen.findByRole('list', { name: 'Live chats' });
+    await env.user.type(message(), 'A third');
+    await env.user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('You already have 2 chat sessions; end one first.');
+    expect(message()).toHaveValue('A third');
+    expect(within(screen.getByRole('list', { name: 'Live chats' })).getAllByRole('listitem')).toHaveLength(2);
+    expect(env.chat.sessions.size).toBe(2);
+  });
+});
+
 describe('the keyboard focus after a request (build brief 12, X35)', () => {
   const sendButton = () => screen.getByRole('button', { name: 'Send' });
-  const interruptButton = () => screen.getByRole('button', { name: 'Interrupt' });
+  const stopButton = () => screen.getByRole('button', { name: 'Stop' });
   /** jsdom leaves the focus on a button that becomes disabled; a browser does not. Each test blurs it while the request runs. */
   const blurWhile = (method: string, path: RegExp) => (api: ReturnType<typeof mockApi>) =>
     api.on((req) => {
@@ -473,41 +560,58 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
     await waitFor(() => expect(message()).toHaveFocus());
   });
 
-  it('after a refused "Interrupt" the turn still runs and the focus stays on "Interrupt"', async () => {
+  it('after a refused "Stop" the turn still runs and the focus stays on "Stop"', async () => {
     const env = await setup();
     const session = await startAndOpen(env, 'First');
     env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
     await screen.findByText('working');
     env.chat.refuseNext('interrupt', 409, { error: 'no turn to interrupt' });
-    await env.user.click(interruptButton());
+    await env.user.click(stopButton());
     expect(await within(env.panel).findByRole('alert')).toHaveTextContent('no turn to interrupt');
-    expect(interruptButton()).toBeEnabled();
-    expect(interruptButton()).toHaveFocus();
+    expect(stopButton()).toBeEnabled();
+    expect(stopButton()).toHaveFocus();
   });
 
-  it('when "Interrupt" was pressed and the turn ends, the focus goes to the field', async () => {
+  it('when "Stop" was pressed and the turn ends, "Stop" leaves and the focus goes to the field', async () => {
     const env = await setup();
     const session = await startAndOpen(env, 'First');
     env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
     await screen.findByText('working');
-    await env.user.click(interruptButton());
+    await env.user.click(stopButton());
     await waitFor(() => expect(env.chat.interrupts).toBe(1));
-    // The turn's end disables the button, and a browser takes the focus from it.
-    interruptButton().blur();
     act(() => env.chat.emit(session.sessionId, { type: 'turn_end', reason: 'interrupted' }));
     expect(await screen.findByText('Turn interrupted.')).toBeInTheDocument();
-    expect(interruptButton()).toBeDisabled();
+    // The turn's end removes the button, and the focus with it.
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
     await waitFor(() => expect(message()).toHaveFocus());
   });
 
-  it('a turn that ends without "Interrupt" pressed does not move the focus', async () => {
+  it('a control that leaves after its press passes the focus on inside the panel', async () => {
+    const env = await setup();
+    env.chat.seed();
+    env.chat.seed();
+    cleanup();
+    renderApp('#/documents');
+    const first = async () => within(await screen.findByRole('list', { name: 'Live chats' })).getAllByRole('button', { name: /^Open chat/ })[0];
+    await env.user.click(await first());
+    await waitFor(() => expect(message()).toHaveFocus());
+    await env.user.click(screen.getByRole('button', { name: 'All chats' }));
+    await waitFor(async () => expect(await first()).toHaveFocus());
+    await env.user.click(screen.getAllByRole('button', { name: /^End chat in/ })[1]);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /^End chat in/ })).toHaveLength(1));
+    expect(await first()).toHaveFocus();
+    await env.user.click(screen.getByRole('button', { name: /^End chat in/ }));
+    await waitFor(() => expect(message()).toHaveFocus());
+  });
+
+  it('a turn that ends without "Stop" pressed does not move the focus', async () => {
     const env = await setup();
     const session = await startAndOpen(env, 'First');
     env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
     await screen.findByText('working');
     // The focus is on the page's body, as a browser leaves it after a disabled button.
-    interruptButton().focus();
-    interruptButton().blur();
+    stopButton().focus();
+    stopButton().blur();
     act(() => env.chat.emit(session.sessionId, { type: 'turn_end' }));
     expect(await screen.findByText('Turn finished.')).toBeInTheDocument();
     expect(document.activeElement).toBe(document.body);
@@ -518,7 +622,7 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
       before: (api) =>
         api.on((req) => {
           // The first message, which starts the chat, comes before the chat is listed.
-          if (req.method === 'POST' && MESSAGE.test(req.path)) screen.queryByRole('button', { name: /^End session/ })?.focus();
+          if (req.method === 'POST' && MESSAGE.test(req.path)) screen.queryByRole('button', { name: 'End chat' })?.focus();
           return undefined;
         }),
     });
@@ -528,6 +632,6 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
     await env.user.click(sendButton());
     await within(env.panel).findByRole('alert');
     await waitFor(() => expect(sendButton()).toBeEnabled());
-    expect(screen.getByRole('button', { name: /^End session/ })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'End chat' })).toHaveFocus();
   });
 });

@@ -19,20 +19,24 @@ export const MESSAGE_LOST = 'No answer came from Core, so the message may not ha
 /** Shown when the answer to a start never came: the list was read again, and holds the chat if it started. */
 export const START_LOST = 'No answer came from Core to the start of the chat. If it started, it is in the list.';
 
+/** Shown when the stream or a call shows that the open chat has ended: its messages stay, and the box is for a new chat. */
+export const CHAT_ENDED = 'This chat has ended.';
+
 /** The chat's state and its acts (the contract "The chat's state"): a panel only draws what this holds. */
 export interface Chat {
   /** The person's live chats, oldest first; null until the first read. */
   sessions: ChatSession[] | null;
-  /** The library's repositories, for the start of a chat. */
+  /** The library's repositories in order, from the list's answer, for the start of a chat. */
   repos: string[];
   /** The repository a new chat starts in. */
   repo: string;
   setRepo: (repo: string) => void;
   /** Why the list could not be read, or null. */
   listNote: string | null;
-  /** Set when the open chat ended by itself, or null. */
+  /** Set when the open chat ended, or null. The transcript then still holds the ended chat's messages. */
   endedNote: string | null;
   open: ChatSession | null;
+  /** The open chat's conversation, or the ended chat's while `endedNote` is set. */
   transcript: Transcript;
   reconnecting: boolean;
   /** The text in the message box. */
@@ -46,7 +50,7 @@ export interface Chat {
   sendOutcome: 'sent' | 'refused' | null;
   /** Opens a live chat from the list. Opening starts nothing. */
   openChat: (session: ChatSession) => void;
-  /** Goes back to the list; the chat stays live. */
+  /** Goes back to the list; the chat stays live, and a running turn goes on. */
   closeChat: () => void;
   /** Sends the box's text, and first starts a chat when none is open. */
   send: () => Promise<void>;
@@ -64,9 +68,13 @@ export interface Chat {
  * repeat after a lost answer sends the same id and Core starts no second turn. The person's message shows when its `user`
  * event arrives in the stream, so every panel on the same chat shows the same order.
  *
- * `repos` overrides the repositories that Core's list gives, for a caller that already knows them.
+ * The repositories come from the list's answer. A new chat starts in the one the person chose, else in `project` when the
+ * library has a repository of that name, else in the first.
+ *
+ * When the stream or a call shows that the open chat has ended, the chat closes with CHAT_ENDED: its messages stay in
+ * the transcript, the text stays in the box, and the next "Send" starts a new chat.
  */
-export function useChat(repos?: string[]): Chat {
+export function useChat(project?: string | null): Chat {
   const [sessions, setSessions] = useState<ChatSession[] | null>(null);
   const [listedRepos, setListedRepos] = useState<string[]>([]);
   const [listNote, setListNote] = useState<string | null>(null);
@@ -120,17 +128,39 @@ export function useChat(repos?: string[]): Chat {
     void refresh();
   }, [refresh]);
 
-  const libraryRepos = repos ?? listedRepos;
-  // The chosen repository: the first one, until the person picks another.
-  const repoChoice = libraryRepos.includes(repo) ? repo : (libraryRepos[0] ?? '');
+  const libraryRepos = listedRepos;
+  // The chosen repository: the page's project when the library has it, else the first, until the person picks another.
+  const repoChoice = libraryRepos.includes(repo) ? repo : project != null && libraryRepos.includes(project) ? project : (libraryRepos[0] ?? '');
+
+  /** The chat `id` has ended: when it is the open one, it closes with CHAT_ENDED and keeps its transcript. */
+  const ended = useCallback(
+    (id: string) => {
+      if (openRef.current?.sessionId !== id) return;
+      setOpen(null);
+      setEndedNote(CHAT_ENDED);
+      // The next "Send" goes to a new chat, with a new id.
+      pending.current = null;
+    },
+    [setOpen],
+  );
+
+  /** After a refused call on `id`: reads the list again, and a list that was read and lacks the chat means it ended. */
+  const checkEnded = useCallback(
+    async (id: string) => {
+      const live = await refresh();
+      if (live !== null && !live.some((s) => s.sessionId === id)) ended(id);
+    },
+    [refresh, ended],
+  );
 
   // The open chat's events. A new connection starts at the chat's first event, so reopening shows them all; the
   // browser's own reconnect sends Last-Event-ID, so none repeats.
   const openId = open?.sessionId ?? null;
   useEffect(() => {
-    setTranscript(emptyTranscript);
     setReconnecting(false);
+    // A chat that closed keeps its transcript, so an ended chat's messages stay; opening one starts afresh.
     if (openId === null) return;
+    setTranscript(emptyTranscript);
     const source = new EventSource(eventsUrl(openId));
     let lastId: string | null = null;
     source.onopen = () => setReconnecting(false);
@@ -156,13 +186,17 @@ export function useChat(repos?: string[]): Chat {
       setReconnecting(false);
       void refresh().then((live) => {
         if (openRef.current?.sessionId !== openId) return;
+        if (live !== null && !live.some((s) => s.sessionId === openId)) {
+          ended(openId);
+          return;
+        }
         setOpen(null);
-        if (live !== null && !live.some((s) => s.sessionId === openId)) setEndedNote('The session has ended.');
-        else setRefusal(STREAM_LOST);
+        setTranscript(emptyTranscript);
+        setRefusal(STREAM_LOST);
       });
     };
     return () => source.close();
-  }, [openId, refresh, setOpen]);
+  }, [openId, refresh, setOpen, ended]);
 
   const openChat = useCallback(
     (s: ChatSession) => {
@@ -173,7 +207,11 @@ export function useChat(repos?: string[]): Chat {
     [setOpen],
   );
 
-  const closeChat = useCallback(() => setOpen(null), [setOpen]);
+  const closeChat = useCallback(() => {
+    setOpen(null);
+    setEndedNote(null);
+    setTranscript(emptyTranscript);
+  }, [setOpen]);
 
   const send = useCallback(async () => {
     const message = text.trim();
@@ -184,8 +222,11 @@ export function useChat(repos?: string[]): Chat {
     setRefusal(null);
     if (pending.current?.text !== message) pending.current = { id: newRequestId(), text: message };
     const outgoing = pending.current;
+    // The open chat the message went to, when there was one: a refusal can show that it ended.
+    let sentTo: string | null = null;
     try {
       let target = openRef.current;
+      sentTo = target?.sessionId ?? null;
       if (target === null) {
         // The first "Send" starts the chat, and then sends to it.
         let made: { sessionId: string; repo: string };
@@ -211,12 +252,13 @@ export function useChat(repos?: string[]): Chat {
     } catch (err) {
       setSendOutcome('refused');
       fail(err, setRefusal, MESSAGE_LOST);
-      void refresh();
+      if (sentTo !== null) void checkEnded(sentTo);
+      else void refresh();
     } finally {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [text, libraryRepos.length, repoChoice, fail, refresh, setOpen]);
+  }, [text, libraryRepos.length, repoChoice, fail, refresh, checkEnded, setOpen]);
 
   const interrupt = useCallback(async (): Promise<boolean> => {
     const target = openRef.current;
@@ -227,9 +269,10 @@ export function useChat(repos?: string[]): Chat {
       return true;
     } catch (err) {
       fail(err, setRefusal, 'No answer came from Core to the interrupt.');
+      void checkEnded(target.sessionId);
       return false;
     }
-  }, [fail]);
+  }, [fail, checkEnded]);
 
   const end = useCallback(
     async (session: ChatSession) => {
@@ -239,14 +282,13 @@ export function useChat(repos?: string[]): Chat {
       } catch (err) {
         fail(err, setRefusal, 'No answer came from Core to the end of the chat.');
         // A 404 means the chat is already gone; any other refusal leaves it where it is.
-        const live = await refresh();
-        if (live !== null && !live.some((s) => s.sessionId === session.sessionId) && openRef.current?.sessionId === session.sessionId) setOpen(null);
+        await checkEnded(session.sessionId);
         return;
       }
       setSessions((list) => (list === null ? list : list.filter((s) => s.sessionId !== session.sessionId)));
-      if (openRef.current?.sessionId === session.sessionId) setOpen(null);
+      ended(session.sessionId);
     },
-    [fail, refresh, setOpen],
+    [fail, checkEnded, ended],
   );
 
   return {

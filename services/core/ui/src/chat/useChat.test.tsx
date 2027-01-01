@@ -4,7 +4,7 @@ import { setCsrfToken } from '../platform/api';
 import { mockApi } from '../testing/mockApi';
 import { ChatPanel } from './ChatPanel';
 import { mockChat } from './mockChat';
-import { MESSAGE_LOST, START_LOST, useChat } from './useChat';
+import { CHAT_ENDED, MESSAGE_LOST, START_LOST, useChat } from './useChat';
 
 const UUID_FORM = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -20,8 +20,13 @@ function setup(options: { repos?: string[]; limit?: number } = {}) {
 const messageBodies = (api: ReturnType<typeof mockApi>) =>
   api.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/messages')).map((r) => JSON.parse(String(r.body)) as { id: string; text: string });
 
-async function mounted() {
-  const hook = renderHook(() => useChat());
+/** The panel as a view holds it: the view calls the hook and passes its value. */
+function Panel() {
+  return <ChatPanel chat={useChat()} />;
+}
+
+async function mounted(project?: string) {
+  const hook = renderHook(() => useChat(project));
   await waitFor(() => expect(hook.result.current.sessions).not.toBeNull());
   return hook;
 }
@@ -238,7 +243,7 @@ describe('waiting messages and the keyboard (REQ-05)', () => {
   ])('%s sends', async (_n, keys) => {
     const { chat } = setup();
     const user = userEvent.setup();
-    render(<ChatPanel repos={['library']} />);
+    render(<Panel />);
     const box = await screen.findByRole('textbox', { name: 'Message' });
     await user.type(box, 'By keyboard');
     await user.type(box, keys);
@@ -250,10 +255,130 @@ describe('waiting messages and the keyboard (REQ-05)', () => {
   it('Enter alone sends nothing', async () => {
     const { chat } = setup();
     const user = userEvent.setup();
-    render(<ChatPanel repos={['library']} />);
+    render(<Panel />);
     const box = await screen.findByRole('textbox', { name: 'Message' });
     await user.type(box, 'Line{Enter}');
     expect(box).toHaveValue('Line\n');
     expect(chat.calls).toEqual(['GET /api/chat/sessions']);
+  });
+});
+
+describe('the repository (REQ-06)', () => {
+  it('reads the repositories from the list, and offers no choice and sends no repo with one', async () => {
+    const { api } = setup();
+    const hook = await mounted('library');
+    expect(hook.result.current.repos).toEqual(['library']);
+    await type(hook, 'Hello');
+    await send(hook);
+    const post = api.requests.find((r) => r.method === 'POST' && r.path === '/api/chat/sessions')!;
+    expect(JSON.parse(String(post.body))).toEqual({});
+  });
+
+  it.each([
+    ['the page\'s project when the library has it', 'notes', 'notes'],
+    ['the first when the library has no repository of the project\'s name', 'elsewhere', 'library'],
+    ['the first with no project', undefined, 'library'],
+  ])('preselects %s', async (_n, project, selected) => {
+    const { api } = setup({ repos: ['library', 'notes'] });
+    const hook = await mounted(project);
+    await waitFor(() => expect(hook.result.current.repos).toEqual(['library', 'notes']));
+    expect(hook.result.current.repo).toBe(selected);
+    await type(hook, 'Hello');
+    await send(hook);
+    const post = api.requests.find((r) => r.method === 'POST' && r.path === '/api/chat/sessions')!;
+    expect(JSON.parse(String(post.body))).toEqual({ repo: selected });
+  });
+
+  it('keeps the person\'s choice over the project', async () => {
+    setup({ repos: ['library', 'notes'] });
+    const hook = await mounted('notes');
+    await waitFor(() => expect(hook.result.current.repo).toBe('notes'));
+    act(() => hook.result.current.setRepo('library'));
+    expect(hook.result.current.repo).toBe('library');
+  });
+});
+
+describe('the end of a chat (REQ-06)', () => {
+  it('keeps the messages and the unsent text when the stream shows the chat ended, and the next "Send" starts a new chat', async () => {
+    const { chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'first');
+    await send(hook);
+    const session = [...chat.sessions.values()][0];
+    chat.emit(session.sessionId, { type: 'text', text: 'a reply' });
+    await waitFor(() => expect(hook.result.current.transcript.entries).toHaveLength(2));
+    await type(hook, 'unsent');
+    chat.vanish(session.sessionId);
+    chat.reconnect();
+    await waitFor(() => expect(hook.result.current.endedNote).toBe(CHAT_ENDED));
+    expect(hook.result.current.open).toBeNull();
+    expect(hook.result.current.transcript.entries.map((e) => e.kind)).toEqual(['user', 'assistant']);
+    expect(hook.result.current.text).toBe('unsent');
+    await send(hook);
+    expect(chat.sessions.size).toBe(1);
+    const next = [...chat.sessions.values()][0];
+    expect(next.sessionId).not.toBe(session.sessionId);
+    expect(hook.result.current.open?.sessionId).toBe(next.sessionId);
+    expect(hook.result.current.endedNote).toBeNull();
+    await waitFor(() => expect(hook.result.current.transcript.entries).toEqual([{ kind: 'user', id: expect.stringMatching(UUID_FORM), text: 'unsent' }]));
+  });
+
+  it('says the chat ended when a send answers 404 and the list no longer holds it', async () => {
+    const { chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'first');
+    await send(hook);
+    await waitFor(() => expect(hook.result.current.transcript.entries).toHaveLength(1));
+    chat.sessions.clear();
+    await type(hook, 'Hello');
+    await send(hook);
+    await waitFor(() => expect(hook.result.current.endedNote).toBe(CHAT_ENDED));
+    expect(hook.result.current.text).toBe('Hello');
+    expect(hook.result.current.transcript.entries).toHaveLength(1);
+    expect(hook.result.current.sessions).toEqual([]);
+  });
+
+  it('ends the open chat on "End chat", keeps its messages, and removes it from the list', async () => {
+    const { chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'first');
+    await send(hook);
+    const open = hook.result.current.open!;
+    await waitFor(() => expect(hook.result.current.transcript.entries).toHaveLength(1));
+    await act(() => hook.result.current.end(open));
+    expect(chat.sessions.size).toBe(0);
+    expect(hook.result.current.sessions).toEqual([]);
+    expect(hook.result.current.open).toBeNull();
+    expect(hook.result.current.endedNote).toBe(CHAT_ENDED);
+    expect(hook.result.current.transcript.entries).toHaveLength(1);
+  });
+
+  it('going back to the list ends nothing and clears the conversation', async () => {
+    const { chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'first');
+    await send(hook);
+    await waitFor(() => expect(hook.result.current.transcript.entries).toHaveLength(1));
+    act(() => hook.result.current.closeChat());
+    expect(hook.result.current.open).toBeNull();
+    expect(hook.result.current.endedNote).toBeNull();
+    expect(hook.result.current.transcript.entries).toEqual([]);
+    expect(chat.sessions.size).toBe(1);
+    expect(chat.calls.filter((c) => c.startsWith('DELETE'))).toEqual([]);
+  });
+
+  it('refuses a third chat with Core\'s 409, keeping the text and the two live chats', async () => {
+    const { chat } = setup({ limit: 2 });
+    chat.seed();
+    chat.seed();
+    const hook = await mounted();
+    await waitFor(() => expect(hook.result.current.sessions).toHaveLength(2));
+    await type(hook, 'a third');
+    await send(hook);
+    expect(hook.result.current.refusal).toBe('You already have 2 chat sessions; end one first.');
+    expect(hook.result.current.text).toBe('a third');
+    expect(hook.result.current.open).toBeNull();
+    expect(chat.sessions.size).toBe(2);
+    expect(hook.result.current.sessions).toHaveLength(2);
   });
 });
