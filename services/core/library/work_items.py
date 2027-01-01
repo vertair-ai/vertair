@@ -267,7 +267,7 @@ def work_item_body(item, caller) -> dict:
         'links': _links(item),
         'history': [serialize_history(row) for row in history],
         'choices': (None if decision == decision_state.OPEN or item.type == store.APPROVAL_TYPE
-                    else work_item_choices(item.project, item.type)),
+                    else work_item_choices(item.project, item.type, item=item)),
         'tokens': token_totals.item_tokens(item),
         'approval': approval_body(item, caller),
     }
