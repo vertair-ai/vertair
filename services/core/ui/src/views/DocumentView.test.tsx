@@ -5,6 +5,8 @@ import type { DocumentsByStatusList } from '../platform/documentsByStatus';
 import { selectText, docText, caretAt, type as typeText } from '../testing/editor';
 import { parseCommentThreads } from '../comment-threads';
 import type { DocumentStatus } from '../platform/library';
+import type { BuildStart } from '../platform/buildBriefs';
+import { START_LABEL, TOKENS_TEXT } from '../components/StartBuild';
 
 // The overview's activity read (Delivery Monitoring REQ-08) answers no rows here.
 vi.mock('../platform/activity', async (actual) => ({ ...(await actual<typeof import('../platform/activity')>()), readActivity: () => Promise.resolve([]) }));
@@ -769,5 +771,112 @@ describe('Documents opens with the list by status (Documents by Status REQ-11, R
     renderApp('#/documents');
     const list = await screen.findByRole('navigation', { name: 'Documents by status' });
     expect(await within(list).findByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+});
+
+describe('the start of a build on the page of its brief (Reshape Features REQ-16)', () => {
+  const APPROVED = 'git/library/strategy/approved-brief.md';
+  const WAITING = 'git/library/strategy/waiting-brief.md';
+  const SPEC = 'git/library/strategy/spec.md';
+  const OFFERED: BuildStart = {
+    offered: true,
+    missing: null,
+    approval: 'Approved by Vertair Manager.',
+    covers: [
+      { key: 'f1', name: 'First Feature', state: 'planned', status: 'Audited' },
+      { key: 'f2', name: 'Second Feature', state: 'planned', status: 'Audited' },
+    ],
+    task: null,
+  };
+  const WAITS: BuildStart = { ...OFFERED, offered: false, missing: 'This build brief is not approved yet, or its approval is not merged.', approval: null };
+  const files = {
+    [APPROVED]: { bytes: enc('Approved\n'), id: 'b1', status: status({ id: 'b1', documentType: 'Build Brief', status: null }) },
+    [WAITING]: { bytes: enc('Waiting\n'), id: 'b2', status: status({ id: 'b2', documentType: 'Build Brief', status: null }) },
+    [SPEC]: { bytes: enc('Spec\n'), id: 's1', status: status({ id: 's1', documentType: 'Feature Specification', status: 'Audited' }) },
+  };
+  const WORK = [{ id: 'w1', project: 'alpha', type: 'story', display_name: 'Story one', status: 'ready', assignee_user: 'alice', assignee_agent_id: null, priority: 2 }];
+  const answers: Record<string, BuildStart> = { b1: OFFERED, b2: WAITS };
+  const reads = (api: ReturnType<typeof mockApi>, id = 'b1') => api.requests.filter((r) => r.method === 'GET' && r.path === `/api/build-briefs/${id}/start`).length;
+  const start = () => document.querySelector<HTMLElement>('[data-field="start"]');
+  const open = async (ref: string, extra: Parameters<typeof mockApi>[0] = {}, hash = '') => {
+    const api = mockApi({ files, workItems: WORK, buildStart: (id) => answers[id], ...extra });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(ref)}${hash}`);
+    await screen.findByTestId('editor');
+    return { api, user };
+  };
+
+  test('an approved brief shows the list and "Start this build" directly under the document status', async () => {
+    const { api } = await open(APPROVED);
+    const button = await screen.findByRole('button', { name: START_LABEL });
+    const status = screen.getByRole('region', { name: 'Document status' });
+    expect(status.nextElementSibling).toBe(start());
+    expect(start()).toContainElement(button);
+    expect(within(start()!).getByRole('link', { name: 'First Feature' })).toHaveAttribute('href', '#/features?open=f1');
+    expect(reads(api)).toBe(1);
+  });
+
+  test('of an approved brief, a brief that waits and a specification, only the first has the button', async () => {
+    const { user, api } = await open(APPROVED);
+    await screen.findByRole('button', { name: START_LABEL });
+    await showFolders(user);
+    await user.click(screen.getByRole('button', { name: /waiting-brief\.md/ }));
+    expect(await screen.findByText(WAITS.missing!)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: START_LABEL })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /spec\.md/ }));
+    await vi.waitFor(() => expect(docText()).toBe('Spec\n'));
+    await vi.waitFor(() => expect(screen.getByRole('region', { name: 'Document status' }).querySelector('[data-field="status"]')).toHaveTextContent('Audited'));
+    expect(start()).toBeNull();
+    expect(screen.queryByRole('button', { name: START_LABEL })).toBeNull();
+    expect(reads(api, 's1')).toBe(0);
+  });
+
+  test('a document without a record shows no start and reads none', async () => {
+    const { api } = await open(REF, { files: { ...files, [REF]: 'Plain\n' } });
+    expect(screen.queryByRole('region', { name: 'Document status' })).toBeNull();
+    expect(start()).toBeNull();
+    expect(api.requests.some((r) => r.path.startsWith('/api/build-briefs/'))).toBe(false);
+  });
+
+  test('an open confirmation never shows for another brief', async () => {
+    const { user } = await open(APPROVED, { buildStart: () => OFFERED });
+    await user.click(await screen.findByRole('button', { name: START_LABEL }));
+    expect(screen.getByText(TOKENS_TEXT)).toBeInTheDocument();
+    await showFolders(user);
+    await user.click(screen.getByRole('button', { name: /waiting-brief\.md/ }));
+    await vi.waitFor(() => expect(docText()).toBe('Waiting\n'));
+    expect(await screen.findByRole('button', { name: START_LABEL })).toBeInTheDocument();
+    expect(screen.queryByText(TOKENS_TEXT)).toBeNull();
+  });
+
+  test('a set status and a merge read the start again; the open confirmation stays as it was', async () => {
+    const { user, api } = await open(APPROVED);
+    await user.click(await screen.findByRole('button', { name: START_LABEL }));
+    expect(reads(api)).toBe(1);
+    const panel = screen.getByRole('region', { name: 'Document status' });
+    await user.click(within(panel).getByRole('button', { name: 'Set status' }));
+    await vi.waitFor(() => expect(reads(api)).toBe(2));
+    await user.click(within(screen.getByRole('region', { name: 'Merge to main' })).getByRole('button', { name: 'Merge library to main' }));
+    await vi.waitFor(() => expect(reads(api)).toBe(3));
+    expect(screen.getByText(TOKENS_TEXT)).toBeInTheDocument();
+  });
+
+  test('the view becoming active again, when a work item modal over it closes, reads the start again', async () => {
+    const api = mockApi({ files, workItems: WORK, buildStart: (id) => answers[id] });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(APPROVED)}&item=w1`);
+    const dialog = await screen.findByRole('dialog');
+    await vi.waitFor(() => expect(reads(api)).toBe(1));
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await vi.waitFor(() => expect(reads(api)).toBe(2));
+    expect(await screen.findByRole('button', { name: START_LABEL })).toBeInTheDocument();
+  });
+
+  test('a failed read shows its sentence and no button, and the document stays usable', async () => {
+    const { api, user } = await open(APPROVED, { buildStart: () => ({ status: 500, body: { error: 'boom', message: 'The start cannot be read now.' } }) });
+    expect(await within(await vi.waitFor(() => start()!)).findByText('The start cannot be read now.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: START_LABEL })).toBeNull();
+    caretAt('Approved');
+    typeText('!');
+    await user.click(screen.getByRole('button', { name: 'Save document' }));
+    await vi.waitFor(() => expect(api.lastSave(APPROVED)).toBe('Approved!\n'));
   });
 });
