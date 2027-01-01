@@ -54,6 +54,9 @@ fixed number too.
 
 The access rule is that of every library read (``library_view``): a
 signed-in library account, else 401; any method but GET answers 405.
+Both reads name ``read_scope``, so a chat's token may ``GET`` them as the
+chat's person (Chat on Every Page REQ-09). Neither answer depends on the
+reader, and neither is logged.
 """
 
 from __future__ import annotations
@@ -66,7 +69,7 @@ from django.conf import settings
 from django.db.models import Q
 from django.http import JsonResponse
 
-from artifacts.models import FEATURE_TYPE, PRD_TYPE, STATUS_DELIVERED, Artifact, ArtifactSupersession
+from artifacts.models import FEATURE_TYPE, PRD_TYPE, SCOPE_READ, STATUS_DELIVERED, Artifact, ArtifactSupersession
 from workitems import acceptance, parking, registry, token_totals
 from workitems.models import (
     ProjectStatusConfig, WorkItem, WorkItemArtifact, WorkItemLink, WorkItemReleaseDetail,
@@ -576,7 +579,7 @@ def _features_of(project: str) -> tuple[dict, dict]:
     return body, {'reasons': reasons, 'causes': marks['causes'], 'documents': documents, 'gitFailed': not git_ok}
 
 
-@library_view(['GET'])
+@library_view(['GET'], read_scope=SCOPE_READ)
 def list_features(request, caller):
     projects = library_projects()
     asked = request.GET.get('project')
@@ -704,7 +707,7 @@ def _project_of(key: str) -> str | None:
     return parts[0]
 
 
-@library_view(['GET'])
+@library_view(['GET'], read_scope=SCOPE_READ)
 def read_feature(request, caller, key: str):
     project = _project_of(key)
     if project is not None:

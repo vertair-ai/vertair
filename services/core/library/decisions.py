@@ -15,7 +15,12 @@ A person's decision calls through the library API (Decision Card):
 
 Each is authenticated as every library API call is (``library.auth``): a
 person's session holding ``artifacts.change_artifact``, else 401 with
-``login``; an agent token is refused 403 because the views name no scope.
+``login``; an agent token is refused 403 because the views name no agent
+scope. The list and the single read name ``read_scope``: a chat's token may
+``GET`` them as the chat's person (Chat on Every Page REQ-09), ``assignee``
+filters by that person, and the reads are logged as ``caller.actor()``,
+``library-chat:<chat id>``. A ``POST`` to the list, the put, takes the agent
+path of ``library.auth`` and is refused 403 for the token.
 Every refusal made here carries ``error``, a fixed code, and ``message``, a
 sentence for the person: the UI replaces its whole page on a 403 without one.
 
@@ -37,7 +42,7 @@ from django.db import IntegrityError, connection, transaction
 from django.http import JsonResponse
 from django.urls.converters import UUIDConverter
 
-from artifacts.models import SOURCE_GIT, Artifact
+from artifacts.models import SCOPE_READ, SOURCE_GIT, Artifact
 from workitems import readstore, status_vocabulary, store, write_gate
 from workitems.models import (
     DecisionOption, DecisionWorkItem, ProjectStatusConfig, WorkItem, WorkItemArtifactLink, WorkItemComment,
@@ -297,19 +302,19 @@ def _listed(request, caller) -> JsonResponse:
         selection = _selection(request)
     except Refused:
         # REQ-01: each call writes its row, and so does a refused one.
-        readstore.log_access('listDecisions', actor=caller.username)
+        readstore.log_access('listDecisions', actor=caller.actor())
         raise
     rows = decision_state.decisions() if selection.get('state') == 'all' else decision_state.open_decisions()
     if 'project' in selection:
         rows = rows.filter(project=selection['project'])
     if 'assignee' in selection:
-        rows = rows.filter(assignee_user__username=caller.username)
+        rows = rows.filter(assignee_user__username=caller.reader_name)
     items = list(rows.select_related('assignee_user').order_by('created_at', 'id'))
-    readstore.log_access('listDecisions', project=selection.get('project'), actor=caller.username)
+    readstore.log_access('listDecisions', project=selection.get('project'), actor=caller.actor())
     return JsonResponse(_decision_bodies(items), safe=False)
 
 
-@library_view(['GET', 'POST'])
+@library_view(['GET', 'POST'], read_scope=SCOPE_READ)
 def decisions(request, caller):
     try:
         return _listed(request, caller) if request.method == 'GET' else _put(request, caller)
@@ -317,11 +322,11 @@ def decisions(request, caller):
         return refusal.response
 
 
-@library_view(['GET'])
+@library_view(['GET'], read_scope=SCOPE_READ)
 def decision(request, caller, decision_id):
     body = _decision_body(decision_id)
     readstore.log_access('getDecision', work_item_id=decision_id, project=body and body['project'],
-                         actor=caller.username)
+                         actor=caller.actor())
     return _not_a_decision().response if body is None else JsonResponse(body)
 
 
