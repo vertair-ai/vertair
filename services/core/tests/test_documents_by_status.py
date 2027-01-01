@@ -367,6 +367,33 @@ def test_req08_a_document_leaves_when_its_item_is_closed(library):
     assert body(alice)['attention'] == []
 
 
+def record_tasks_of(deciding: WorkItem) -> list:
+    return list(WorkItemLink.objects.filter(to_work_item=deciding, link_type=store.RECORDS_LINK_TYPE)
+                .values_list('from_work_item_id', flat=True))
+
+
+def test_status_req07_a_document_of_a_decision_that_went_back_is_absent_and_returns_with_the_new_one(library):
+    alice = person('alice')
+    deciding = decision('alice', library['question'], status='needs-clarification')
+    # The record task of ``decision`` is at ``ready``: the answer was taken.
+    assert body(alice)['attention'] == []
+
+    again = decision('alice', library['question'])
+
+    entry, = body(alice)['attention']
+    assert entry['document']['id'] == str(library['question'].id)
+    assert [(i['kind'], i['id']) for i in entry['items']] == [('decision', str(again.id))]
+    assert str(deciding.id) not in {i['id'] for i in entry['items']}
+
+
+def test_status_req07_a_decision_set_to_needs_clarification_by_hand_keeps_its_document(library):
+    alice = person('alice')
+    deciding = decision('alice', library['question'], status='needs-clarification')
+    WorkItem.objects.filter(id__in=record_tasks_of(deciding)).update(status='proposed')
+    entry, = body(alice)['attention']
+    assert [(i['kind'], i['id']) for i in entry['items']] == [('decision', str(deciding.id))]
+
+
 def test_req08_an_approval_closed_by_a_status_change_leaves(library):
     alice = person('alice')
     approval('alice', library['brief'], status='cancelled')

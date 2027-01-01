@@ -985,3 +985,126 @@ def test_documents_req09_a_failure_at_the_second_artifact_link_leaves_no_work_it
     assert len(calls) == 2
     assert all_counts() == (0, 0, 0)
     assert not WorkItem.all_objects.filter(pk=body['id']).exists()
+
+
+# ------------------------------------------------- Decision Status REQ-01
+
+def test_status_req01_a_put_stores_the_marks_on_the_decision_and_not_on_its_record_task(lib, pm_agents):
+    alice, session = person(), manager()
+    decision = put_decision(session, settlesNothing=[4, 3])
+
+    item = WorkItem.objects.get(pk=decision)
+    [task] = WorkItem.objects.exclude(pk=decision)
+    assert (item.settles_nothing, task.settles_nothing) == ([4, 3], None)
+    assert read_decision(alice, decision)['settlesNothing'] == [4, 3]
+    [entry] = listed(alice)
+    assert entry['settlesNothing'] == [4, 3]
+
+
+def test_status_req01_a_put_without_the_key_leaves_the_column_empty(lib, pm_agents):
+    alice, session = person(), manager()
+    decision = put_decision(session)
+    assert WorkItem.objects.get(pk=decision).settles_nothing is None
+    assert read_decision(alice, decision)['settlesNothing'] is None
+
+
+def test_status_req01_twenty_marks_and_a_very_large_number_are_stored(lib, pm_agents):
+    person()
+    session = manager()
+    twenty = list(range(1, 21))
+    assert WorkItem.objects.get(pk=put_decision(session, settlesNothing=twenty)).settles_nothing == twenty
+    large = [10 ** 30]
+    assert WorkItem.objects.get(pk=put_decision(session, settlesNothing=large)).settles_nothing == large
+
+
+REFUSED_MARKS = [
+    pytest.param([], id='empty'),
+    pytest.param(list(range(1, 22)), id='21 numbers'),
+    pytest.param([0], id='zero'),
+    pytest.param([2, -1], id='below zero'),
+    pytest.param([True], id='true'),
+    pytest.param([3, 3], id='twice'),
+]
+
+
+@pytest.mark.parametrize('marks', [
+    *REFUSED_MARKS,
+    pytest.param(None, id='null'),
+    pytest.param(3, id='a number'),
+    pytest.param('3,4', id='text'),
+    pytest.param([1.5], id='a fraction'),
+    pytest.param(['3'], id='a number as text'),
+])
+def test_status_req01_a_refused_list_answers_400_and_writes_nothing(lib, pm_agents, marks):
+    person()
+    session = manager()
+    body = put_body(settlesNothing=marks)
+    refused(put(session, body), 400, 'INVALID_REQUEST')
+    assert counts() == (0, 0)
+
+
+@pytest.mark.parametrize('marks', REFUSED_MARKS)
+def test_status_req01_the_store_refuses_the_same_lists_before_any_row_is_written(lib, marks):
+    with pytest.raises(store.ValidationError):
+        store.check_settles_nothing(marks)
+    with pytest.raises(store.ValidationError):
+        new_item(settlesNothing=marks)
+    assert WorkItem.all_objects.count() == 0
+
+
+def test_status_req01_the_command_create_stores_the_marks_and_a_missing_key_none(lib):
+    assert store.check_settles_nothing([3, 4]) == [3, 4]
+    marked, unmarked = new_item(settlesNothing=[3, 4]), new_item()
+    assert WorkItem.objects.get(pk=marked).settles_nothing == [3, 4]
+    assert WorkItem.objects.get(pk=unmarked).settles_nothing is None
+
+
+def test_status_req01_a_repeat_compares_the_marks_as_a_set(lib, pm_agents):
+    person()
+    session = manager()
+    body = put_body(settlesNothing=[3, 4])
+    first = put(session, body)
+    before = counts()
+
+    again = put(session, {**body, 'settlesNothing': [4, 3]})
+
+    assert (first.status_code, again.status_code) == (201, 200)
+    assert again.json() == first.json()
+    assert counts() == before
+
+
+@pytest.mark.parametrize('first, second', [
+    pytest.param([3, 4], [3], id='other marks'),
+    pytest.param([3, 4], ..., id='no marks after marks'),
+    pytest.param(..., [3], id='marks after no marks'),
+])
+def test_status_req01_the_same_id_with_other_marks_answers_409(lib, pm_agents, first, second):
+    person()
+    session = manager()
+    body = put_body(settlesNothing=first)
+    assert put(session, body).status_code == 201
+    before = counts()
+    refused(put(session, put_body(id=body['id'], settlesNothing=second)), 409, 'DECISION_EXISTS')
+    assert counts() == before
+
+
+def test_status_req01_a_repeat_without_marks_of_a_put_without_marks_answers_200(lib, pm_agents):
+    person()
+    session = manager()
+    body = put_body()
+    assert put(session, body).status_code == 201
+    assert put(session, body).status_code == 200
+
+
+@pytest.mark.parametrize('later_marks', [pytest.param(..., id='none'), pytest.param([1], id='its own')])
+def test_status_req01_a_put_again_has_only_its_own_marks(lib, pm_agents, later_marks):
+    alice, session = person(), manager()
+    earlier = put_decision(session, settlesNothing=[3, 4])
+    store.append_comment(earlier, 'alice', '2')
+
+    later = put_decision(session, rePresents=earlier, settlesNothing=later_marks)
+
+    expected = None if later_marks is ... else later_marks
+    assert WorkItem.objects.get(pk=later).settles_nothing == expected
+    assert read_decision(alice, later)['settlesNothing'] == expected
+    assert WorkItem.objects.get(pk=earlier).settles_nothing == [3, 4]
