@@ -417,14 +417,15 @@ def test_req19_a_path_with_a_space_and_one_outside_ascii_are_listed_as_written(l
     _imported(lib)
     (lib.tree / 'strategy' / 'with space.md').write_bytes(b'space\n')
     (lib.tree / 'strategy' / 'caf\u00e9.md').write_bytes(b'accent\n')
-    documents, unmerged = _unmerged_documents(person())
+    client = person()
+    documents, unmerged = _unmerged_documents(client)
     assert documents == [
         {'path': git_ref('strategy/caf\u00e9.md'), 'change': 'added'},
         {'path': git_ref('strategy/with space.md'), 'change': 'added'},
     ]
     assert unmerged == 2
     # Each path is the ref the tree gives the same file, so it opens it.
-    entries = _entries(person())
+    entries = _entries(client)
     assert {d['path'] for d in documents} <= set(entries)
 
 
