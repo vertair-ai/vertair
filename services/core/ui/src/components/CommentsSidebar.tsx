@@ -10,6 +10,7 @@ import {
   AlertDialogTitle,
 } from './ui/alert-dialog';
 import { preview, relativeTime, type ThreadItem } from './threads';
+import { useOpenQuestion } from '../chat/openQuestion';
 
 function Badge({ status }: { status: 'open' | 'resolved' }) {
   return (
@@ -160,6 +161,9 @@ function EditBox({ initial, onCancel, onSave }: { initial: string; onCancel: () 
 }
 
 function DeleteDialog({ item, onChoose }: { item: ThreadItem; onChoose: (confirmed: boolean) => void }) {
+  // A blocking question while it is mounted (Chat on every page, REQ-01). Its dialog is drawn outside the view, so it
+  // counts whether the view is active or not.
+  useOpenQuestion(true);
   const { thread } = item;
   const label = thread.anchor !== undefined && thread.anchor !== '' ? `\u201c${preview(thread.anchor)}\u201d` : thread.messages[0] ? `\u201c${preview(thread.messages[0].body)}\u201d` : 'this thread';
   return (

@@ -7,6 +7,7 @@ import { CommentsSidebar } from '../components/CommentsSidebar';
 import { UnsavedChangesDialog, type UnsavedChoice } from '../components/UnsavedChangesDialog';
 import { ConflictDialog, type ConflictChoice } from '../components/ConflictDialog';
 import { ChatPanel } from '../chat/ChatPanel';
+import { useOpenQuestion } from '../chat/openQuestion';
 import { FolderSidebar } from '../components/FolderSidebar';
 import { StatusPanel } from '../components/StatusPanel';
 import { StartBuild } from '../components/StartBuild';
@@ -173,6 +174,9 @@ export function DocumentView({
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [asking, setAsking] = useState<{ name: string; resolve: (c: UnsavedChoice) => void } | null>(null);
   const [conflict, setConflict] = useState<{ name: string; resolve: (c: ConflictChoice) => void } | null>(null);
+  // Its two dialogs are blocking questions, drawn inside the view. The view stays mounted in a hidden element on another
+  // page, so they count only while it is active (Chat on every page, REQ-01).
+  useOpenQuestion(active && (asking !== null || conflict !== null));
   const editor = useRef<EditorHandle>(null);
   const threads = useMemo(() => (meta === null ? [] : listThreads(text)), [meta, text]);
   // A thread a person writes carries the session's username as its author (REQ-15).
