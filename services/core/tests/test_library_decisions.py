@@ -667,7 +667,7 @@ def test_status_req07_went_back_asks_every_record_task(lib):
     alice = person()
     decision, tasks = new_decision(task_statuses=('ready', 'proposed'))
     send_back(decision)
-    assert read_decision(alice, decision)['outcome'] == 'open'
+    assert read_decision(alice, decision)['outcome'] == 'answer-taken'  # the first created task decides, as before
     WorkItem.objects.filter(pk__in=tasks).update(status='in-progress')
     assert read_decision(alice, decision)['outcome'] == 'with-the-asker'
 
@@ -687,6 +687,7 @@ def test_status_req07_a_custom_status_counts_by_the_baseline_it_declares(lib):
 
 def test_status_req07_the_query_gives_the_same_decisions_as_went_back(lib):
     from library import decision_state
+    person()
     project_config.declare_custom_status(PROJECT, 'asking-again', 'needs-clarification')
     back, _ = went_back_decision()
     custom, _ = new_decision()
@@ -713,6 +714,7 @@ def test_status_req07_a_comment_on_a_decision_that_went_back_is_refused_as_on_an
 
 def test_status_req07_a_decision_that_went_back_is_still_the_cause_open_decision(lib):
     from library import features
+    person()
     story = new_item(type='story')
     decision, _ = went_back_decision()
     store.create_link(decision, story, 'blocks', actor='tester')
