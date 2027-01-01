@@ -10,12 +10,13 @@ const NO_REPLY = 'No reply arrived, so the decision may not have been closed. Re
 
 /**
  * Whether `username` may close `decision` with "Mark done" (REQ-06 of the affects brief): the person is its User
- * Assignee, it is open, and it has a record, or an answer that a later decision re-presents, or an own answer, or an
+ * Assignee, it is open, it did not go back to the asker (Decision Status REQ-09), and it has a record, or an answer that a later decision re-presents, or an own answer, or an
  * answer that names an option other than Need more info. The answer is read as the card reads it (Decision Card
  * REQ-07), so an answer that names Need more info or no option gives no control. The card and the list both ask this.
  * `options` saves a second read of the table where the caller already has it.
  */
 export function canMarkDone(decision: Decision, username: string, closed: boolean, options?: Option[] | null): boolean {
+  if (decision.outcome === 'with-the-asker') return false;
   if (closed || decision.assignee_user !== username) return false;
   if (decision.record !== null) return true;
   const { answer } = decision;
