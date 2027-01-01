@@ -1589,7 +1589,9 @@ A status that a person, an agent or an audit sets later stays.
 
 ## Chatting about a page
 
-The **Chat** button is at the lower right of every page. It opens a panel in which you talk with an agent. Opening the panel costs nothing. Your first message starts the chat, and each message starts one paid turn. **Stop** ends the current turn. **End chat** ends the chat. Closing the panel ends nothing. You can have two live chats. A chat ends by itself about 15 minutes after you close Vertair in the browser.
+The **Chat** button is at the lower right of every page. It opens a panel in which you talk with an agent. Opening the panel costs nothing. Your first message starts the chat, and each message starts one paid turn. **Stop** ends the current turn. **End chat** ends the chat. Closing the panel ends nothing. You can have two live chats. A chat ends by itself about 15 minutes after you close Vertair in the browser. A live chat that is not open in any panel ends after the same time.
+
+Each message tells the agent which page you are on: the name of the page, its address, and the id and the title of what is open. It never sends the page itself. The line "About:" shows this, and **Remove** leaves it out of your next message. The agent can read the work items, features, decisions, approvals and search results that you can read. It cannot change them.
 
 ---
 
