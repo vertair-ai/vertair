@@ -187,3 +187,13 @@ def files_under(root: Path) -> list:
         for dirpath, _dirnames, filenames in os.walk(root)
         for name in filenames
     )
+
+
+def without_status(artifact):
+    """Makes ``artifact`` a document from before the rule that a new
+    specification starts as Draft: no status and no status history."""
+    from artifacts.models import Artifact, ArtifactStatusChange
+    ArtifactStatusChange.objects.filter(artifact_id=artifact.pk).delete()
+    Artifact.objects.filter(pk=artifact.pk).update(status=None)
+    artifact.refresh_from_db()
+    return artifact

@@ -27,7 +27,7 @@ from artifacts import events, in_progress
 from artifacts.definition_steps import STEP_NAMESPACE, step_items
 from artifacts.models import Artifact, ArtifactSupersession, apply_metadata
 from library.management.commands import library_reconcile
-from tests.artifacts_support import admin_client
+from tests.artifacts_support import admin_client, without_status
 from tests.test_library_access_support import AGENT, issue, record, register, status_call, typed_as, write_incoming
 from tests.test_library_app_git import _host_commit
 from tests.test_library_app_support import (  # noqa: F401 - lib and committed_lib are fixtures
@@ -49,7 +49,8 @@ FILES = {'brief.md': b'# Brief\n', 'a.md': b'# A\n', 'b.md': b'# B\n', 'prd.md':
 @pytest.fixture
 def world(lib):  # noqa: F811
     """A library with a brief, two feature specifications, a PRD and an
-    untyped file, all registered and typed through Core's status call."""
+    untyped file, all registered and typed through Core's status call. The
+    specifications have no status, as those from before the Draft rule."""
     return _world(lib)
 
 
@@ -59,6 +60,7 @@ def _world(lib):  # noqa: F811
     docs = {name: record_for(f'strategy/{name}') for name in ('brief.md', 'a.md', 'b.md', 'prd.md', 'plain.md')}
     for name, type_name in (('brief.md', BRIEF), ('a.md', FEATURE), ('b.md', FEATURE), ('prd.md', PRD)):
         assert status_call(docs[name].id, typed_as(type_name), client=admin).status_code == 200
+        without_status(docs[name])
     lib.docs = docs
     return lib
 

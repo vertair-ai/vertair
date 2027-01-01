@@ -398,7 +398,7 @@ def test_req05_a_person_changes_the_link_through_the_library_route_without_a_sta
     assert response.status_code == 200, response.content
     body = response.json()
     assert body['governingPrd'] == str(world.other_prd.id)
-    assert body['status'] is None
+    assert body['status'] == 'Draft'
     last = body['governingPrdHistory'][-1]
     assert (last['previousPrd'], last['newPrd'], last['actor']) == (
         str(world.prd.id), str(world.other_prd.id), 'alice')
