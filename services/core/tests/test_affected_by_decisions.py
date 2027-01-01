@@ -291,10 +291,14 @@ def test_req08_the_full_serializer_does_not_add_the_key(alice):
 
 def test_req08_no_workitems_module_imports_the_decision_modules_when_it_loads():
     """``library.decisions`` and ``library.decision_affects`` import
-    ``workitems``, so ``workitems`` imports them only inside a function."""
+    ``workitems``, so ``workitems`` imports them only inside a function. A
+    management command loads only when it runs, after every app, so it may
+    import them at its head."""
     root = Path(__file__).resolve().parents[1] / 'workitems'
     offenders = []
     for path in root.rglob('*.py'):
+        if path.is_relative_to(root / 'management' / 'commands'):
+            continue
         for node in ast.parse(path.read_text()).body:
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]

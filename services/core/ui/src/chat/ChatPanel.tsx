@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import type { Entry } from './transcript';
 import type { ChatSession } from './api';
 import type { Chat } from './useChat';
@@ -73,8 +73,11 @@ function EntryLine({ entry, onDrawn }: { entry: Entry; onDrawn: () => void }) {
  * and the box is then for a new chat. A message Core did not accept stays in the box, with Core's reason beside it.
  *
  * The message box carries `data-chat-focus`, or the list's first control when the list shows before it.
+ *
+ * It fills the frame of `ChatDock`, whose header names it. `onLink` runs when the person follows a link in the
+ * conversation to a page of Vertair, before the address changes, so that the caller can close the panel on a phone.
  */
-export function ChatPanel({ chat }: { chat: Chat }) {
+export function ChatPanel({ chat, onLink }: { chat: Chat; onLink?: () => void }) {
   const { open, transcript, sending, sendOutcome } = chat;
   const openId = open?.sessionId ?? null;
   const log = useRef<HTMLDivElement>(null);
@@ -115,6 +118,13 @@ export function ChatPanel({ chat }: { chat: Chat }) {
   }, []);
   useEffect(() => scrollToEnd(), [transcript, scrollToEnd]);
 
+  // A link to a page of Vertair changes the address in this window; a link to another site opens in a new tab.
+  function onLogClick(e: MouseEvent<HTMLDivElement>) {
+    const link = (e.target as Element | null)?.closest?.('a[href]');
+    if (link === null || link === undefined || link.getAttribute('target') === '_blank') return;
+    onLink?.();
+  }
+
   function send(e: FormEvent) {
     e.preventDefault();
     void chat.send();
@@ -149,9 +159,8 @@ export function ChatPanel({ chat }: { chat: Chat }) {
   // An open chat's conversation, or an ended chat's, which keeps its messages.
   const logShown = open !== null || (chat.endedNote !== null && transcript.entries.length > 0);
   return (
-    <section ref={panel} aria-label="Chat" className="flex max-h-[55%] min-h-[220px] min-w-0 shrink-0 flex-col gap-2 border-t border-border bg-background p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="score-subheading m-0 flex-1">Chat</h2>
+    <section ref={panel} aria-label="Chat" className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 bg-background p-3">
+      <div className="flex flex-wrap items-center justify-end gap-2 empty:hidden">
         {open === null && chat.repos.length > 1 && (
           <label className="flex min-w-0 items-center gap-1">
             <span className="sr-only">Repository</span>
@@ -164,7 +173,7 @@ export function ChatPanel({ chat }: { chat: Chat }) {
         )}
         {open !== null && (
           <>
-            <span className="score-ui min-w-0 truncate text-muted-foreground" title={open.startedAt}>
+            <span className="score-ui min-w-0 flex-1 truncate text-muted-foreground" title={open.startedAt}>
               {open.repo}
             </span>
             <button type="button" className={button} onClick={showList}>
@@ -188,7 +197,7 @@ export function ChatPanel({ chat }: { chat: Chat }) {
       )}
       {listShown && <ChatList sessions={chat.sessions!} onOpen={openChat} onEnd={end} focusMark />}
       {logShown && (
-        <div ref={log} role="log" aria-label="Conversation" aria-live="polite" className="score-ui min-h-[80px] flex-1 overflow-auto rounded-control border border-border">
+        <div ref={log} role="log" onClick={onLogClick} aria-label="Conversation" aria-live="polite" className="score-ui min-h-[80px] flex-1 overflow-auto rounded-control border border-border">
           {transcript.entries.map((entry, i) => (
             <EntryLine key={i} entry={entry} onDrawn={scrollToEnd} />
           ))}

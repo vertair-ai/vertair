@@ -1,6 +1,7 @@
 """
-Work-item paths REQ-01, REQ-03, REQ-04, REQ-05, REQ-06, REQ-07 and REQ-12:
-the table of moves in `workitems/moves.py` and its functions.
+Work-item paths REQ-01, REQ-03, REQ-04, REQ-05, REQ-06, REQ-07, REQ-11 and
+REQ-12: the table of moves in `workitems/moves.py`, its functions, the check
+at the start and the fingerprints of the conditions.
 
 The expected table below is typed a second time from the specification and
 is never read from the module. Nothing in Core calls the table yet, so these
@@ -12,8 +13,11 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured
 
-from workitems import moves, status_vocabulary, write_gate
+from tests import work_item_move_fingerprints as fingerprints
+from workitems import acceptance, moves, status_vocabulary, write_gate
 
 KIND_LETTERS = {'S': 'story', 'P': 'part', 'T': 'task', 'R': 'release', 'D': 'decision', 'A': 'approval'}
 ALL = 'SPTRDA'
@@ -342,3 +346,128 @@ def test_full_sentence_names_every_kind_and_group():
     assert moves.full_sentence(row('split-off')).startswith(
         'Vertair itself moves a part of a story, a task or a bug '
         'from "proposed" or "waiting-on-dependency" to "ready". ')
+
+
+# REQ-06 — the check at the start
+
+def replaced(move_id, **changes):
+    """The table with the row `move_id` changed."""
+    return tuple(dataclasses.replace(move, **changes) if move.id == move_id else move for move in moves.MOVES)
+
+
+def refusal(start=moves.check_table) -> str:
+    with pytest.raises(ImproperlyConfigured) as raised:
+        start()
+    return str(raised.value)
+
+
+def start_of_core():
+    apps.get_app_config('workitems').ready()
+
+
+def test_the_shipped_table_passes_the_check():
+    assert moves.check_table() is None
+    start_of_core()
+
+
+def test_a_row_with_an_unknown_condition_stops_the_start_of_core(monkeypatch):
+    monkeypatch.setattr(moves, 'MOVES', replaced('work-started', conditions=('no-such-condition',)))
+    text = refusal(start_of_core)
+    assert 'work-started' in text
+    assert 'no-such-condition' in text
+
+
+def test_a_condition_whose_function_is_taken_away_stops_the_start_of_core(monkeypatch):
+    monkeypatch.delattr(acceptance, 'done_refusal')
+    text = refusal(start_of_core)
+    assert 'hand-story' in text
+    assert 'accepted-by-person' in text
+    assert 'workitems.acceptance.done_refusal' in text
+
+
+def test_a_condition_whose_module_cannot_be_imported_stops_the_check(monkeypatch):
+    monkeypatch.setattr(moves, 'CONDITIONS', moves.CONDITIONS + (
+        moves.Condition('no-module', ('workitems.no_such_module.refusal',), 'Nothing.'),))
+    monkeypatch.setattr(moves, 'MOVES', replaced('work-started', conditions=('no-module',)))
+    text = refusal()
+    assert 'work-started' in text
+    assert 'no-module' in text
+    assert 'workitems.no_such_module' in text
+
+
+def test_a_repeated_id_stops_the_check(monkeypatch):
+    monkeypatch.setattr(moves, 'MOVES', moves.MOVES + (dataclasses.replace(row('hand-task')),))
+    assert '"hand-task"' in refusal()
+
+
+@pytest.mark.parametrize('changes, value', [
+    ({'kinds': ('task', 'epic')}, 'epic'),
+    ({'leaves': ('ready', 'testing')}, 'testing'),
+    ({'leaves': 'every status'}, 'every status'),
+    ({'leaves': moves.ANY_STATUS, 'leaves_out': ('testing',)}, 'testing'),
+    ({'to': 'testing'}, 'testing'),
+    ({'maker': 'product-owner'}, 'product-owner'),
+    ({'conditions': ('blockers-done', 'no-such-condition')}, 'no-such-condition'),
+    ({'kind_conditions': {'task': ('no-such-condition',)}}, 'no-such-condition'),
+    ({'kind_conditions': {'epic': ('story-fields',)}}, 'epic'),
+])
+def test_each_fault_of_a_row_stops_the_check(monkeypatch, changes, value):
+    monkeypatch.setattr(moves, 'MOVES', replaced('work-started', **changes))
+    text = refusal()
+    assert '"work-started"' in text
+    assert f'"{value}"' in text
+
+
+# REQ-11 — a changed condition
+
+def rows_naming(name) -> list:
+    return [move for move in moves.MOVES
+            if name in move.conditions or any(name in extra for extra in move.kind_conditions.values())]
+
+
+def stale_fingerprints(values) -> list:
+    """One message for each function of each condition whose code no longer
+    has its value in `values`."""
+    messages = []
+    for condition in moves.CONDITIONS:
+        for dotted in condition.functions:
+            present = fingerprints.fingerprint(dotted)
+            if values.get(dotted) == present:
+                continue
+            lines = [f'The code of {dotted}, a function of the condition "{condition.name}", changed.',
+                     f'The condition says: {condition.sentence}',
+                     'The rows that name it say:']
+            lines += [f'  {move.id}: {moves.full_sentence(move)}' for move in rows_naming(condition.name)]
+            lines += ['Read these sentences, correct them where needed, and renew the values with:',
+                      f'  {fingerprints.COMMAND}']
+            messages.append('\n'.join(lines))
+    return messages
+
+
+def test_the_code_of_every_condition_has_its_fingerprint():
+    messages = stale_fingerprints(fingerprints.FINGERPRINTS)
+    assert not messages, '\n\n'.join(messages)
+
+
+def test_every_function_of_a_condition_has_a_fingerprint_and_no_other():
+    assert set(fingerprints.FINGERPRINTS) == set(fingerprints.functions(moves.CONDITIONS))
+
+
+def test_a_changed_fingerprint_names_the_sentences_and_the_command():
+    values = dict(fingerprints.FINGERPRINTS, **{'workitems.acceptance.done_refusal': '0' * 64})
+    messages = stale_fingerprints(values)
+    assert len(messages) == 1
+    message = messages[0]
+    by_name = {condition.name: condition for condition in moves.CONDITIONS}
+    assert 'workitems.acceptance.done_refusal' in message
+    assert by_name['accepted-by-person'].sentence in message
+    assert row('hand-story').sentence in message
+    assert row('check-finished').sentence in message
+    assert fingerprints.COMMAND in message
+
+
+def test_the_fingerprint_of_a_missing_function_raises():
+    with pytest.raises(LookupError):
+        fingerprints.fingerprint('workitems.acceptance.no_such_function')
+    with pytest.raises(LookupError):
+        fingerprints.fingerprint('workitems.no_such_module.done_refusal')
