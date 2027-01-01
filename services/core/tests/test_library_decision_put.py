@@ -23,7 +23,7 @@ from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
 from tests.test_library_approvals import import_into
 from tests.test_library_decisions import listed, read_decision
-from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status, status_of
+from tests.test_library_work_item import PROJECT, new_decision, new_item, person, status_of
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 from tests.test_v82_audit_story_support import ADJUDICATING, BARE_PROJECT, DRAFTING, configure_pm_agents
 from workitems import project_config, registry, store, write_gate
@@ -627,7 +627,7 @@ def test_affects_req02_a_decision_put_again_hands_the_blocking_of_the_item_to_th
     assert counts() == before
 
     with pytest.raises(store.ValidationError):
-        set_status(earlier, 'done')
+        store.transition_status(earlier, 'done', actor='tester')
     assert status_of(earlier) == 'cancelled'
     assert status_of(target) == 'waiting-on-dependency'
     store.transition_status(body['id'], 'done', actor='tester', origin=write_gate.Origins.ADMIN_UI)
@@ -693,7 +693,7 @@ def test_affects_req02_the_close_of_the_earlier_decision_is_refused_and_the_new_
     assert first_close.json()['answer']['body'] == '2. Need more info'
     assert first_close.json() == read_decision(alice, earlier)
     with pytest.raises(store.ValidationError):
-        set_status(earlier, 'done')
+        store.transition_status(earlier, 'done', actor='tester')
     assert status_of(earlier) == 'cancelled'
     assert open_blockers(target) == [later]
     assert status_of(target) == 'ready'

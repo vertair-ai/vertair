@@ -1361,9 +1361,9 @@ The card of the earlier decision keeps the link **Open the newer decision**. It 
 
 ### Mark done
 
-After an answer that closes the decision, Vertair writes the record of the answer and then closes the decision itself. The held work then goes on.
+After an answer that closes the decision, Vertair writes the record of the answer and closes the decision in the same step. No agent can close a decision. The held work then goes on.
 The assignee can close it earlier with **Mark done**. There is no confirmation step. The record is still written afterwards, and a second close changes nothing.
-When the task that writes the record stops, the card says **Recording has stopped**, and the decision keeps your answer and stays open. The held work waits until that task closes the decision, or until the assignee presses **Mark done**.
+When the task that writes the record stops, the card says **Recording has stopped**, and the decision keeps your answer and stays open. The held work waits until that task is started again and its record is stored, or until the assignee presses **Mark done**.
 Once it is closed, the agent that continues an affected item gets the decision and its answer in its prompt.
 This holds for **Blocks** and for **Relates to**. The answer to a decision that is still open reaches no agent.
 

@@ -1823,14 +1823,16 @@ const DECISION_RECORD_FIELDS = [
 // PM Agents REQ-15: the agent's decision record reaches Core as the
 // `recordDecision` command, with `<agentId>:<sessionId>` as actor. Core
 // validates the record and is idempotent on its caller-supplied id; a
-// malformed one is dead-lettered by Core.
+// malformed one is dead-lettered by Core. `recordTaskId` is the calling task,
+// never a field of the agent's record: Core closes the decision that this
+// task's `records` link names, with the record (Decision Status REQ-05).
 async function handleRecordDecision(data, { workItemId, pmActor, ctx }) {
   const record = data.record;
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
     await reportMissingFields(workItemId, 'record_decision', ['a record object'], [], ctx);
     return null;
   }
-  const command = { command: 'recordDecision', actor: pmActor };
+  const command = { command: 'recordDecision', actor: pmActor, recordTaskId: workItemId };
   for (const field of DECISION_RECORD_FIELDS) {
     if (record[field] !== undefined) command[field] = record[field];
   }
@@ -1849,15 +1851,14 @@ async function recordsLinkTarget(workItemId) {
 }
 
 // PM Agents REQ-17: a comment on the open decision this record task's
-// `records` link names, and, with `close`, its move to `done`, both with
-// `<agentId>:<sessionId>` as actor. A failed read raises, so the entry is
+// `records` link names, and, with `sendBack`, its way back to the asker, both
+// with `<agentId>:<sessionId>` as actor. No message closes a decision. A failed read raises, so the entry is
 // redelivered.
 async function handleUpdateOpenDecision(data, body, { workItemId, pmActor, ctx }) {
   const missing = [];
   if (!nonEmpty(body)) missing.push('the comment text');
-  if (data.close !== undefined && typeof data.close !== 'boolean') missing.push('a close flag of true or false');
   if (data.sendBack !== undefined && typeof data.sendBack !== 'boolean') missing.push('a sendBack flag of true or false');
-  if (data.close === true && data.sendBack === true) missing.push('one of close and sendBack, not both');
+  if (data.close !== undefined) missing.push('a message without close: Core closes the decision when it stores the record');
   const target = missing.length > 0 ? null : await recordsLinkTarget(workItemId);
   if (missing.length === 0 && !target) missing.push('a "records" link from this task to an open decision');
   if (missing.length > 0) {
@@ -1865,11 +1866,6 @@ async function handleUpdateOpenDecision(data, body, { workItemId, pmActor, ctx }
     return null;
   }
   await postComment(target, ctx, pmActor, `[${pmActor}] ${body}\nTicket: ${target}`, null);
-  if (data.close === true) {
-    await canonicalWorkItems.publishCommand(ctx.projectName, {
-      command: 'transitionStatus', actor: pmActor, workItemId: target, status: 'done',
-    }, { dedupeKey: `${ctx.messageId}:close-open-decision` });
-  }
   // Decision Status REQ-04: an answer that settles nothing sends the decision
   // back to the asker. `expectedStatus` leaves a decision that moved meanwhile.
   const sentBack = data.sendBack === true;
@@ -1881,10 +1877,9 @@ async function handleUpdateOpenDecision(data, body, { workItemId, pmActor, ctx }
   }
   console.log(
     `[gateway] update_open_decision from ${workItemId}: commented on ${target}` +
-    (data.close === true ? ' and closed it' : '') +
     (sentBack ? ' and sent it back to the asker' : '')
   );
-  const result = { openDecisionId: target, closed: data.close === true };
+  const result = { openDecisionId: target };
   if (sentBack) result.sentBack = true;
   return result;
 }

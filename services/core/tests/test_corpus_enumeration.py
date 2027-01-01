@@ -19,7 +19,7 @@ from django.db import connection
 from django.test import Client
 
 from artifacts.models import Artifact, ArtifactAccessLog
-from workitems import store
+from workitems import store, write_gate
 from workitems.models import (
     AccessLog, OutboxEvent, WorkItem, WorkItemArtifact, WorkItemArtifactLink, WorkItemComment, WorkItemLink,
     WorkItemSpecificationLink,
@@ -162,7 +162,7 @@ def test_affects_req08_an_item_with_an_answered_closed_decision_keeps_its_record
     store.create_link(task.id, decision.id, 'records')
     store.create_link(decision.id, affected.id, 'blocks')
     store.append_comment(decision.id, 'decider', '1. keep it')
-    store.transition_status(decision.id, 'done')
+    store.transition_status(decision.id, 'done', origin=write_gate.Origins.ADMIN_UI)
 
     full = read(f'/work-items/{affected.id}', full='true')
     assert [entry['id'] for entry in full['affectedByDecisions']] == [str(decision.id)]

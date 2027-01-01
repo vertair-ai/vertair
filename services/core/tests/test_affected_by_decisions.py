@@ -41,21 +41,18 @@ def affected(item_id: str) -> list[dict]:
 
 
 def closed_decision(item_id: str | None, *, link='blocks', answer='2. fits the budget', close='done',
-                    description=None, origin=None) -> str:
+                    description=None) -> str:
     """A decision that affects ``item_id``, answered by its assignee and then
-    closed, as the close leaves it. With ``origin``, the close has that
-    origin; decision-status.md REQ-05 lets only ``ADMIN_UI`` close an
-    unanswered decision."""
+    closed, as the close leaves it. The close to ``done`` is a person's;
+    decision-status.md REQ-05 lets no other caller mark a decision done."""
     decision, _ = new_decision()
     describe(decision, description or f'Question key: {uuid.uuid4()}\n{BLOCK}')
     if item_id is not None:
         store.create_link(decision, item_id, link, actor='tester')
     if answer is not None:
         store.append_comment(decision, 'alice', answer)
-    if close is not None and origin is not None:
-        store.transition_status(decision, close, actor='tester', origin=origin)
-    elif close is not None:
-        set_status(decision, close)
+    if close is not None:
+        store.transition_status(decision, close, actor='tester', origin=write_gate.Origins.ADMIN_UI)
     return decision
 
 
@@ -140,7 +137,7 @@ def test_req08_a_relayed_answer_names_who_relayed_it(alice):
     decision, _ = new_decision()
     store.create_link(decision, item, 'blocks', actor='tester')
     store.append_comment(decision, 'alice', '1', relayed_by='carol')
-    set_status(decision, 'done')
+    store.transition_status(decision, 'done', actor='tester', origin=write_gate.Origins.ADMIN_UI)
     assert affected(item)[0]['answer']['relayedBy'] == 'carol'
 
 
@@ -183,7 +180,7 @@ def test_req08_open_cancelled_unanswered_and_re_presented_decisions_are_absent(a
     item = new_item()
     closed_decision(item, close=None)  # answered, still open
     closed_decision(item, close='cancelled')
-    closed_decision(item, answer=None, origin=write_gate.Origins.ADMIN_UI)  # closed with no answer
+    closed_decision(item, answer=None)  # closed with no answer
     earlier = closed_decision(item)
     re_present(earlier)
     assert affected(item) == []

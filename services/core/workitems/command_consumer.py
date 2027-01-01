@@ -188,7 +188,8 @@ def handle_command(envelope: dict[str, Any]) -> Any:
         # written, and the store function takes no origin. Its `project` is
         # the envelope's. A malformed or conflicting one raises
         # ValidationError, dead-lettered at once with no rejection comment,
-        # since it names no work item to comment on.
+        # since it names no work item to comment on. The store closes the
+        # decision that the record answers (decision-status.md REQ-05).
         return store.record_decision(payload, envelope['project'], actor=actor)
     if command == 'park':
         # verdict-check-and-rework.md REQ-08. The cause key makes a repeated

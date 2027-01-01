@@ -177,14 +177,17 @@ def test_a_person_sets_each_status_of_a_release_but_done_through_the_outside_int
 
 @shows('hand-decision', 'decision')
 @pytest.mark.parametrize('target', TEN)
-def test_a_person_sets_each_status_of_an_open_decision_through_the_outside_interface(db, target):
+def test_a_person_sets_each_status_of_an_open_decision_by_hand(db, target):
     # A decision starts at "ready"; "ready" itself comes from "proposed".
     old = 'proposed' if target == 'ready' else 'ready'
     item = decision(old)
     if target == 'done':
-        # `decision-can-close` refuses an unanswered decision for this origin.
+        # `decision-can-close` refuses the outside interface here, so the
+        # administration form closes the decision.
         settle(item)
-    by_outside_interface(item, target)
+        by_admin(item, target)
+    else:
+        by_outside_interface(item, target)
     assert_moved(item, 'hand-decision', old, target)
 
 

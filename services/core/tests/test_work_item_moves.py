@@ -57,8 +57,7 @@ EXPECTED = (
      ('blockers-done',), {}),
     ('draft-answered', 'T', OPEN, (), 'done', PERSON, (), {}),
 
-    ('parts-finished', 'PTD', ANY, (), 'done', VERTAIR, ('parts-done', 'audit-verdict'),
-     {'decision': ('decision-can-close',)}),
+    ('parts-finished', 'PT', ANY, (), 'done', VERTAIR, ('parts-done', 'audit-verdict'), {}),
     ('story-parts-finished', 'S', OPEN, ('in-review',), 'in-review', VERTAIR, ('parts-done',), {}),
     ('story-check-passed', 'S', OPEN, ('in-review',), 'in-review', VERTAIR, ('beta-check-passed',), {}),
     ('blockers-finished', 'SPTRD', ('waiting-on-dependency',), (), 'ready', VERTAIR, ('blockers-done',), {}),
@@ -274,9 +273,9 @@ def test_fitting_rows_reads_the_table_at_each_call(monkeypatch):
 
 
 def test_conditions_of_adds_the_conditions_of_the_kind():
-    parts = row('parts-finished')
-    assert moves.conditions_of(parts, 'part') == ('parts-done', 'audit-verdict')
-    assert moves.conditions_of(parts, 'decision') == ('parts-done', 'audit-verdict', 'decision-can-close')
+    move = dataclasses.replace(row('parts-finished'), kind_conditions={'task': ('blockers-done',)})
+    assert moves.conditions_of(move, 'part') == ('parts-done', 'audit-verdict')
+    assert moves.conditions_of(move, 'task') == ('parts-done', 'audit-verdict', 'blockers-done')
 
 
 def test_may_move():

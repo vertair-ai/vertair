@@ -354,24 +354,17 @@ const OPERATIONS = {
   // PM Agents only (PM Agents REQ-17): acts on the open decision this record
   // task's `records` link names.
   'update-open-decision': {
-    summary: "PM Agents only: comment on the open decision this record task records; --close true also moves it to done, and --send-back true sends it back to the asker.",
+    summary: "PM Agents only: comment on the decision this record task records; --send-back true sends it back to the asker. Core closes the decision when it stores the record.",
     state: 'working',
-    flags: { ...TEXT, close: { type: 'string' }, 'send-back': { type: 'string' } },
+    flags: { ...TEXT, 'send-back': { type: 'string' } },
     required: ['text'],
     check(args, problems) {
-      if (args.close !== undefined && args.close !== 'true' && args.close !== 'false') {
-        problems.push('--close is "true" or "false"');
-      }
       if (args['send-back'] !== undefined && args['send-back'] !== 'true' && args['send-back'] !== 'false') {
         problems.push('--send-back is "true" or "false"');
-      }
-      if (args.close === 'true' && args['send-back'] === 'true') {
-        problems.push('--close true and --send-back true do not go together: a decision is either closed or sent back');
       }
     },
     data(args) {
       const data = { operation: 'update_open_decision' };
-      if (args.close !== undefined) data.close = args.close === 'true';
       if (args['send-back'] !== undefined) data.sendBack = args['send-back'] === 'true';
       return data;
     },

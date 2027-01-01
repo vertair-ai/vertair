@@ -15,6 +15,7 @@ import pytest
 from django.db import transaction
 from django.test import Client
 
+from tests.decision_support import decision_payload
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
 from tests.test_library_decision_answer import answer
@@ -22,7 +23,7 @@ from tests.test_library_decisions import read_decision, record_answer
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status, status_of
 from tests.test_library_work_item_comment import WAIT_S, finish, in_thread, row_is_locked, wait_for_a_blocked_backend
 from workitems import project_config, store, write_gate
-from workitems.models import DecisionWorkItem, OutboxEvent, WorkItem, WorkItemHistory
+from workitems.models import DecisionWorkItem, OutboxEvent, WorkItem, WorkItemHistory, WorkItemLink
 
 __all__ = ['lib', 'committed_lib', 'permissive_jira']
 
@@ -383,8 +384,7 @@ def test_req07_a_record_is_written_after_an_early_close_and_its_close_changes_no
     alice, decision, [task] = answered()
     assert close(alice, decision).status_code == 200
 
-    record_id = record_answer(decision)
-    set_status(decision, 'done')  # The record task's own close (PM Agents REQ-17).
+    record_id = record_answer(decision, task=task)
 
     assert DecisionWorkItem.objects.filter(work_item_id=decision, record_id=record_id).exists()
     assert done_rows(decision) == [('ready', 'alice')]
@@ -415,8 +415,13 @@ def starts(item: str) -> int:
     return WorkItemHistory.objects.filter(work_item_id=item, field='status', new_value='ready').count()
 
 
-def agent_close(decision: str):
-    return store.transition_status(decision, 'done', actor='backend-agent', origin=write_gate.Origins.DIRECT)
+def record_closes(decision: str, task: str) -> str:
+    """The record of the answer, as the gateway sends it for the record task."""
+    return record_answer(decision, task=task, actor='backend-agent')
+
+
+def records_of(decision: str) -> int:
+    return DecisionWorkItem.objects.filter(work_item_id=decision).count()
 
 
 def sent_back() -> tuple[Client, str, str]:
@@ -431,34 +436,45 @@ def sent_back() -> tuple[Client, str, str]:
     return alice, decision, item
 
 
-def test_req05_the_agents_close_after_the_record_gives_one_done_row_and_one_start(lib):
-    alice, decision, _ = answered()
+def test_req05_the_record_closes_the_decision_with_one_done_row_and_one_start(lib):
+    alice, decision, [task] = answered()
     item = waiting_on(decision)
-    record_answer(decision)
-    agent_close(decision)
+    record_closes(decision, task)
     assert done_rows(decision) == [('ready', 'backend-agent')]
     assert status_of(item) == 'ready'
     assert starts(item) == 1
+    assert read_decision(alice, decision)['outcome'] == 'recorded'
 
 
-@pytest.mark.parametrize('order', ['mark done first', 'agent first'])
-def test_req05_mark_done_and_the_agents_close_give_one_done_row_and_one_start(lib, order):
-    alice, decision, _ = answered()
+def test_req05_a_repeated_record_changes_nothing(lib):
+    _alice, decision, [task] = answered()
     item = waiting_on(decision)
-    if order == 'mark done first':
-        assert close(alice, decision).status_code == 200
-        record_answer(decision)
-        agent_close(decision)
-    else:
-        record_answer(decision)
-        agent_close(decision)
-        assert close(alice, decision).status_code == 200
+    command = decision_payload(workItemIds=[decision], recordTaskId=task)
+    assert store.record_decision(command, PROJECT, actor='backend-agent')['deduped'] is False
+    before = snapshot()
+    assert store.record_decision(command, PROJECT, actor='backend-agent')['deduped'] is True
+    assert snapshot() == before
     assert len(done_rows(decision)) == 1
     assert starts(item) == 1
 
 
-def test_req05_mark_done_and_the_agents_close_at_the_same_moment_give_one_done_row(committed_lib):
-    alice, decision, _ = answered()
+@pytest.mark.parametrize('order', ['mark done first', 'record first'])
+def test_req05_mark_done_and_the_record_give_one_done_row_and_one_start(lib, order):
+    alice, decision, [task] = answered()
+    item = waiting_on(decision)
+    if order == 'mark done first':
+        assert close(alice, decision).status_code == 200
+        record_closes(decision, task)
+    else:
+        record_closes(decision, task)
+        assert close(alice, decision).status_code == 200
+    assert len(done_rows(decision)) == 1
+    assert starts(item) == 1
+    assert records_of(decision) == 1
+
+
+def test_req05_mark_done_and_the_record_at_the_same_moment_give_one_done_row(committed_lib):
+    alice, decision, [task] = answered()
     item = waiting_on(decision)
     token = csrf(alice)
     barrier = threading.Barrier(2)
@@ -467,15 +483,79 @@ def test_req05_mark_done_and_the_agents_close_at_the_same_moment_give_one_done_r
         barrier.wait(WAIT_S)
         return close(alice, decision, token=token).status_code
 
-    def by_agent():
+    def by_record():
         barrier.wait(WAIT_S)
-        return agent_close(decision).status_changed
+        return record_closes(decision, task)
 
-    person_run, agent_run = in_thread(by_person), in_thread(by_agent)
+    person_run, record_run = in_thread(by_person), in_thread(by_record)
     assert finish(*person_run) == 200
-    finish(*agent_run)
+    finish(*record_run)
     assert len(done_rows(decision)) == 1
     assert starts(item) == 1
+    assert records_of(decision) == 1
+
+
+def test_req05_a_record_that_names_no_record_task_closes_nothing(lib):
+    _alice, decision, _ = answered()
+    item = waiting_on(decision)
+    record_answer(decision)
+    record_answer(decision, task=new_item(status='in-progress'))
+    record_answer(decision, task=str(uuid.uuid4()))
+    assert records_of(decision) == 3
+    assert status_of(decision) == 'ready'
+    assert status_of(item) == 'waiting-on-dependency'
+
+
+def test_req05_the_link_of_the_task_says_which_decision_closes(lib):
+    """The agent writes ``workItemIds``, so they close nothing."""
+    _alice, decision, [task] = answered()
+    other, _ = new_decision(task_statuses=('done',))
+    record_answer(other, task=task)
+    assert status_of(decision) == 'done'
+    assert status_of(other) == 'ready'
+
+
+def test_req05_a_record_task_id_that_is_no_uuid_is_refused(lib):
+    _alice, decision, _ = answered()
+    before = snapshot()
+    with pytest.raises(store.ValidationError, match='recordTaskId is not a UUID'):
+        record_answer(decision, task='the record task')
+    assert snapshot() == before
+    assert records_of(decision) == 0
+
+
+@pytest.mark.parametrize('kind', ['went back', 'unanswered', 'cancelled'])
+def test_req05_a_decision_that_may_not_close_keeps_its_status_and_its_record(lib, kind):
+    if kind == 'went back':
+        _alice, decision, _item = sent_back()
+    else:
+        person()
+        decision, _ = (new_decision() if kind == 'unanswered'
+                       else new_decision(status='cancelled', task_statuses=('done',)))
+    task = str(WorkItemLink.objects.get(to_work_item_id=decision, link_type='records').from_work_item_id)
+    before = status_of(decision)
+    record_closes(decision, task)
+    assert records_of(decision) == 1
+    assert status_of(decision) == before
+    assert done_rows(decision) == []
+
+
+@pytest.mark.parametrize('path', list(CLOSE_ORIGINS))
+def test_req05_an_answered_decision_closes_by_hand_only_in_the_administration_form(lib, path):
+    _alice, decision, _ = answered()
+    item = waiting_on(decision)
+    record_answer(decision)
+    origin = CLOSE_ORIGINS[path]
+    if origin == write_gate.Origins.ADMIN_UI:
+        store.transition_status(decision, 'done', actor='tester', origin=origin)
+        assert status_of(decision) == 'done'
+        assert starts(item) == 1
+        return
+    before = snapshot()
+    with pytest.raises(store.ValidationError, match='when it stores the record of the answer'):
+        store.transition_status(decision, 'done', actor='tester', origin=origin)
+    assert snapshot() == before
+    assert status_of(item) == 'waiting-on-dependency'
 
 
 def test_req05_a_failed_record_task_leaves_the_decision_ready_and_mark_done_closes_it(lib):
@@ -546,10 +626,12 @@ def test_req05_a_repeated_done_is_no_change(lib):
     assert result.status_changed is False
 
 
-@pytest.mark.parametrize('kind', ['went back', 'unanswered', 'cancelled'])
+@pytest.mark.parametrize('kind', ['went back', 'unanswered', 'cancelled', 'answered'])
 def test_req05_a_child_that_becomes_done_does_not_close_the_decision(lib, kind):
     if kind == 'went back':
         _alice, decision, _item = sent_back()
+    elif kind == 'answered':
+        _alice, decision, _ = answered()
     else:
         person()
         decision, _ = (new_decision() if kind == 'unanswered'

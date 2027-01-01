@@ -535,14 +535,17 @@ Task each is refused as an unsupported operation:
   person's task, the decision, and not into that of the record task. A message
   without it creates the decision without marks (Decision Status REQ-02).
 - **Record Decision** — `record_decision` (`record`, the decision record).
-  Publishes one `recordDecision` command carrying the record's fields (REQ-15).
+  Publishes one `recordDecision` command carrying the record's fields (REQ-15)
+  and `recordTaskId`, the calling Task, which the gateway sets and the agent
+  cannot. Core closes the decision that this Task's `records` link names in
+  the transaction that stores the record (Decision Status REQ-05).
 - **Update Open Decision** — `update_open_decision` (the text Part is the
-  comment; optional `close`, `sendBack`). Comments on the work item the Task's
-  `records` link names and, with `close: true`, moves it to `done` (REQ-15,
-  REQ-17). With `sendBack: true` it then publishes `transitionStatus` to
+  comment; optional `sendBack`). Comments on the work item the Task's
+  `records` link names (REQ-15, REQ-17). No message closes a decision, and one
+  with `close` is refused. With `sendBack: true` it then publishes `transitionStatus` to
   `needs-clarification` with `expectedStatus: 'ready'`, sending the decision
-  back to the asker, and its answer adds `sentBack: true`. `close` and
-  `sendBack` are not both true (Decision Status REQ-04).
+  back to the asker, and its answer adds `sentBack: true`
+  (Decision Status REQ-04).
 - **Create Link** — `create_link` (`fromWorkItemId`, `toWorkItemId`,
   `linkType`). Publishes a `createLink` command with the PM Agent as actor;
   Core applies it once per item pair and type (Shovel Ready Audit Story
@@ -709,7 +712,7 @@ what to do:
 | `working` | `add_artifact_link` (`data.workItemId`, `data.artifactId`) | PM Agent Task only: link the artifact to the work item |
 | `working` | `create_person_task` (`data.assigneeUser`, `data.parentId`, `data.displayName`, `data.description` — required; `data.artifactId`, `data.recordTaskDescription`, `data.settlesNothing` — optional) | PM Agent Task only: create a person's task and, with `recordTaskDescription`, its record task and `records` link; `settlesNothing`, the numbers of the options that settle nothing, goes to the decision |
 | `working` | `record_decision` (`data.record`) | PM Agent Task only: publish the decision record |
-| `working` | `update_open_decision` (text Part — required; `data.close`, `data.sendBack` — optional, not both true) | PM Agent Task only: comment on the open decision the Task records and, with `close: true`, move it to `done`, or, with `sendBack: true`, move it from `ready` to `needs-clarification` |
+| `working` | `update_open_decision` (text Part — required; `data.sendBack` — optional) | PM Agent Task only: comment on the open decision the Task records and, with `sendBack: true`, move it from `ready` to `needs-clarification` |
 | `working` | `create_link` (`data.fromWorkItemId`, `data.toWorkItemId`, `data.linkType`) | PM Agent Task only: link the two work items |
 | `working` | `create_approval` (`data.assigneeUser`, `data.artifactId`, `data.displayName`, `data.allows`, `data.doesNotAllow` — all required) | PM Agent Task only: ask the person for an approval of the document |
 | `working` | *(none)* | Plain progress comment (the text Part is posted as-is) |

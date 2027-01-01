@@ -361,15 +361,12 @@ function checkOperationFields(payload, errors) {
       if (!text || !isNonEmptyString(text.text)) {
         errors.push('message.parts must carry a non-empty text Part, the comment, for the "update_open_decision" operation');
       }
-      if (data.close !== undefined && typeof data.close !== 'boolean') {
-        errors.push(`${path}.close is present but is not true or false for the "update_open_decision" operation`);
+      if (data.close !== undefined) {
+        errors.push(`${path}.close is no field of the "update_open_decision" operation: Core closes the decision when it stores the record`);
       }
       // Decision Status REQ-04.
       if (data.sendBack !== undefined && typeof data.sendBack !== 'boolean') {
         errors.push(`${path}.sendBack is present but is not true or false for the "update_open_decision" operation`);
-      }
-      if (data.close === true && data.sendBack === true) {
-        errors.push(`${path}.close and sendBack are both true for the "update_open_decision" operation: a decision is either closed or sent back`);
       }
     }
   }

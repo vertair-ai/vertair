@@ -74,7 +74,7 @@ EXPECTED_PATHS = [
      'The person marks it done, or Vertair closes it once the answer is recorded', None, [
          'ready (waits)', 'event: The answer and its record',
          'decision-marked-done ready>done, decision-closed ready>done', 'done',
-     ], ['parts-finished any status>done', 'decision-sent-back any open status>needs-clarification',
+     ], ['decision-sent-back any open status>needs-clarification',
          'decision-put-again any open status>cancelled', 'decision-answered needs-clarification>ready']),
     ('approval', 'Approval', 'Approvals', 'The person approves it or sends it back', None, [
         'ready (waits)', 'approval-given ready>done, approval-sent-back ready>cancelled', 'done/cancelled',
@@ -164,7 +164,7 @@ def test_each_row_carries_its_sentences_for_each_kind():
     assert set(row['conditions']) == set(row['kinds'])
     assert row['conditions']['story'] == ['Another item that blocks this one is not done yet.']
     assert row['full_sentence'] == moves.full_sentence(next(m for m in moves.MOVES if m.id == 'blockers-finished'))
-    assert rows['parts-finished']['conditions']['decision'][-1].startswith('A decision that went back')
+    assert rows['decision-closed']['conditions']['decision'][-1].startswith('A decision that went back')
     assert rows['draft-answered']['conditions'] == {'task': []}
     assert [k['id'] for k in answer['kinds']] == list(moves.KINDS)
 
