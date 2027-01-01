@@ -21,7 +21,7 @@ from tests.test_library_decision_answer import answer
 from tests.test_library_decisions import read_decision, record_answer
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status, status_of
 from tests.test_library_work_item_comment import WAIT_S, finish, in_thread, row_is_locked, wait_for_a_blocked_backend
-from workitems import project_config, store
+from workitems import project_config, store, write_gate
 from workitems.models import DecisionWorkItem, OutboxEvent, WorkItem, WorkItemHistory
 
 __all__ = ['lib', 'committed_lib', 'permissive_jira']
@@ -392,3 +392,171 @@ def test_req07_a_record_is_written_after_an_early_close_and_its_close_changes_no
     assert (body['status'], body['outcome'], body['record']['id']) == ('done', 'recorded', record_id)
     assert body['answer']['body'] == '2'
     assert status_of(task) == 'ready'
+
+
+# ------------------------------------------------- decision-status.md REQ-05
+
+WITH_THE_ASKER_TEXT = 'This decision went back to the asker, so it cannot be marked done.'
+CLOSE_ORIGINS = {
+    'command': write_gate.Origins.DIRECT,
+    'internal route': write_gate.Origins.EXTERNAL_API,
+    'administration form': write_gate.Origins.ADMIN_UI,
+}
+
+
+def blocked_by(decision: str) -> str:
+    item = new_item(status='waiting-on-dependency')
+    store.create_link(decision, item, 'blocks', actor='tester')
+    return item
+
+
+def starts(item: str) -> int:
+    """How often the item was moved to ``ready``: each is one start."""
+    return WorkItemHistory.objects.filter(work_item_id=item, field='status', new_value='ready').count()
+
+
+def agent_close(decision: str):
+    return store.transition_status(decision, 'done', actor='backend-agent', origin=write_gate.Origins.DIRECT)
+
+
+def sent_back() -> tuple[Client, str, str]:
+    """Alice's client, a decision whose marks she answered with a marked
+    option, so it went back to its asker, and the item it blocks."""
+    alice = person()
+    decision, _ = new_decision()
+    WorkItem.objects.filter(id=decision).update(settles_nothing=[3])
+    item = blocked_by(decision)
+    assert answer(alice, decision, {'option': 3}).status_code == 200
+    assert status_of(decision) == 'needs-clarification'
+    return alice, decision, item
+
+
+def test_req05_the_agents_close_after_the_record_gives_one_done_row_and_one_start(lib):
+    alice, decision, _ = answered()
+    item = blocked_by(decision)
+    record_answer(decision)
+    agent_close(decision)
+    assert done_rows(decision) == [('ready', 'backend-agent')]
+    assert status_of(item) == 'ready'
+    assert starts(item) == 1
+
+
+@pytest.mark.parametrize('order', ['mark done first', 'agent first'])
+def test_req05_mark_done_and_the_agents_close_give_one_done_row_and_one_start(lib, order):
+    alice, decision, _ = answered()
+    item = blocked_by(decision)
+    if order == 'mark done first':
+        assert close(alice, decision).status_code == 200
+        record_answer(decision)
+        agent_close(decision)
+    else:
+        record_answer(decision)
+        agent_close(decision)
+        assert close(alice, decision).status_code == 200
+    assert len(done_rows(decision)) == 1
+    assert starts(item) == 1
+
+
+def test_req05_mark_done_and_the_agents_close_at_the_same_moment_give_one_done_row(committed_lib):
+    alice, decision, _ = answered()
+    item = blocked_by(decision)
+    token = csrf(alice)
+    barrier = threading.Barrier(2)
+
+    def by_person():
+        barrier.wait(WAIT_S)
+        return close(alice, decision, token=token).status_code
+
+    def by_agent():
+        barrier.wait(WAIT_S)
+        return agent_close(decision).status_changed
+
+    person_run, agent_run = in_thread(by_person), in_thread(by_agent)
+    assert finish(*person_run) == 200
+    finish(*agent_run)
+    assert len(done_rows(decision)) == 1
+    assert starts(item) == 1
+
+
+def test_req05_a_failed_record_task_leaves_the_decision_ready_and_mark_done_closes_it(lib):
+    alice, decision, [task] = answered()
+    item = blocked_by(decision)
+    set_status(task, 'failed')
+    assert status_of(decision) == 'ready'
+    assert status_of(item) == 'waiting-on-dependency'
+    assert close(alice, decision).status_code == 200
+    assert status_of(decision) == 'done'
+    assert starts(item) == 1
+
+
+def test_req05_a_decision_that_went_back_answers_409_with_the_asker(lib):
+    alice, decision, item = sent_back()
+    before = snapshot()
+    assert refused(close(alice, decision), 409, 'WITH_THE_ASKER', before) == WITH_THE_ASKER_TEXT
+    assert status_of(item) == 'waiting-on-dependency'
+
+
+@pytest.mark.parametrize('path', list(CLOSE_ORIGINS))
+def test_req05_a_decision_that_went_back_is_refused_by_every_path(lib, path):
+    _alice, decision, item = sent_back()
+    before = snapshot()
+    with pytest.raises(store.ValidationError, match='went back to the asker'):
+        store.transition_status(decision, 'done', actor='tester', origin=CLOSE_ORIGINS[path])
+    assert snapshot() == before
+    assert status_of(decision) == 'needs-clarification'
+    assert status_of(item) == 'waiting-on-dependency'
+
+
+@pytest.mark.parametrize('path', list(CLOSE_ORIGINS))
+def test_req05_an_unanswered_decision_is_refused_except_by_the_administration_form(lib, path):
+    person()
+    decision, _ = new_decision()
+    item = blocked_by(decision)
+    origin = CLOSE_ORIGINS[path]
+    if origin == write_gate.Origins.ADMIN_UI:
+        store.transition_status(decision, 'done', actor='tester', origin=origin)
+        assert status_of(decision) == 'done'
+        assert status_of(item) == 'ready'
+        return
+    before = snapshot()
+    with pytest.raises(store.ValidationError, match='no answer yet'):
+        store.transition_status(decision, 'done', actor='tester', origin=origin)
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize('path', list(CLOSE_ORIGINS))
+def test_req05_a_cancelled_decision_is_refused_except_by_the_administration_form(lib, path):
+    person()
+    decision, _ = new_decision(status='cancelled', task_statuses=('done',))
+    origin = CLOSE_ORIGINS[path]
+    if origin == write_gate.Origins.ADMIN_UI:
+        store.transition_status(decision, 'done', actor='tester', origin=origin)
+        assert status_of(decision) == 'done'
+        return
+    before = snapshot()
+    with pytest.raises(store.ValidationError, match='cancelled'):
+        store.transition_status(decision, 'done', actor='tester', origin=origin)
+    assert snapshot() == before
+
+
+def test_req05_a_repeated_done_is_no_change(lib):
+    person()
+    decision, _ = new_decision(status='done', task_statuses=('proposed',))
+    result = store.transition_status(decision, 'done', actor='tester')
+    assert result.status_changed is False
+
+
+@pytest.mark.parametrize('kind', ['went back', 'unanswered', 'cancelled'])
+def test_req05_a_child_that_becomes_done_does_not_close_the_decision(lib, kind):
+    if kind == 'went back':
+        _alice, decision, _item = sent_back()
+    else:
+        person()
+        decision, _ = (new_decision() if kind == 'unanswered'
+                       else new_decision(status='cancelled', task_statuses=('done',)))
+    before = status_of(decision)
+    child = new_item(parentId=decision, status='in-progress')
+    set_status(child, 'done')
+    assert status_of(child) == 'done'
+    assert status_of(decision) == before
+    assert done_rows(decision) == []

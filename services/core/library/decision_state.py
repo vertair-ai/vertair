@@ -39,13 +39,14 @@ in order of id.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 
 from django.db.models import Exists, F, Func, OuterRef, Q, TextField, Value
 from django.urls.converters import UUIDConverter
 
-from workitems import status_vocabulary, store
+from workitems import status_vocabulary, store, write_gate
 from workitems.models import ProjectStatusConfig, WorkItem, WorkItemLink
 from workitems.status_vocabulary import MINIMUM_STATUSES, TERMINAL_STATUSES
 
@@ -179,3 +180,45 @@ def went_back_decisions():
     return decisions().filter(
         Q(status=SENT_BACK_STATUS) | (~Q(status__in=MINIMUM_STATUSES) & Exists(declared_sent_back)),
     ).exclude(Exists(proposed_task))
+
+
+# decision-status.md REQ-03: the option an answer names, the rule of
+# `namedOption` in `ui/src/views/decisions/optionsTable.ts`. Nine digits at
+# most, so that a very long number cannot raise an error.
+_NAMED_OPTION = re.compile(r'\s*(?:option\s+)?([0-9]{1,9})(?![A-Za-z0-9_]|[.,][0-9])', re.IGNORECASE)
+
+
+def named_option(text) -> int | None:
+    """decision-status.md REQ-03: the number of the option that an answer's
+    text starts with, alone or as ``option N``; None for an own answer and
+    for a text that names no option."""
+    if not isinstance(text, str) or text.startswith(OWN_ANSWER_START):
+        return None
+    match = _NAMED_OPTION.match(text)
+    return int(match.group(1)) if match else None
+
+
+WENT_BACK_TEXT = 'This decision went back to the asker, so it cannot be marked done.'
+UNANSWERED_TEXT = 'This decision has no answer yet, so it cannot be marked done.'
+CANCELLED_TEXT = 'This decision is cancelled, so it cannot be marked done.'
+
+
+def done_refusal(item: WorkItem, origin: str) -> str | None:
+    """decision-status.md REQ-05: why the move of ``item`` to ``done`` is
+    refused, or None when it is allowed. An item that is no decision is never
+    refused here. A decision that went back is refused for every origin. One
+    with a ``proposed`` record task, or whose baseline is ``cancelled``, is
+    refused for every origin except ``ADMIN_UI``, which keeps its right to
+    close them. The caller holds the item's row."""
+    tasks = record_tasks(item.id)
+    if decision_state(item, tasks) is None:
+        return None
+    if went_back(item, tasks):
+        return WENT_BACK_TEXT
+    if origin == write_gate.Origins.ADMIN_UI:
+        return None
+    if any(task.status == 'proposed' for task in tasks):
+        return UNANSWERED_TEXT
+    if store.work_item_baseline(item) == 'cancelled':
+        return CANCELLED_TEXT
+    return None

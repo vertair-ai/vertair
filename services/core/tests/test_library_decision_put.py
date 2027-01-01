@@ -26,7 +26,7 @@ from tests.test_library_decisions import listed, read_decision
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status, status_of
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 from tests.test_v82_audit_story_support import ADJUDICATING, BARE_PROJECT, DRAFTING, configure_pm_agents
-from workitems import project_config, registry, store
+from workitems import project_config, registry, store, write_gate
 from workitems.command_consumer import handle_command
 from workitems.envelope import Kind, build_envelope
 from workitems.models import WorkItem, WorkItemArtifactLink, WorkItemHistory, WorkItemLink
@@ -625,7 +625,7 @@ def test_affects_req02_a_decision_put_again_keeps_blocking_the_item(lib, pm_agen
 
     set_status(earlier, 'done')
     assert status_of(target) == 'waiting-on-dependency'
-    set_status(body['id'], 'done')
+    store.transition_status(body['id'], 'done', actor='tester', origin=write_gate.Origins.ADMIN_UI)
     assert status_of(target) == 'ready'
 
 
