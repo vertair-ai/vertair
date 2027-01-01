@@ -404,7 +404,7 @@ CLOSE_ORIGINS = {
 }
 
 
-def blocked_by(decision: str) -> str:
+def waiting_on(decision: str) -> str:
     item = new_item(status='waiting-on-dependency')
     store.create_link(decision, item, 'blocks', actor='tester')
     return item
@@ -425,7 +425,7 @@ def sent_back() -> tuple[Client, str, str]:
     alice = person()
     decision, _ = new_decision()
     WorkItem.objects.filter(id=decision).update(settles_nothing=[3])
-    item = blocked_by(decision)
+    item = waiting_on(decision)
     assert answer(alice, decision, {'option': 3}).status_code == 200
     assert status_of(decision) == 'needs-clarification'
     return alice, decision, item
@@ -433,7 +433,7 @@ def sent_back() -> tuple[Client, str, str]:
 
 def test_req05_the_agents_close_after_the_record_gives_one_done_row_and_one_start(lib):
     alice, decision, _ = answered()
-    item = blocked_by(decision)
+    item = waiting_on(decision)
     record_answer(decision)
     agent_close(decision)
     assert done_rows(decision) == [('ready', 'backend-agent')]
@@ -444,7 +444,7 @@ def test_req05_the_agents_close_after_the_record_gives_one_done_row_and_one_star
 @pytest.mark.parametrize('order', ['mark done first', 'agent first'])
 def test_req05_mark_done_and_the_agents_close_give_one_done_row_and_one_start(lib, order):
     alice, decision, _ = answered()
-    item = blocked_by(decision)
+    item = waiting_on(decision)
     if order == 'mark done first':
         assert close(alice, decision).status_code == 200
         record_answer(decision)
@@ -459,7 +459,7 @@ def test_req05_mark_done_and_the_agents_close_give_one_done_row_and_one_start(li
 
 def test_req05_mark_done_and_the_agents_close_at_the_same_moment_give_one_done_row(committed_lib):
     alice, decision, _ = answered()
-    item = blocked_by(decision)
+    item = waiting_on(decision)
     token = csrf(alice)
     barrier = threading.Barrier(2)
 
@@ -480,7 +480,7 @@ def test_req05_mark_done_and_the_agents_close_at_the_same_moment_give_one_done_r
 
 def test_req05_a_failed_record_task_leaves_the_decision_ready_and_mark_done_closes_it(lib):
     alice, decision, [task] = answered()
-    item = blocked_by(decision)
+    item = waiting_on(decision)
     set_status(task, 'failed')
     assert status_of(decision) == 'ready'
     assert status_of(item) == 'waiting-on-dependency'
@@ -511,7 +511,7 @@ def test_req05_a_decision_that_went_back_is_refused_by_every_path(lib, path):
 def test_req05_an_unanswered_decision_is_refused_except_by_the_administration_form(lib, path):
     person()
     decision, _ = new_decision()
-    item = blocked_by(decision)
+    item = waiting_on(decision)
     origin = CLOSE_ORIGINS[path]
     if origin == write_gate.Origins.ADMIN_UI:
         store.transition_status(decision, 'done', actor='tester', origin=origin)

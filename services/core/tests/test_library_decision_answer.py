@@ -481,7 +481,8 @@ def with_marks(decision: str, marks) -> str:
 
 
 def status_rows(decision: str) -> list[tuple]:
-    return list(WorkItemHistory.objects.filter(work_item_id=decision, field='status')
+    """The decision's changes of status, without the row of its creation."""
+    return list(WorkItemHistory.objects.filter(work_item_id=decision, field='status', old_value__isnull=False)
                 .order_by('occurred_at', 'id').values_list('old_value', 'new_value', 'actor'))
 
 
