@@ -490,7 +490,7 @@ The report starts with `linked <number>` and one line for each story, and goes o
    docker exec core-api python manage.py fill_document_status --project <name> --apply
    ```
 
-Step 4 waits for the release that has **Start this build**. Before that release, the start of a feature would offer features that are not ready.
+Run step 4 only when the install has **Start this build**. In an older release, the start of a feature would offer features that are not ready.
 
 The first line of each run says that `fill_features` runs first. The reason is that the feature fill sets Delivered only on an empty status. Then the command prints one line for each specification of the project whose status is empty, in the order of the paths. A specification is a Major-version PRD or a Feature Specification. Each line has the path and either the status that it gets or the reason why it stays empty. The first row that applies decides:
 
@@ -1033,7 +1033,7 @@ This group lists the documents that wait for you. Each row shows the document's 
 |---|---|
 | **Approve** | An open approval of the document that is assigned to you. See [Approving a document](#approving-a-document). |
 | **Review** | An open review of a PRD draft that is assigned to you. Each document of the draft shows. See [Requesting a new PRD](#requesting-a-new-prd). |
-| **Decide** | An open decision that is assigned to you and links the document. See [Answering decisions](#answering-decisions). |
+| **Decide** | An open decision that is assigned to you and links the document. A decision that is with the asker does not show. See [Answering decisions](#answering-decisions). |
 
 Click a word to open its item in a modal over the view. The open document stays. Click the title to open the document. When nothing waits for you, the group says "Nothing needs your attention."
 
@@ -1041,7 +1041,7 @@ Click a word to open its item in a modal over the view. The open document stays.
 
 The list reads again when you open the **Documents** view, when you close an item's modal, when you set a document's status and when you merge. It does not read by itself in between.
 
-When a read fails, the list says "Could not read the documents." and shows **Try again**. When only a part fails, it says "Could not read what needs your attention." or "Could not read the specifications of `<project>`.", and shows the rest.
+When a read fails, the list says "Could not read the documents." and shows **Try again**. When only a part fails, it says "Could not read what needs your attention.", "Could not read the specifications of `<project>`." or "Could not read the specifications outside the projects’ repositories.", and shows the rest.
 
 ### On a phone
 
@@ -1477,7 +1477,7 @@ The acceptance does not approve the new specification. Review and approve it as 
 
 ## Starting a build
 
-You start a build when its build brief is approved. One start requests the stories of every feature that the brief covers: it asks the PM Drafting Agent to write them. Only a person's start sets a feature In progress.
+You start a build when its build brief is approved. One start requests the stories of every feature that the brief covers: it asks the PM Drafting Agent to write them. A person's start sets each covered specification to In Progress. A feature also shows In progress when one of its stories has started.
 
 ### What a start does
 
@@ -1570,7 +1570,7 @@ The page shows the first sentence that holds, in the order of [What must be true
 | The story-writing task for this brief was deleted, so this brief cannot be started again. Create a story-writing task for this brief by hand. | Do what the sentence says. |
 | This build brief is not approved yet, or its approval is not merged. | Approve the brief in its header, and merge it to `main`. |
 | This build brief covers no feature. | Link each feature's specification in the brief's column "Specs and REQ ranges", and merge the brief to `main`. |
-| This feature is not Planned: `<name>` (`<state>`). With more than one: These features are not Planned: `<name>` (`<state>`), `<name>` (`<state>`). | A start writes stories only for Planned features. Remove the named features from the brief. |
+| This feature is not Planned: `<name>` (`<state>`). With more than one: These features are not Planned: `<name>` (`<state>`), `<name>` (`<state>`). | A start writes stories only for Planned features. Remove the named features from the brief. When a named feature is In progress and has no story, you can set its specification to Ready for Audit instead. |
 | This feature already has stories: `<name>`. With more than one: These features already have stories: `<name>`, `<name>`. | Move those stories to `ready` when they are complete, or remove the features from the brief. |
 | This specification is not ready to build: `<name>` (`<status>`). With more than one: These specifications are not ready to build: `<name>` (`<status>`), `<name>` (no status). | Give each named specification the status Ready for Audit or Audited. |
 | The agent pm-drafting-agent is not enabled in the project `<project>`. You cannot start a build there. | Add `pm-drafting-agent` to the project's list of agents; see [What a project needs first](#what-a-project-needs-first). |
@@ -1591,7 +1591,7 @@ A status that a person, an agent or an audit sets later stays.
 
 The **Chat** button is at the lower right of every page. It opens a panel in which you talk with an agent. Opening the panel costs nothing. Your first message starts the chat, and each message starts one paid turn. **Stop** ends the current turn. **End chat** ends the chat. Closing the panel ends nothing. You can have two live chats. A chat ends by itself about 15 minutes after you close Vertair in the browser. A live chat that is not open in any panel ends after the same time.
 
-Each message tells the agent which page you are on: the name of the page, its address, and the id and the title of what is open. It never sends the page itself. The line "About:" shows this, and **Remove** leaves it out of your next message. The agent can read the work items, features, decisions, approvals and search results that you can read. It cannot change them.
+Each message tells the agent which page you are on: the name of the page, its address, and the id and the title of what is open. It never sends the page itself. The line "About:" shows this, and **Remove** leaves it out of your next message. The agent can read the work items, features, decisions, approvals and search results that you can read. The agent is told not to change them, and Vertair refuses a change that it makes with your access.
 
 ---
 
