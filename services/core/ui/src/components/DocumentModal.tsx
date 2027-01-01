@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useReportOpen } from '../chat/openThing';
 import { CHAT_SPACE } from '../chat/space';
 import { GateError } from '../platform/api';
 import { readDocument, refusalText } from '../platform/library';
@@ -141,6 +142,9 @@ export function DocumentModal({ docId, covered, onClose }: { docId: string; cove
   }, [covered, onClose]);
 
   const title = (read.state === 'ok' ? firstHeading(read.text) : null) ?? 'Document';
+  // The chat's page reference (Chat on every page, REQ-07): the document once it is read, by the title shown. This layer does not
+  // edit, so it has no unsaved changes; a loading or failed document has no title.
+  useReportOpen('document', read.state === 'ok' || read.state === 'binary' ? { kind: 'document', id: docId, title, unsaved: false } : null);
 
   return (
     // The layers from below: the view, the feature modal (z-30), this modal (z-35), the search panel (z-40), the work item modal (z-50).

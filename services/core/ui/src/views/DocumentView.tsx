@@ -7,6 +7,7 @@ import { CommentsSidebar } from '../components/CommentsSidebar';
 import { UnsavedChangesDialog, type UnsavedChoice } from '../components/UnsavedChangesDialog';
 import { ConflictDialog, type ConflictChoice } from '../components/ConflictDialog';
 import { useOpenQuestion } from '../chat/openQuestion';
+import { useReportOpen } from '../chat/openThing';
 import { FolderSidebar } from '../components/FolderSidebar';
 import { StatusPanel } from '../components/StatusPanel';
 import { StartBuild } from '../components/StartBuild';
@@ -176,6 +177,9 @@ export function DocumentView({
   // Its two dialogs are blocking questions, drawn inside the view. The view stays mounted in a hidden element on another
   // page, so they count only while it is active (Chat on every page, REQ-01).
   useOpenQuestion(active && (asking !== null || conflict !== null));
+  // The chat's page reference (REQ-07): the document shown and whether it has unsaved changes. The view stays mounted while
+  // hidden, so it reports only while it is active.
+  useReportOpen('documents-view', active && opened !== null ? { kind: 'document', id: opened.id ?? opened.ref, title: opened.name, unsaved: session.dirty } : null);
   const editor = useRef<EditorHandle>(null);
   const threads = useMemo(() => (meta === null ? [] : listThreads(text)), [meta, text]);
   // A thread a person writes carries the session's username as its author (REQ-15).

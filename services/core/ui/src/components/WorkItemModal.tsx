@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type FormEvent } from 'react';
+import { useReportOpen } from '../chat/openThing';
 import { CHAT_SPACE } from '../chat/space';
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
@@ -332,6 +333,8 @@ export function WorkItemModal({
 
   const item = read.state === 'ok' ? read.item : null;
   const title = read.state === 'missing' ? 'No such work item' : (item?.display_name ?? 'Work item');
+  // The chat's page reference (Chat on every page, REQ-07): the item once it is loaded; a missing, failed or loading one has no title.
+  useReportOpen('work-item', item === null ? null : { kind: 'work-item', id: item.id, title: item.display_name, type: item.type });
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-foreground/30 p-2 sm:p-6">
