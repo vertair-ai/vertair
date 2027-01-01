@@ -1,12 +1,12 @@
 """
 A person's new work item through the library API (Write a Story):
 
-  GET  /api/work-items/new    what the form offers: the three types, and for each
+  GET  /api/work-items/new    what the form offers: the four types, and for each
                               configured project its statuses, agents, people
                               and the reason Core would refuse every item in
                               it, or null (REQ-01)
-  POST /api/work-items/new    create one story, task or bug with one call of the
-                              store, as the session's person (REQ-02), or
+  POST /api/work-items/new    create one story, task, bug or improvement with
+                              one call of the store, as the session's person (REQ-02), or
                               answer a repeat of the same request (REQ-03)
 
 Authenticated as every library API call is (``library.auth``): a person's
@@ -66,11 +66,12 @@ from .work_items import work_item_body
 CREATE_PERMISSION = 'workitems.add_workitem'
 # REQ-01: the types the form offers, in this order. Core has no list of
 # types, because the type is free text; the types Vertair creates itself are
-# left out. A bug is filed as a task is, with no story fields
-# (complete-and-file.md REQ-08).
+# left out. A bug and an improvement are filed as a task is, with no story
+# fields (complete-and-file.md REQ-08).
 TASK = 'task'
 BUG = 'bug'
-TYPES = (STORY, TASK, BUG)
+IMPROVEMENT = 'improvement'
+TYPES = (STORY, TASK, BUG, IMPROVEMENT)
 
 ID = 'id'
 PROJECT = 'project'
