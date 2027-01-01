@@ -1,0 +1,273 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError, GateError } from '../platform/api';
+import { newRequestId } from '../platform/prdRequests';
+import { endSession, eventsUrl, interruptSession, listSessions, sendMessage, startSession, type ChatEvent, type ChatSession, type OutgoingMessage } from './api';
+import { applyEvent, emptyTranscript, type Transcript } from './transcript';
+
+/**
+ * `EventSource.CLOSED`: the browser has given up. It does so for any answer but a stream: a 404 (the session is gone),
+ * and also a 503 (Core cannot reach its event store) or a 400, so CLOSED alone does not say the session ended.
+ */
+const CLOSED = 2;
+
+/** Shown when a live session's stream was refused: the session stays listed, and opening it again retries. */
+export const STREAM_LOST = "The session's events could not be read. Open it again to retry.";
+
+/** Shown when a message's answer never came: a repeat sends the same id, so Core starts no second turn for it. */
+export const MESSAGE_LOST = 'No answer came from Core, so the message may not have arrived. Send it again: it will not be sent twice.';
+
+/** Shown when the answer to a start never came: the list was read again, and holds the chat if it started. */
+export const START_LOST = 'No answer came from Core to the start of the chat. If it started, it is in the list.';
+
+/** The chat's state and its acts (the contract "The chat's state"): a panel only draws what this holds. */
+export interface Chat {
+  /** The person's live chats, oldest first; null until the first read. */
+  sessions: ChatSession[] | null;
+  /** The library's repositories, for the start of a chat. */
+  repos: string[];
+  /** The repository a new chat starts in. */
+  repo: string;
+  setRepo: (repo: string) => void;
+  /** Why the list could not be read, or null. */
+  listNote: string | null;
+  /** Set when the open chat ended by itself, or null. */
+  endedNote: string | null;
+  open: ChatSession | null;
+  transcript: Transcript;
+  reconnecting: boolean;
+  /** The text in the message box. */
+  text: string;
+  setText: (text: string) => void;
+  /** Core's reason for the last refusal, or null. */
+  refusal: string | null;
+  /** True while a send (and the start before it) runs. */
+  sending: boolean;
+  /** How the last send ended, null while one runs or before the first. */
+  sendOutcome: 'sent' | 'refused' | null;
+  /** Opens a live chat from the list. Opening starts nothing. */
+  openChat: (session: ChatSession) => void;
+  /** Goes back to the list; the chat stays live. */
+  closeChat: () => void;
+  /** Sends the box's text, and first starts a chat when none is open. */
+  send: () => Promise<void>;
+  /** Ends the open chat's current turn; resolves true when Core accepted it. */
+  interrupt: () => Promise<boolean>;
+  /** Ends a chat. */
+  end: (session: ChatSession) => Promise<void>;
+}
+
+/**
+ * The chat's state (Chat Panel REQ-05): the list of live chats, the open chat, its one `EventSource` with the browser's
+ * reconnect, the transcript folded from that stream, the text in the box and the last refusal.
+ *
+ * Each message gets an id, made at the first press and kept until Core answers 202 or the person changes the text, so a
+ * repeat after a lost answer sends the same id and Core starts no second turn. The person's message shows when its `user`
+ * event arrives in the stream, so every panel on the same chat shows the same order.
+ *
+ * `repos` overrides the repositories that Core's list gives, for a caller that already knows them.
+ */
+export function useChat(repos?: string[]): Chat {
+  const [sessions, setSessions] = useState<ChatSession[] | null>(null);
+  const [listedRepos, setListedRepos] = useState<string[]>([]);
+  const [listNote, setListNote] = useState<string | null>(null);
+  const [endedNote, setEndedNote] = useState<string | null>(null);
+  const [open, setOpenState] = useState<ChatSession | null>(null);
+  const [transcript, setTranscript] = useState<Transcript>(emptyTranscript);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [text, setTextState] = useState('');
+  const [repo, setRepo] = useState('');
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [sendOutcome, setSendOutcome] = useState<'sent' | 'refused' | null>(null);
+  const openRef = useRef(open);
+  const sendingRef = useRef(false);
+  // The message that waits for Core's 202, with its id.
+  const pending = useRef<OutgoingMessage | null>(null);
+
+  const setOpen = useCallback((s: ChatSession | null) => {
+    openRef.current = s;
+    setOpenState(s);
+  }, []);
+
+  const setText = useCallback((value: string) => {
+    // A changed text is a new message, with a new id.
+    if (pending.current !== null && value.trim() !== pending.current.text) pending.current = null;
+    setTextState(value);
+  }, []);
+
+  const fail = useCallback((e: unknown, set: (text: string | null) => void, lost: string) => {
+    // A gate replaces the whole page; Core's refusal is shown in its words; anything else is an answer that never came.
+    if (e instanceof GateError) return;
+    set(e instanceof ApiError ? e.message : lost);
+  }, []);
+
+  const refresh = useCallback(async (): Promise<ChatSession[] | null> => {
+    try {
+      const list = await listSessions();
+      setSessions(list.sessions);
+      if (list.repos !== undefined) setListedRepos(list.repos);
+      setListNote(null);
+      return list.sessions;
+    } catch (e) {
+      setSessions((s) => s ?? []);
+      fail(e, setListNote, 'The list of chats could not be read.');
+      return null;
+    }
+  }, [fail]);
+
+  // The person's live chats: after a reload the panel lists whatever is still live.
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const libraryRepos = repos ?? listedRepos;
+  // The chosen repository: the first one, until the person picks another.
+  const repoChoice = libraryRepos.includes(repo) ? repo : (libraryRepos[0] ?? '');
+
+  // The open chat's events. A new connection starts at the chat's first event, so reopening shows them all; the
+  // browser's own reconnect sends Last-Event-ID, so none repeats.
+  const openId = open?.sessionId ?? null;
+  useEffect(() => {
+    setTranscript(emptyTranscript);
+    setReconnecting(false);
+    if (openId === null) return;
+    const source = new EventSource(eventsUrl(openId));
+    let lastId: string | null = null;
+    source.onopen = () => setReconnecting(false);
+    source.onmessage = (message: MessageEvent<string>) => {
+      if (message.lastEventId !== '' && message.lastEventId === lastId) return;
+      lastId = message.lastEventId;
+      let event: ChatEvent;
+      try {
+        event = JSON.parse(message.data) as ChatEvent;
+      } catch {
+        return;
+      }
+      setReconnecting(false);
+      setTranscript((t) => applyEvent(t, event));
+    };
+    source.onerror = () => {
+      if (source.readyState !== CLOSED) {
+        setReconnecting(true);
+        return;
+      }
+      // Whether the chat ended is Core's answer, not the closed stream's: re-read the list. Only a list that was read
+      // and lacks the chat means it ended; a failed read keeps the chat listed, with the list's error.
+      setReconnecting(false);
+      void refresh().then((live) => {
+        if (openRef.current?.sessionId !== openId) return;
+        setOpen(null);
+        if (live !== null && !live.some((s) => s.sessionId === openId)) setEndedNote('The session has ended.');
+        else setRefusal(STREAM_LOST);
+      });
+    };
+    return () => source.close();
+  }, [openId, refresh, setOpen]);
+
+  const openChat = useCallback(
+    (s: ChatSession) => {
+      setEndedNote(null);
+      setRefusal(null);
+      setOpen(s);
+    },
+    [setOpen],
+  );
+
+  const closeChat = useCallback(() => setOpen(null), [setOpen]);
+
+  const send = useCallback(async () => {
+    const message = text.trim();
+    if (message === '' || sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    setSendOutcome(null);
+    setRefusal(null);
+    if (pending.current?.text !== message) pending.current = { id: newRequestId(), text: message };
+    const outgoing = pending.current;
+    try {
+      let target = openRef.current;
+      if (target === null) {
+        // The first "Send" starts the chat, and then sends to it.
+        let made: { sessionId: string; repo: string };
+        try {
+          made = await startSession(libraryRepos.length > 1 ? repoChoice : null);
+        } catch (e) {
+          setSendOutcome('refused');
+          fail(e, setRefusal, START_LOST);
+          void refresh();
+          return;
+        }
+        const session: ChatSession = { sessionId: made.sessionId, repo: made.repo, startedAt: new Date().toISOString() };
+        target = session;
+        setSessions((list) => [...(list ?? []).filter((s) => s.sessionId !== session.sessionId), session]);
+        setEndedNote(null);
+        setOpen(session);
+      }
+      await sendMessage(target.sessionId, outgoing);
+      // Core holds the message: the box empties, unless the person has already written something else.
+      if (pending.current === outgoing) pending.current = null;
+      setTextState((t) => (t.trim() === message ? '' : t));
+      setSendOutcome('sent');
+    } catch (err) {
+      setSendOutcome('refused');
+      fail(err, setRefusal, MESSAGE_LOST);
+      void refresh();
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }, [text, libraryRepos.length, repoChoice, fail, refresh, setOpen]);
+
+  const interrupt = useCallback(async (): Promise<boolean> => {
+    const target = openRef.current;
+    if (target === null) return false;
+    setRefusal(null);
+    try {
+      await interruptSession(target.sessionId);
+      return true;
+    } catch (err) {
+      fail(err, setRefusal, 'No answer came from Core to the interrupt.');
+      return false;
+    }
+  }, [fail]);
+
+  const end = useCallback(
+    async (session: ChatSession) => {
+      setRefusal(null);
+      try {
+        await endSession(session.sessionId);
+      } catch (err) {
+        fail(err, setRefusal, 'No answer came from Core to the end of the chat.');
+        // A 404 means the chat is already gone; any other refusal leaves it where it is.
+        const live = await refresh();
+        if (live !== null && !live.some((s) => s.sessionId === session.sessionId) && openRef.current?.sessionId === session.sessionId) setOpen(null);
+        return;
+      }
+      setSessions((list) => (list === null ? list : list.filter((s) => s.sessionId !== session.sessionId)));
+      if (openRef.current?.sessionId === session.sessionId) setOpen(null);
+    },
+    [fail, refresh, setOpen],
+  );
+
+  return {
+    sessions,
+    repos: libraryRepos,
+    repo: repoChoice,
+    setRepo,
+    listNote,
+    endedNote,
+    open,
+    transcript,
+    reconnecting,
+    text,
+    setText,
+    refusal,
+    sending,
+    sendOutcome,
+    openChat,
+    closeChat,
+    send,
+    interrupt,
+    end,
+  };
+}

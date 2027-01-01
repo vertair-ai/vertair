@@ -14,13 +14,17 @@ async function setup(options: { repos?: string[]; limit?: number; before?: (api:
   return { api, chat, user, panel };
 }
 
-const startButton = () => screen.getByRole('button', { name: 'Start session' });
 const message = () => screen.getByRole('textbox', { name: 'Message' });
 
-async function startAndOpen(env: Awaited<ReturnType<typeof setup>>) {
-  await env.user.click(startButton());
+/** The first "Send" with no chat open starts a chat and sends `text` to it; the chat is then open. */
+async function startAndOpen(env: Awaited<ReturnType<typeof setup>>, text = 'Hello') {
+  const before = env.chat.messages.length;
+  await env.user.type(message(), text);
+  await env.user.click(screen.getByRole('button', { name: 'Send' }));
   await screen.findByRole('log', { name: 'Conversation' });
-  return [...env.chat.sessions.values()][0];
+  await waitFor(() => expect(env.chat.messages.length).toBe(before + 1));
+  await waitFor(() => expect(message()).toHaveValue(''));
+  return [...env.chat.sessions.values()][env.chat.sessions.size - 1];
 }
 
 describe('the Chat panel (REQ-01)', () => {
@@ -31,12 +35,16 @@ describe('the Chat panel (REQ-01)', () => {
     expect(await within(left).findByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
   });
 
-  it('offers start, send, interrupt and end session, and no send or interrupt before a session is open', async () => {
+  it('offers the message box for a new chat with no "Start session", and interrupt and end session once a chat is open', async () => {
     const env = await setup();
-    expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Start session' })).toBeNull();
+    expect(message()).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Interrupt' })).toBeNull();
     const session = await startAndOpen(env);
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Interrupt' })).toBeDisabled();
+    // The message's user event started the turn.
+    expect(screen.getByRole('button', { name: 'Interrupt' })).toBeEnabled();
     expect(screen.getByRole('button', { name: /^End session/ })).toBeInTheDocument();
     expect(session.repo).toBe('library');
   });
@@ -58,11 +66,11 @@ describe('the Chat panel (REQ-01)', () => {
 
   it('sends a prompt and shows the streamed reply before the turn finishes', async () => {
     const env = await setup();
-    const session = await startAndOpen(env);
-    await env.user.type(message(), 'Summarise the doc');
-    await env.user.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(env.chat.messages).toEqual(['Summarise the doc']));
+    const session = await startAndOpen(env, 'Summarise the doc');
+    expect(env.chat.messages).toEqual(['Summarise the doc']);
     expect(message()).toHaveValue('');
+    // The person's message is drawn from its user event in the stream.
+    expect(session.events[0].fields).toMatchObject({ type: 'user', text: 'Summarise the doc' });
     expect(screen.getByText('Summarise the doc')).toBeInTheDocument();
 
     env.chat.emit(session.sessionId, { type: 'text', text: 'The doc ' });
@@ -82,9 +90,7 @@ describe('the Chat panel (REQ-01)', () => {
 
   it('shows a Markdown reply formatted, with HTML in it as characters, and the person\'s prompt as plain text', async () => {
     const env = await setup();
-    const session = await startAndOpen(env);
-    await env.user.type(message(), 'Plain **prompt**');
-    await env.user.click(screen.getByRole('button', { name: 'Send' }));
+    const session = await startAndOpen(env, 'Plain **prompt**');
     act(() => env.chat.emit(session.sessionId, { type: 'text', text: '## Summary\n\n- one **bold** point\n- the `code` span\n\nbefore <script>alert(1)</script> after' }));
     act(() => env.chat.emit(session.sessionId, { type: 'turn_end' }));
     await screen.findByText('Turn finished.');
@@ -163,9 +169,7 @@ describe('the Chat panel (REQ-01)', () => {
 
   it('ends the current turn on interrupt and the session still takes a prompt', async () => {
     const env = await setup();
-    const session = await startAndOpen(env);
-    await env.user.type(message(), 'First');
-    await env.user.click(screen.getByRole('button', { name: 'Send' }));
+    const session = await startAndOpen(env, 'First');
     env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
     await screen.findByText('working');
 
@@ -199,7 +203,7 @@ describe('the Chat panel (REQ-01)', () => {
     expect(stream.readyState).toBe(2);
     // Core's own list no longer holds it.
     const listed = await (await fetch('/api/chat/sessions')).json();
-    expect(listed).toEqual({ sessions: [] });
+    expect(listed).toEqual({ sessions: [], repos: ['library'] });
   });
 
   it('lists a live session after a reload, and reopening it shows its events from the first', async () => {
@@ -245,30 +249,39 @@ describe('the Chat panel (REQ-01)', () => {
     ['409', 409, { error: 'You already have 2 chat sessions; end one first.' }, 'You already have 2 chat sessions; end one first.'],
     ['503', 503, { error: 'The chat service did not answer in time.' }, 'The chat service did not answer in time.'],
     ['404', 404, { error: 'no such repository' }, 'no such repository'],
-  ])('shows Core\'s reason when a start is refused with %s', async (_n, status, body, reason) => {
+  ])('shows Core\'s reason when the start of a first message is refused with %s, and keeps the text', async (_n, status, body, reason) => {
     const env = await setup();
     env.chat.refuseNext('start', status, body);
-    await env.user.click(startButton());
+    await env.user.type(message(), 'Hello');
+    await env.user.click(screen.getByRole('button', { name: 'Send' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(reason);
     expect(screen.queryByRole('log', { name: 'Conversation' })).toBeNull();
-    expect(startButton()).toBeEnabled();
+    expect(message()).toHaveValue('Hello');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    expect(env.chat.messages).toEqual([]);
   });
 
   it('refuses a third session through Core\'s limit and shows the reason it gives', async () => {
     const env = await setup({ limit: 1 });
     await startAndOpen(env);
-    await env.user.click(startButton());
+    // Back to the list, where the message box is for a new chat.
+    await env.user.click(screen.getByRole('button', { name: 'All chats' }));
+    await env.user.type(message(), 'Another');
+    await env.user.click(screen.getByRole('button', { name: 'Send' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('You already have 1 chat sessions; end one first.');
+    expect(message()).toHaveValue('Another');
     expect(env.chat.sessions.size).toBe(1);
   });
 
-  it('shows "Starting" while the start waits, and disables a second start', async () => {
+  it('shows "Starting" while the start waits, and disables a second send', async () => {
     const env = await setup();
     const release = env.chat.holdStart();
-    await env.user.click(startButton());
+    await env.user.type(message(), 'Hello');
+    await env.user.click(screen.getByRole('button', { name: 'Send' }));
     expect(await screen.findByRole('button', { name: 'Starting…' })).toBeDisabled();
     release();
     await screen.findByRole('log', { name: 'Conversation' });
+    await waitFor(() => expect(env.chat.messages).toEqual(['Hello']));
   });
 
   it('resumes a dropped stream after the last event it saw, and repeats none', async () => {
@@ -277,14 +290,16 @@ describe('the Chat panel (REQ-01)', () => {
     env.chat.emit(session.sessionId, { type: 'text', text: 'one ' });
     await screen.findByText('one');
     const stream = env.chat.streams(session.sessionId)[0];
+    const seen = String(session.events.length);
     act(() => stream.drop());
     expect(await screen.findByText('Reconnecting…')).toBeInTheDocument();
     // The agent writes while the connection is down.
-    session.events.push({ id: '2', fields: { type: 'text', text: 'two ' } });
-    session.events.push({ id: '3', fields: { type: 'text', text: 'three' } });
+    session.events.push({ id: String(session.events.length + 1), fields: { type: 'text', text: 'two ' } });
+    session.events.push({ id: String(session.events.length + 1), fields: { type: 'text', text: 'three' } });
     env.chat.reconnect();
     expect(await screen.findByText('one two three')).toBeInTheDocument();
-    expect(stream.connections).toEqual([null, '1']);
+    expect(stream.connections).toEqual([null, seen]);
+    expect(screen.getAllByText('Hello')).toHaveLength(1);
     expect(screen.queryByText('Reconnecting…')).toBeNull();
   });
 
@@ -368,7 +383,7 @@ describe('the Chat panel (REQ-01)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('no such session');
     // The text stays for the person to copy; nothing was sent.
     expect(message()).toHaveValue('hello?');
-    expect(env.chat.messages).toEqual([]);
+    expect(env.chat.messages).toEqual(['Hello']);
   });
 
   it('tells the person when the session list cannot be read (Redis down)', async () => {
@@ -377,14 +392,12 @@ describe('the Chat panel (REQ-01)', () => {
     chat.refuseNext('list', 503, { error: 'Chat is unavailable.' });
     renderApp('#/documents');
     expect(await screen.findByText('Chat is unavailable.')).toBeInTheDocument();
-    expect(startButton()).toBeEnabled();
+    expect(message()).toBeEnabled();
   });
 
   it('uses only Core\'s chat routes for the whole flow', async () => {
     const env = await setup();
-    const session = await startAndOpen(env);
-    await env.user.type(message(), 'x');
-    await env.user.click(screen.getByRole('button', { name: 'Send' }));
+    const session = await startAndOpen(env, 'x');
     env.chat.emit(session.sessionId, { type: 'text', text: 'y' });
     await env.user.click(screen.getByRole('button', { name: 'Interrupt' }));
     await env.user.click(screen.getByRole('button', { name: /^End session/ }));
@@ -418,22 +431,24 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
 
   it('does not take the focus when the panel first shows', async () => {
     await setup();
-    expect(startButton()).not.toHaveFocus();
-    expect(document.activeElement).not.toBe(startButton());
+    expect(message()).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
   });
 
-  it('after a refused "Start session" the focus is on it again', async () => {
+  it('after a refused start of a first message the text is still there and the focus is on "Send"', async () => {
     const env = await setup({ before: blurWhile('POST', START) });
     env.chat.refuseNext('start', 409, { error: 'You already have 3 chat sessions; end one first.' });
-    await env.user.click(startButton());
+    await env.user.type(message(), 'Hello');
+    await env.user.click(sendButton());
     expect(await within(env.panel).findByRole('alert')).toHaveTextContent('You already have 3 chat sessions');
-    await waitFor(() => expect(startButton()).toHaveFocus());
+    expect(message()).toHaveValue('Hello');
+    await waitFor(() => expect(sendButton()).toHaveFocus());
   });
 
-  it('after a started session the focus is on "Start session" again', async () => {
+  it('after a first message started a chat the focus is in the field', async () => {
     const env = await setup({ before: blurWhile('POST', START) });
     await startAndOpen(env);
-    await waitFor(() => expect(startButton()).toHaveFocus());
+    await waitFor(() => expect(message()).toHaveFocus());
   });
 
   it('after a refused "Send" the text is still there and the focus is on "Send"', async () => {
@@ -449,10 +464,10 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
 
   it('after a sent message the field is empty, "Send" is disabled, and the focus is in the field', async () => {
     const env = await setup({ before: blurWhile('POST', MESSAGE) });
-    await startAndOpen(env);
+    await startAndOpen(env, 'First');
     await env.user.type(message(), 'Hello');
     await env.user.click(sendButton());
-    await waitFor(() => expect(env.chat.messages).toEqual(['Hello']));
+    await waitFor(() => expect(env.chat.messages).toEqual(['First', 'Hello']));
     expect(message()).toHaveValue('');
     expect(sendButton()).toBeDisabled();
     await waitFor(() => expect(message()).toHaveFocus());
@@ -460,9 +475,7 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
 
   it('after a refused "Interrupt" the turn still runs and the focus stays on "Interrupt"', async () => {
     const env = await setup();
-    const session = await startAndOpen(env);
-    await env.user.type(message(), 'First');
-    await env.user.click(sendButton());
+    const session = await startAndOpen(env, 'First');
     env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
     await screen.findByText('working');
     env.chat.refuseNext('interrupt', 409, { error: 'no turn to interrupt' });
@@ -474,9 +487,7 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
 
   it('when "Interrupt" was pressed and the turn ends, the focus goes to the field', async () => {
     const env = await setup();
-    const session = await startAndOpen(env);
-    await env.user.type(message(), 'First');
-    await env.user.click(sendButton());
+    const session = await startAndOpen(env, 'First');
     env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
     await screen.findByText('working');
     await env.user.click(interruptButton());
@@ -491,9 +502,7 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
 
   it('a turn that ends without "Interrupt" pressed does not move the focus', async () => {
     const env = await setup();
-    const session = await startAndOpen(env);
-    await env.user.type(message(), 'First');
-    await env.user.click(sendButton());
+    const session = await startAndOpen(env, 'First');
     env.chat.emit(session.sessionId, { type: 'text', text: 'working' });
     await screen.findByText('working');
     // The focus is on the page's body, as a browser leaves it after a disabled button.
@@ -508,7 +517,8 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
     const env = await setup({
       before: (api) =>
         api.on((req) => {
-          if (req.method === 'POST' && MESSAGE.test(req.path)) screen.getByRole('button', { name: /^End session/ }).focus();
+          // The first message, which starts the chat, comes before the chat is listed.
+          if (req.method === 'POST' && MESSAGE.test(req.path)) screen.queryByRole('button', { name: /^End session/ })?.focus();
           return undefined;
         }),
     });
