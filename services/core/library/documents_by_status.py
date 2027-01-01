@@ -26,8 +26,9 @@ functions. Replaced documents are not listed.
 number of specifications: those of ``_features_of``, and here one for the
 specifications outside the projects' repositories, one for their
 supersession links, two for their stories (``_story_baselines``), one for
-the features of the projects that failed (only when one did), and those of
-the first group, which do not grow with the number of its items either.
+the features of the parts that failed (only when a project or the part
+outside the projects did), and those of the first group, which do not grow
+with the number of its items either.
 Git runs once for each project's repository (in ``_features_of``), once for
 each other repository that holds a specification, and once more for each
 repository that holds a document of the first group. A document outside
@@ -161,16 +162,23 @@ def _title(record: Artifact, text: str | None) -> str:
 
 # -------------------------------------------------------- specifications
 
+def _outside_records(project_prefixes):
+    """The PRD and Feature Specification records outside every project's
+    repository, replaced ones included: the one definition of "outside",
+    which ``_outside`` and ``_unknown_features`` share. A query, not run."""
+    query = Artifact.objects.filter(document_type_id__in=(PRD_TYPE, FEATURE_TYPE))
+    for prefix in project_prefixes:
+        query = query.exclude(file__startswith=prefix)
+    return query
+
+
 def _outside(project_prefixes) -> list[dict]:
     """The specifications outside every project's repository that are not
     replaced, in the form of ``_features_of``'s ``documents``. One statement
     for the records, one for their supersession links, two for their
     stories; git or the stored file for the texts. Raises ``_GitFailed``
     when a run of git fails."""
-    query = Artifact.objects.filter(document_type_id__in=(PRD_TYPE, FEATURE_TYPE))
-    for prefix in project_prefixes:
-        query = query.exclude(file__startswith=prefix)
-    records = list(query.order_by('file', 'id'))
+    records = list(_outside_records(project_prefixes).order_by('file', 'id'))
     if not records:
         return []
     replaced = set(ArtifactSupersession.objects.filter(superseded_id__in=[r.id for r in records])
@@ -190,30 +198,37 @@ def _outside(project_prefixes) -> list[dict]:
     return out
 
 
-def _unknown_features(failed_projects) -> set:
-    """The governing PRDs of the live feature specifications in the
-    repositories of the projects that could not be read: those features
-    have no state (REQ-07). One statement, only when a project failed."""
-    if not failed_projects:
+def _unknown_features(failed_projects, outside_prefixes=None) -> set:
+    """The governing PRDs of the live feature specifications of the parts
+    that could not be read: the repositories of ``failed_projects``, and,
+    when ``outside_prefixes`` is given, the specifications outside those
+    project repositories (``_outside_records``). Those features have no
+    state (REQ-07). One statement, only when a part failed."""
+    if not failed_projects and outside_prefixes is None:
         return set()
     where = Q()
     for project in failed_projects:
         where |= Q(file__startswith=f'{storage.GIT_DIR}/{project}/')
+    if outside_prefixes is not None:
+        where |= Q(id__in=_outside_records(outside_prefixes).values('id'))
     return set(Artifact.objects.filter(where, document_type_id=FEATURE_TYPE, governing_prd__isnull=False)
                .exclude(Exists(ArtifactSupersession.objects.filter(superseded_id=OuterRef('id'))))
                .values_list('governing_prd_id', flat=True))
 
 
-def _group_of(entry: dict, prd_features: dict, readable_tables: set, unknown: set) -> str | None:
+def _group_of(entry: dict, prd_features: dict, readable_tables: set, unknown: set | None) -> str | None:
     """REQ-07: the first row that applies decides. The states are
-    ``feature_state``'s; nothing here computes one."""
+    ``feature_state``'s; nothing here computes one. ``unknown`` holds the
+    PRDs with a feature of no state; None means no PRD can be known to have
+    all its features, so rows 2 and 3 apply to none."""
     record = entry['record']
     if record.document_type_id == FEATURE_TYPE:
         if entry['started']:
             return _STATE_GROUP.get(entry['state'], entry['status'])
         return entry['status']
     states = prd_features.get(record.id, [])
-    if states and record.id in readable_tables and record.id not in unknown and None not in states:
+    if (states and record.id in readable_tables and unknown is not None and record.id not in unknown
+            and None not in states):
         if all(state == features.STATE_DELIVERED for state in states):
             return 'Delivered'
         if any(state in (features.STATE_IN_PROGRESS, features.STATE_DELIVERED) for state in states):
@@ -251,11 +266,14 @@ def _specifications() -> tuple[list[dict], list[dict]]:
             if record.document_type_id == PRD_TYPE and str(record.id) not in unreadable:
                 readable_tables.add(record.id)
             entries.append(entry)
+    prefixes = [f'{storage.GIT_DIR}/{project}/' for project in projects]
+    outside_failed = False
     try:
-        entries += _outside([f'{storage.GIT_DIR}/{project}/' for project in projects])
+        entries += _outside(prefixes)
     except Exception:
         logger.exception('documents by status: the specifications outside the projects could not be read')
         failures.append({'part': PART_SPECIFICATIONS, 'project': None, 'reason': OUTSIDE_REASON})
+        outside_failed = True
     entries = [entry for entry in entries if not entry['replaced']]
     for entry in entries:
         record = entry['record']
@@ -263,7 +281,12 @@ def _specifications() -> tuple[list[dict], list[dict]]:
             prd_titles[str(record.id)] = entry['title']
         elif record.governing_prd_id is not None:
             prd_features.setdefault(record.governing_prd_id, []).append(entry['state'])
-    unknown = _unknown_features(failed_projects)
+    try:
+        unknown = _unknown_features(failed_projects, prefixes if outside_failed else None)
+    except Exception:
+        # Only reached after a part failed, which ``failures`` already names.
+        logger.exception('documents by status: the features of the parts that failed could not be read')
+        unknown = None
 
     grouped = {status: [] for status in GROUPS}
     for entry in entries:
