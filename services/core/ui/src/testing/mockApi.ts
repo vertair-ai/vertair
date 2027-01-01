@@ -8,6 +8,7 @@ import type { Release, ReleaseApprovalWrite } from '../platform/releases';
 import type { Feature, FeatureDetail, Features, FeatureStart, ReshapeRequest } from '../platform/features';
 import type { PrdRequestProject } from '../platform/prdRequests';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
+import type { DocumentsByStatusList } from '../platform/documentsByStatus';
 import type { SearchAnswer } from '../platform/search';
 import type { Approval, PrdReview, ReshapeReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
 
@@ -84,7 +85,22 @@ export interface MockOptions {
    * The default refuses in the order of REQ-08's table and otherwise records the answer as Core does.
    */
   approvalAnswer?: (id: string, body: { action?: unknown; text?: unknown }) => Answer | undefined;
+  /**
+   * What `GET /api/documents/by-status` answers (Documents by Status REQ-06), or a function that gives it at each read, so that a
+   * test can change it between reads. `EMPTY_DOCUMENTS_BY_STATUS` when none is given. A refusal goes through `on`.
+   */
+  documentsByStatus?: DocumentsByStatusList | (() => DocumentsByStatusList);
 }
+
+/**
+ * The answer of `GET /api/documents/by-status` for a library without specifications and with nothing for the person: an empty
+ * first group and the seven groups of REQ-06, in the order of PRD §7.10, each with an empty list.
+ */
+export const EMPTY_DOCUMENTS_BY_STATUS: DocumentsByStatusList = {
+  attention: [],
+  groups: (['Draft', 'WIP', 'Ready for Audit', 'Audited', 'In Progress', 'Delivered', null] as const).map((status) => ({ status, documents: [] })),
+  failures: [],
+};
 
 /** The `start` of a single read whose test gives none: not offered, with a sentence, empty lists and nulls (Reshape Features REQ-14). */
 export const START_NOT_OFFERED: FeatureStart = {
@@ -323,6 +339,10 @@ export function mockApi(options: MockOptions = {}) {
     const { method, path } = req;
     if (path === '/api/me') return { status: 200, body: { username, csrfToken: 'tok' } };
     if (path === '/api/documents' && method === 'GET') return { status: 200, body: listing() };
+    if (path === '/api/documents/by-status' && method === 'GET') {
+      const given = options.documentsByStatus;
+      return { status: 200, body: given === undefined ? EMPTY_DOCUMENTS_BY_STATUS : typeof given === 'function' ? given() : given };
+    }
     // No decision, unless a test installs `mockDecisions`.
     if (path.split('?')[0] === '/api/decisions' && method === 'GET') return { status: 200, body: [] };
     if (path.split('?')[0] === '/api/search' && method === 'GET') {
