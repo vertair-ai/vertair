@@ -654,6 +654,7 @@ def test_req08_two_statements_of_three_seconds_each_reach_the_work_item_limit(he
     assert 4.5 < seconds < 7
     assert _active_queries(other) == []
     assert _is_error(body['decisions']) and _is_error(body['workItems'])
+    assert 'took longer than 5 seconds' in body['workItems']['error']
     assert body['documents']['total'] == 1
 
 

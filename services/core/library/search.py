@@ -354,7 +354,7 @@ def _groups_of(search_groups, names: list[str], subject: str, whole: bytes, word
         return search_groups(whole, words)
     except Exception as err:
         stopped = isinstance(err, LimitReached) or (
-            isinstance(err, OperationalError) and getattr(err.__cause__, 'sqlstate', None) == QUERY_CANCELED)
+            isinstance(err, OperationalError) and getattr(err.__cause__, 'pgcode', None) == QUERY_CANCELED)
         logger.error('the search of %s %s: %s\n%s', subject, 'reached its limit' if stopped else 'failed',
                      err if isinstance(err, OSError) else type(err).__name__,
                      ''.join(traceback.format_tb(err.__traceback__)))
