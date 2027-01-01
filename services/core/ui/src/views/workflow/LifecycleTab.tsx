@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { GateError } from '../../platform/api';
 import { refusalText } from '../../platform/library';
 import { readLifecycle, type LifecycleStep } from '../../platform/statuses';
+import { button } from '../../components/WorkItemModal';
+import { WorkItemPaths } from './WorkItemPaths';
 
 function List({ title, items }: { title: string; items: string[] }) {
   return (
@@ -12,11 +14,16 @@ function List({ title, items }: { title: string; items: string[] }) {
   );
 }
 
-/** The lifecycle tab (Workflow View REQ-06): the steps in order, each joined to the next; read-only. */
+/**
+ * The lifecycle tab (Workflow View REQ-06, work-item paths REQ-13): the part "Define" with the steps in order, each
+ * joined to the next, then a line from the last step to the part "Build and release" (WorkItemPaths). The two parts
+ * come from two reads, and each shows its own error with "Try again". Read-only.
+ */
 export function LifecycleTab() {
   const [steps, setSteps] = useState<LifecycleStep[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -27,16 +34,25 @@ export function LifecycleTab() {
     return () => {
       live = false;
     };
+  }, [attempt]);
+
+  const again = useCallback(() => {
+    setError(null);
+    setAttempt((n) => n + 1);
   }, []);
 
   const step = steps?.find((s) => s.order === selected);
   return (
     <section aria-label="Lifecycle">
+      <h2 className="score-subheading m-0 mb-1">Define</h2>
       <p className="m-0 mb-3 text-muted-foreground">The lifecycle ships with Vertair. It is shown here read-only.</p>
       {error !== null && (
-        <p role="alert" className="mb-3 rounded-control border border-destructive px-3 py-2 text-destructive">
-          {error}
-        </p>
+        <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-control border border-destructive px-3 py-2 text-destructive">
+          <span>{error}</span>
+          <button type="button" onClick={again} className={`${button} shrink-0`}>
+            Try again
+          </button>
+        </div>
       )}
       {steps === null ? (
         error === null && <p className="text-muted-foreground">Loading…</p>
@@ -90,6 +106,12 @@ export function LifecycleTab() {
           )}
         </div>
       )}
+      {steps !== null && steps.length > 0 ? (
+        <div data-edge={`${steps[steps.length - 1].order}->paths`} aria-hidden="true" className="ml-8 h-8 border-l border-border" />
+      ) : (
+        <div className="h-6" />
+      )}
+      <WorkItemPaths />
     </section>
   );
 }

@@ -258,4 +258,52 @@ describe('the lifecycle tab (REQ-06)', () => {
     expect(window.location.hash).toBe('#/workflow?project=alpha&tab=lifecycle');
     expect(await screen.findByTestId('lifecycle-graph')).toBeInTheDocument();
   });
+
+  // Work-item paths REQ-13: the two parts of the tab. The paths themselves are in WorkItemPaths.test.tsx.
+  test('the five steps stand under the heading Define, and a hidden line joins the last to the part Build and release', async () => {
+    const { api, core } = await setup('#/workflow?tab=lifecycle');
+    const list = await screen.findByTestId('lifecycle-graph');
+    const section = screen.getByRole('region', { name: 'Lifecycle' });
+    const headings = within(section).getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    expect(headings).toEqual(['Define', 'Build and release']);
+    const define = within(section).getByRole('heading', { name: 'Define' });
+    expect(define.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(LIFECYCLE_STEPS.map((s) => s.label));
+    expect(LIFECYCLE_STEPS[LIFECYCLE_STEPS.length - 1].label).toBe('Draft the build brief');
+    const line = section.querySelector('[data-edge="7->paths"]')!;
+    expect(line).toHaveAttribute('aria-hidden', 'true');
+    const paths = await screen.findByTestId('work-item-paths');
+    expect(list.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.compareDocumentPosition(paths) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await screen.findByTestId('path-list');
+    expect(core.lifecycleReads).toEqual(['/api/semantics/lifecycle']);
+    expect(core.movesReads).toEqual(['/api/work-item-moves']);
+    expect(api.requests.filter((r) => r.method !== 'GET')).toHaveLength(0);
+    onlyApiCalls(api);
+  });
+
+  test('with the lifecycle read refused, Define shows the error and Try again, and the paths show in full', async () => {
+    const { core, user } = await setup('#/workflow?tab=lifecycle', { refuseLifecycle: 'Memory is not answering.' });
+    const paths = await screen.findByTestId('path-list');
+    expect(paths.querySelectorAll(':scope > li')).toHaveLength(6);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Memory is not answering.');
+    expect(within(screen.getByTestId('work-item-paths')).queryByRole('alert')).toBeNull();
+    expect(screen.queryByTestId('lifecycle-graph')).toBeNull();
+    core.state.refuseLifecycle = undefined;
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+    const list = await screen.findByTestId('lifecycle-graph');
+    expect([...list.querySelectorAll('[data-step]')].map((s) => Number(s.getAttribute('data-step')))).toEqual([1, 2, 4, 6, 7]);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(core.lifecycleReads).toHaveLength(2);
+    expect(core.movesReads).toHaveLength(1);
+  });
+
+  test('with the read of the paths refused, the five steps show in full', async () => {
+    await setup('#/workflow?tab=lifecycle', { refuseMoves: 'Core could not build the drawing.' });
+    const list = await screen.findByTestId('lifecycle-graph');
+    expect(within(list).getAllByRole('button')).toHaveLength(5);
+    expect(await within(screen.getByTestId('work-item-paths')).findByRole('alert')).toHaveTextContent('Core could not build the drawing.');
+    expect(screen.getByText(/ships with Vertair/)).toBeInTheDocument();
+  });
 });
