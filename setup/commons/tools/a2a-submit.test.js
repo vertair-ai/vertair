@@ -814,11 +814,22 @@ const PM_CASES = [
     name: 'create-person-task (an open decision)',
     args: ['create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Decide the store',
       '--description', 'Question key: k-1\n### Decision 1: Which store?', '--artifact', 'artifact-9',
-      '--record-task-description', 'Question key: k-1'],
+      '--record-task-description', 'Question key: k-1', '--settles-nothing', '3,4'],
     data: {
       operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide the store',
       description: 'Question key: k-1\n### Decision 1: Which store?', artifactId: 'artifact-9',
-      recordTaskDescription: 'Question key: k-1',
+      recordTaskDescription: 'Question key: k-1', settlesNothing: [3, 4],
+    },
+  },
+  // Decision Status REQ-02: the list is sent as numbers, spaces after the commas aside.
+  {
+    name: 'create-person-task (an open decision with one mark, spaced)',
+    args: ['create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Decide the store',
+      '--description', 'Question key: k-3', '--record-task-description', 'Question key: k-3',
+      '--settles-nothing', ' 5 '],
+    data: {
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide the store',
+      description: 'Question key: k-3', recordTaskDescription: 'Question key: k-3', settlesNothing: [5],
     },
   },
   {
@@ -846,6 +857,19 @@ const PM_CASES = [
     args: ['update-open-decision', '--text', 'Re-presented as a new open decision.'],
     text: 'Re-presented as a new open decision.',
     data: { operation: 'update_open_decision' },
+  },
+  // Decision Status REQ-04
+  {
+    name: 'update-open-decision (a send-back)',
+    args: ['update-open-decision', '--text', 'This answer settles nothing.', '--send-back', 'true'],
+    text: 'This answer settles nothing.',
+    data: { operation: 'update_open_decision', sendBack: true },
+  },
+  {
+    name: 'update-open-decision (a close, and no send-back)',
+    args: ['update-open-decision', '--text', 'Recorded.', '--close', 'true', '--send-back', 'false'],
+    text: 'Recorded.',
+    data: { operation: 'update_open_decision', close: true, sendBack: false },
   },
   // Decision and Approval Types REQ-06
   {
@@ -887,6 +911,20 @@ test('PM Agents: each operation refuses a request missing what it needs, and pub
     [['record-decision', '--record', '[1,2]'], /--record is a JSON object/],
     [['update-open-decision', '--close', 'true'], /--text is required/],
     [['update-open-decision', '--text', 'x', '--close', 'yes'], /--close is "true" or "false"/],
+    // Decision Status REQ-02: the missing option, the option without a record
+    // task, and the lists that the rule of REQ-01 refuses.
+    [['create-person-task', '--user', 'owner', '--parent', 'p', '--display-name', 'x', '--description', 'd',
+      '--record-task-description', 'r'], /--settles-nothing is required with --record-task-description/],
+    [['create-person-task', '--user', 'owner', '--parent', 'p', '--display-name', 'x', '--description', 'd',
+      '--settles-nothing', '3'], /--settles-nothing belongs to an open decision/],
+    ...['', '0', '-1', '2.5', '3,3', 'a', '3,,4', 'true',
+      Array.from({ length: 21 }, (_, i) => String(i + 1)).join(',')].map(value => [
+      ['create-person-task', '--user', 'owner', '--parent', 'p', '--display-name', 'x', '--description', 'd',
+        '--record-task-description', 'r', `--settles-nothing=${value}`],
+      /--settles-nothing is 1 to 20 different whole numbers above zero/]),
+    // Decision Status REQ-04: both flags.
+    [['update-open-decision', '--text', 'x', '--send-back', 'yes'], /--send-back is "true" or "false"/],
+    [['update-open-decision', '--text', 'x', '--close', 'true', '--send-back', 'true'], /--close true and --send-back true do not go together/],
     // Decision and Approval Types REQ-06: each of the five flags is required.
     ...['user', 'artifact', 'display-name', 'allows', 'does-not-allow'].map(flag => {
       const flags = { user: 'owner', artifact: 'artifact-9', 'display-name': 'Approve', allows: 'a', 'does-not-allow': 'b' };
@@ -902,6 +940,13 @@ test('PM Agents: each operation refuses a request missing what it needs, and pub
     assert.match(result.stderr, expected);
     assert.equal((await entries()).length, 0, 'nothing was published');
   }
+});
+
+test('Decision Status REQ-02, REQ-04: the usage text names --settles-nothing and --send-back', async () => {
+  const result = await submit(newDispatch(), ['help']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /--settles-nothing/);
+  assert.match(result.stdout, /--send-back true/);
 });
 
 test('PM Agents: the usage text names each new operation', async () => {

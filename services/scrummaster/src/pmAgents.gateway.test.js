@@ -531,6 +531,71 @@ test('REQ-14, Decisions in the UI REQ-03: create_person_task without a record ta
   assert.equal('artifactLinks' in out.commands[0].payload.input, false);
 });
 
+// ---------------------------------------------------------------------------
+// Decision Status REQ-02: the marks of the options that settle nothing
+// ---------------------------------------------------------------------------
+
+test('Decision Status REQ-02: create_person_task with a record task sends settlesNothing in the input of the decision only', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = harness(t, { assignee: 'pm-adjudicating-agent' });
+  const env = envelope({
+    parts: op({
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide the store',
+      description: 'Question key: k-1', recordTaskDescription: 'Question key: k-1', settlesNothing: [3, 4],
+    }),
+  });
+  const outcome = await handleA2ASubmission(env, PROJECT);
+  assert.deepEqual(out.commands.map(c => c.payload.command), ['create', 'create', 'createLink', 'createLink']);
+  const [person, record] = out.commands;
+  assert.equal(person.payload.input.id, outcome.personTaskId);
+  assert.deepEqual(person.payload.input.settlesNothing, [3, 4]);
+  assert.equal('settlesNothing' in record.payload.input, false);
+});
+
+test('Decision Status REQ-02: an older create_person_task with a record task and no list creates the decision without settlesNothing', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = harness(t, { assignee: 'pm-adjudicating-agent' });
+  await handleA2ASubmission(envelope({
+    parts: op({
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide',
+      description: 'd', recordTaskDescription: 'r',
+    }),
+  }), PROJECT);
+  assert.deepEqual(out.commands.map(c => c.payload.command), ['create', 'create', 'createLink', 'createLink']);
+  assert.equal('settlesNothing' in out.commands[0].payload.input, false);
+});
+
+test('Decision Status REQ-02: a fact-finding task without a record task carries no settlesNothing', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = harness(t, { assignee: 'pm-adjudicating-agent' });
+  await handleA2ASubmission(envelope({
+    parts: op({
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Which port?',
+      description: 'Question key: k-2', settlesNothing: [1],
+    }),
+  }), PROJECT);
+  assert.deepEqual(out.commands.map(c => c.payload.command), ['create']);
+  assert.equal('settlesNothing' in out.commands[0].payload.input, false);
+});
+
+test('Decision Status REQ-01, REQ-02: a malformed settlesNothing is reported on the task, which is flagged, and creates nothing', async (t) => {
+  const lists = [[], [0], [-1], [2.5], [3, 3], ['3'], [true], null, '3,4', Array.from({ length: 21 }, (_, i) => i + 1)];
+  for (const list of lists) {
+    registerTask('pm-adjudicating-agent');
+    const out = harness(t, { assignee: 'pm-adjudicating-agent' });
+    const parts = op({
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'p', displayName: 'x', description: 'd',
+      recordTaskDescription: 'r', settlesNothing: list,
+    });
+    assert.equal(await handleA2ASubmission(envelope({ parts }), PROJECT), null, JSON.stringify(list));
+    assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus']);
+    assert.equal(out.commands[1].payload.status, 'needs-clarification');
+    assert.match(out.commands[0].payload.body,
+      /Cannot create_person_task — the request is missing a settlesNothing list of 1 to 20 different whole numbers above zero\./);
+    t.mock.restoreAll();
+  }
+});
+
 test('REQ-12: a redelivered create_person_task sends the same ids', async (t) => {
   const env = envelope({ parts: op({ operation: 'create_person_task', assigneeUser: 'owner', parentId: 'p', displayName: 'D', description: 'd', recordTaskDescription: 'r' }) });
   const fakeRedis = fakeRedisClient();
@@ -655,6 +720,60 @@ test('REQ-15: update_open_decision without close comments and leaves the open de
   assert.equal(commandsOf(out, 'transitionStatus').length, 0);
 });
 
+// ---------------------------------------------------------------------------
+// Decision Status REQ-04: an answer that settles nothing sends the decision back
+// ---------------------------------------------------------------------------
+
+test('Decision Status REQ-04: update_open_decision with sendBack comments, then moves the decision from ready to needs-clarification', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = harness(t, {
+    assignee: 'pm-adjudicating-agent',
+    links: [{ from_work_item_id: WORK_ITEM_ID, to_work_item_id: 'decision-1', link_type: 'records' }],
+  });
+  const env = envelope({ parts: op({ operation: 'update_open_decision', sendBack: true }, 'This answer settles nothing.') });
+  const outcome = await handleA2ASubmission(env, PROJECT);
+  assert.deepEqual(outcome, { openDecisionId: 'decision-1', closed: false, sentBack: true });
+  const actor = `pm-adjudicating-agent:${SESSION}`;
+  assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus']);
+  const [comment, sendBack] = out.commands;
+  assert.equal(comment.payload.workItemId, 'decision-1');
+  assert.equal(comment.payload.body, `[${actor}] This answer settles nothing.\nTicket: decision-1`);
+  assert.deepEqual(sendBack.payload, {
+    command: 'transitionStatus', actor, workItemId: 'decision-1', status: 'needs-clarification', expectedStatus: 'ready',
+  });
+  assert.deepEqual(sendBack.opts, { dedupeKey: `${env.messageId}:send-back-open-decision` });
+});
+
+test('Decision Status REQ-04: update_open_decision with sendBack false comments only, and its answer has no sentBack', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = harness(t, {
+    assignee: 'pm-adjudicating-agent',
+    links: [{ from_work_item_id: WORK_ITEM_ID, to_work_item_id: 'decision-1', link_type: 'records' }],
+  });
+  const outcome = await handleA2ASubmission(envelope({ parts: op({ operation: 'update_open_decision', sendBack: false }, 'x') }), PROJECT);
+  assert.deepEqual(outcome, { openDecisionId: 'decision-1', closed: false });
+  assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment']);
+});
+
+test('Decision Status REQ-04: a malformed sendBack, or close and sendBack both true, is reported on the task and changes nothing', async (t) => {
+  const cases = [
+    [op({ operation: 'update_open_decision', sendBack: 'yes' }, 'x'), /missing a sendBack flag of true or false/],
+    [op({ operation: 'update_open_decision', close: true, sendBack: true }, 'x'), /missing one of close and sendBack, not both/],
+  ];
+  for (const [parts, expected] of cases) {
+    registerTask('pm-adjudicating-agent');
+    const out = harness(t, {
+      assignee: 'pm-adjudicating-agent',
+      links: [{ from_work_item_id: WORK_ITEM_ID, to_work_item_id: 'decision-1', link_type: 'records' }],
+    });
+    assert.equal(await handleA2ASubmission(envelope({ parts }), PROJECT), null);
+    assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus']);
+    assert.equal(out.commands[0].payload.workItemId, WORK_ITEM_ID, 'the report goes on the record task, not on the decision');
+    assert.match(out.commands[0].payload.body, expected);
+    t.mock.restoreAll();
+  }
+});
+
 test('PM operations missing what their handler needs are reported on the task, which is flagged, and create nothing', async (t) => {
   const cases = [
     [op({ operation: 'create_work_item', parentId: 'p', displayName: 'x', status: 'ready' }), /Cannot create_work_item — the request is missing type\./],
@@ -728,6 +847,7 @@ test('tool to gateway: create-person-task and record-decision from the submit to
   const personEnvelope = await submitThroughTool([
     'create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Decide the store',
     '--description', 'Question key: k-1', '--record-task-description', 'Question key: k-1', '--artifact', 'art-9',
+    '--settles-nothing', '3,4',
   ]);
   const decisionEnvelope = await submitThroughTool(['record-decision', '--record', JSON.stringify({ id: 'd-7', question: 'q', chosen: 2 })]);
   const workEnvelope = await submitThroughTool(['create-work-item', '--type', 'task', '--parent', 'step-2', '--display-name', 'Draft', '--status', 'ready', '--agent', 'pm-drafting-agent']);
@@ -753,6 +873,8 @@ test('tool to gateway: create-person-task and record-decision from the submit to
   ]);
   assert.equal(out.commands[0].payload.input.assigneeUser, 'owner');
   assert.deepEqual(out.commands[0].payload.input.artifactLinks, ['art-9']);
+  assert.deepEqual(out.commands[0].payload.input.settlesNothing, [3, 4], 'Decision Status REQ-02: the marks reach the decision');
+  assert.equal('settlesNothing' in out.commands[1].payload.input, false, 'and not its record task');
   assert.equal(out.commands[3].payload.linkType, 'relates-to');
   assert.equal(out.commands[3].payload.toWorkItemId, 'step-2');
   assert.equal(out.commands[4].payload.id, 'd-7');
