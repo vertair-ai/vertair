@@ -272,7 +272,7 @@ def test_req05_a_start_issues_a_chat_credential_with_merge_and_status_and_record
 
     credential = credential_of(session_id, redis_client)
     assert (credential.credential_class, credential.name, sorted(credential.scopes)) == (
-        'chat', 'library-chat', ['merge', 'status'])
+        'chat', 'library-chat', ['merge', 'read', 'status'])
     record = redis_client.hgetall(chat.record_key(session_id))
     assert {k: record[k] for k in ('sessionId', 'username', 'repo', 'answered')} == {
         'sessionId': session_id, 'username': 'alice', 'repo': REPO, 'answered': '1'}

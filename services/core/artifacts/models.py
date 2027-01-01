@@ -267,14 +267,18 @@ class ArtifactSupersession(models.Model):
 # person.
 CREDENTIAL_CLASS_AGENT = 'agent'
 # Chat Panel REQ-05: the credential Core issues a chat session when the
-# session starts, named ``library-chat``, with ``merge`` and ``status`` only.
-# It lives only while its session's live key exists (``library.chat``).
+# session starts, named ``library-chat``, with ``merge``, ``status`` and
+# ``read`` only. It lives only while its session's live key exists
+# (``library.chat``).
 CREDENTIAL_CLASS_CHAT = 'chat'
 SCOPE_REGISTER = 'register'
 SCOPE_STATUS = 'status'
 SCOPE_MERGE = 'merge'
+# Chat on Every Page REQ-09: GET, as the chat's person, on a view that names
+# it (``library.auth``). Only the ``chat`` class carries it.
+SCOPE_READ = 'read'
 CLASS_SCOPES = {CREDENTIAL_CLASS_AGENT: [SCOPE_REGISTER, SCOPE_STATUS, SCOPE_MERGE],
-                CREDENTIAL_CLASS_CHAT: [SCOPE_MERGE, SCOPE_STATUS]}
+                CREDENTIAL_CLASS_CHAT: [SCOPE_MERGE, SCOPE_STATUS, SCOPE_READ]}
 ALL_SCOPES = sorted({scope for scopes in CLASS_SCOPES.values() for scope in scopes})
 
 
