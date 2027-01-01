@@ -42,7 +42,7 @@ from tests.test_decision_put_again import agent_decision, went_back_by_agent
 from tests.test_story_gate import delivered_story, finish, gate, start_check  # noqa: F401 - gate is a fixture
 from tests.test_subtask_completion import CANDIDATE, cut
 from tests.test_v82_audit_story_support import (  # noqa: F401 - audit_env is a fixture
-    DRAFTING, audit_env, audit_story, item, run_pass, scope_task,
+    DRAFTING, audit_env, audit_story, item, scope_task, started, verdict, write_iteration_row,
 )
 from tests.work_item_scenarios import last_move, new_item
 from workitems import command_consumer, moves, project_config, store, story_gate, write_gate
@@ -543,16 +543,19 @@ def test_req08_a_passing_pass_fails_as_one_act_when_vertair_cannot_end_a_task(au
                     assigneeAgentId=DRAFTING)
     WorkItem.objects.filter(pk=task).update(status='in-progress')
     without_rows(monkeypatch, 'audit-passed', 'pass-recorded', 'parts-finished', 'draft-finished')
-    records_before = PassRecord.objects.count()
     story_before, task_before = status_of(story), status_of(task)
+    pass_started = started(audit_env, task, 'p')
+    write_iteration_row(audit_env, 'p', pass_started['runBy'], pass_started['commit'])
+    [record] = PassRecord.objects.values()
 
     # `views.record_pass` answers only its own refusals, so the test client
     # passes the refusal on; its transaction is undone either way.
     with pytest.raises(store.MoveNotAllowedError):
-        run_pass(audit_env, task, 'p', 'Pass')
+        verdict(audit_env, task, 'p', 'Pass')
 
     assert (status_of(story), status_of(task)) == (story_before, task_before)
-    assert PassRecord.objects.count() == records_before
+    assert record['outcome'] == PassRecord.OPEN
+    assert list(PassRecord.objects.values()) == [record]
     assert not refusals(story) and not refusals(task)
 
 
