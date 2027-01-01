@@ -1295,7 +1295,7 @@ def transition_status(work_item_id, new_status: str, *, actor: Optional[str] = N
 
 
 def _validate_transition(item: WorkItem, new_status: str, *, origin: str = write_gate.Origins.DIRECT,
-                          accepting: bool = False) -> dict:
+                          accepting: bool = False, recording: bool = False) -> dict:
     """Every validation a status transition runs apart from the gate
     itself: the status vocabulary, a story's required fields, and the
     dependency gate. Shared by the recording path (inside its transaction,
@@ -1307,7 +1307,8 @@ def _validate_transition(item: WorkItem, new_status: str, *, origin: str = write
     and `approvals.answer`'s own: only those writes complete a delivered
     story (story-acceptance.md REQ-06) and a release (Release in Vertair
     REQ-08), and only the last moves an approval (Decision and Approval
-    Types REQ-09)."""
+    Types REQ-09). `recording` is `record_decision`'s own: the one way in
+    which Vertair closes a decision (decision-status.md REQ-05)."""
     from . import acceptance, release_approval  # they reach this module themselves
 
     custom_statuses = project_config.get_custom_statuses(item.project)
@@ -1349,12 +1350,13 @@ def _validate_transition(item: WorkItem, new_status: str, *, origin: str = write
             raise ValidationError(f'transitionStatus: {refusal}')
 
     # decision-status.md REQ-05: a decision that went back never closes, and
-    # an unanswered or cancelled one closes only by the administration form.
+    # an unanswered or cancelled one closes only by the administration form,
+    # and any other only by a person or with the record of its answer.
     # A repeated `done` stays "no change".
     if validity['baseline'] == 'done' and new_status != item.status:
         from library import decision_state  # it imports this module
 
-        refusal = decision_state.done_refusal(item, origin)
+        refusal = decision_state.done_refusal(item, origin, recording=recording)
         if refusal:
             raise ValidationError(refusal)
 
@@ -1382,11 +1384,13 @@ def _validate_transition(item: WorkItem, new_status: str, *, origin: str = write
 def _transition_status_core(work_item_id, new_status: str, *, actor: Optional[str] = None,
                              origin: str = write_gate.Origins.DIRECT,
                              expected_status: Optional[str] = None, deploying: bool = False,
-                             accepting: bool = False, maker: Optional[str] = None) -> WorkItem:
+                             accepting: bool = False, recording: bool = False,
+                             maker: Optional[str] = None) -> WorkItem:
     """`accepting` passes story-acceptance.md REQ-06's guard and Release in
     Vertair REQ-08's. Only `acceptance.accept_story` and
     `release_approval.approve` give it; `transition_status`, which every
-    route, command and form calls, does not take it.
+    route, command and form calls, does not take it. `recording` is given
+    only by `record_decision`.
 
     Work-item paths REQ-02: between the check of the expected status and
     `_validate_transition`, the earlier look refuses a move that no person
@@ -1406,7 +1410,7 @@ def _transition_status_core(work_item_id, new_status: str, *, actor: Optional[st
         move_maker = maker or moves.maker_of(origin)
         if new is not None and not moves.anyone_may_move(kind, old, new, move_maker):
             _refuse_move(item, new_status, move_maker, actor)
-    validity = _validate_transition(item, new_status, origin=origin, accepting=accepting)
+    validity = _validate_transition(item, new_status, origin=origin, accepting=accepting, recording=recording)
 
     changed = _apply_status_change(item, new_status, actor or 'system', origin, maker=maker)
     if changed and item.parent_id:
@@ -3976,6 +3980,10 @@ def record_decision(payload: dict, project: str, *, actor: Any) -> dict:
     transaction, the record, its premises, options and links, and the
     `decision.recorded` outbox row (REQ-10).
 
+    `recordTaskId` names the task that sent the record; the gateway sets it,
+    never the agent. When that task has a `records` link to a decision, the
+    decision closes in the same transaction (decision-status.md REQ-05).
+
     Idempotent on the caller's `id` (REQ-08): the same id with identical
     content returns the stored record, writes no row and no outbox row; the
     same id with different content raises ValidationError and leaves the
@@ -3985,6 +3993,9 @@ def record_decision(payload: dict, project: str, *, actor: Any) -> dict:
     if not _nonblank(project):
         raise ValidationError('recordDecision: the command envelope carries no project')
     wanted = _validate_decision(payload, actor)
+    record_task_id = _parse_uuid(payload.get('recordTaskId'))
+    if record_task_id is None and payload.get('recordTaskId') is not None:
+        raise ValidationError('recordDecision: recordTaskId is not a UUID')
 
     with transaction.atomic():
         existing = DecisionRecord.objects.filter(id=wanted['id']).first()
@@ -4029,7 +4040,32 @@ def record_decision(payload: dict, project: str, *, actor: Any) -> dict:
             payload={'id': str(record.id), 'project': project, 'chosenOptionNumber': record.chosen_option_number,
                      'workItemIds': [str(i) for i in wanted['work_item_order']]},
         )
+        if record_task_id is not None:
+            _close_recorded_decision(record_task_id, project, actor)
         return {**_decision_view(record), 'deduped': False}
+
+
+def _close_recorded_decision(record_task_id, project: str, actor: Any) -> None:
+    """decision-status.md REQ-05: close the decision that the task's
+    `records` link names. The link decides which decision closes, so the
+    agent's record cannot name another one. A decision that may not close (it
+    went back, it has no answer, or it is cancelled) keeps its status, and the
+    record stays. The caller holds the transaction."""
+    from library import decision_state  # it imports this module
+
+    link = WorkItemLink.objects.filter(from_work_item_id=record_task_id, link_type='records').first()
+    if link is None:
+        return
+    decision, tasks = decision_state.lock_with_record_tasks(link.to_work_item_id)
+    if decision is None or decision.project != project or decision_state.decision_state(decision, tasks) is None:
+        return
+    if work_item_baseline(decision) == 'done':
+        return
+    refusal = decision_state.done_refusal(decision, write_gate.Origins.DIRECT, recording=True)
+    if refusal:
+        logger.warning('recordDecision: decision %s keeps its status: %s', decision.id, refusal)
+        return
+    _transition_status_core(decision.id, 'done', actor=actor, recording=True)
 
 
 def _log_decision_access(operation: str, decision_id, actor: Optional[str]) -> None:

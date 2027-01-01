@@ -111,14 +111,14 @@ export const MOVES: WorkItemMoves = {
       "from": "any status",
       "to": "any status",
       "maker": "A person",
-      "sentence": "A person can set the status of a decision by hand. While the decision is open, only the administration form and the outside interface offer this.",
+      "sentence": "A person can set the status of a decision by hand. While the decision is open, only the administration form and the outside interface offer this, and the outside interface cannot close the decision.",
       "conditions": {
         "decision": [
           "Another item that blocks this one is not done yet.",
-          "A decision that went back to the one who asked cannot be closed. Vertair itself also cannot close a decision that has no answer or is cancelled."
+          "A decision that went back to the one who asked cannot be closed. Vertair itself closes a decision only when it stores the record of the answer."
         ]
       },
-      "full_sentence": "A person moves a decision from any status to any status. A person can set the status of a decision by hand. While the decision is open, only the administration form and the outside interface offer this."
+      "full_sentence": "A person moves a decision from any status to any status. A person can set the status of a decision by hand. While the decision is open, only the administration form and the outside interface offer this, and the outside interface cannot close the decision."
     },
     {
       "id": "story-accepted",
@@ -210,7 +210,7 @@ export const MOVES: WorkItemMoves = {
       "conditions": {
         "decision": [
           "The decision has no answer yet.",
-          "A decision that went back to the one who asked cannot be closed. Vertair itself also cannot close a decision that has no answer or is cancelled."
+          "A decision that went back to the one who asked cannot be closed. Vertair itself closes a decision only when it stores the record of the answer."
         ]
       },
       "full_sentence": "A person moves a decision from any open status to \"done\". The person who answered marks the decision done."
@@ -328,8 +328,7 @@ export const MOVES: WorkItemMoves = {
       "id": "parts-finished",
       "kinds": [
         "part",
-        "task",
-        "decision"
+        "task"
       ],
       "from": "any status",
       "to": "\"done\"",
@@ -343,14 +342,9 @@ export const MOVES: WorkItemMoves = {
         "task": [
           "A part is not done yet.",
           "An audit pass needs a recorded verdict. An audit needs a pass."
-        ],
-        "decision": [
-          "A part is not done yet.",
-          "An audit pass needs a recorded verdict. An audit needs a pass.",
-          "A decision that went back to the one who asked cannot be closed. Vertair itself also cannot close a decision that has no answer or is cancelled."
         ]
       },
-      "full_sentence": "Vertair itself moves a part of a story, a task, a bug or a decision from any status to \"done\". Every item under this one is done."
+      "full_sentence": "Vertair itself moves a part of a story, a task or a bug from any status to \"done\". Every item under this one is done."
     },
     {
       "id": "story-parts-finished",
@@ -831,13 +825,13 @@ export const MOVES: WorkItemMoves = {
       "from": "any status",
       "to": "\"done\"",
       "maker": "Vertair itself",
-      "sentence": "The task that records the answer closes the decision.",
+      "sentence": "Vertair closes the decision when it stores the record of the answer.",
       "conditions": {
         "decision": [
-          "A decision that went back to the one who asked cannot be closed. Vertair itself also cannot close a decision that has no answer or is cancelled."
+          "A decision that went back to the one who asked cannot be closed. Vertair itself closes a decision only when it stores the record of the answer."
         ]
       },
-      "full_sentence": "Vertair itself moves a decision from any status to \"done\". The task that records the answer closes the decision."
+      "full_sentence": "Vertair itself moves a decision from any status to \"done\". Vertair closes the decision when it stores the record of the answer."
     },
     {
       "id": "decision-sent-back",
@@ -1601,12 +1595,6 @@ export const MOVES: WorkItemMoves = {
         }
       ],
       "exceptions": [
-        {
-          "type": "move",
-          "id": "parts-finished",
-          "from": "any status",
-          "to": "done"
-        },
         {
           "type": "move",
           "id": "decision-sent-back",

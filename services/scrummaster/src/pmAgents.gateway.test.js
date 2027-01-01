@@ -685,38 +685,25 @@ test('REQ-15: record_decision forwards the decision record\'s fields as one reco
   assert.deepEqual(outcome, { decisionRecordId: 'd-1' });
   const [command] = commandsOf(out, 'recordDecision');
   const { notAField, actor, ...forwarded } = record;
-  assert.deepEqual(command.payload, { command: 'recordDecision', actor: `pm-adjudicating-agent:${SESSION}`, ...forwarded });
+  assert.deepEqual(command.payload, { command: 'recordDecision', actor: `pm-adjudicating-agent:${SESSION}`, recordTaskId: WORK_ITEM_ID, ...forwarded });
   assert.deepEqual(command.opts, { dedupeKey: `${env.messageId}:record-decision` });
 });
 
-test('REQ-17: update_open_decision comments on the open decision its records link names and, with close, moves it to done', async (t) => {
+test('REQ-17: update_open_decision comments on the open decision its records link names, and never closes it', async (t) => {
   registerTask('pm-adjudicating-agent');
   const out = harness(t, {
     assignee: 'pm-adjudicating-agent',
     links: [{ from_work_item_id: WORK_ITEM_ID, to_work_item_id: 'decision-1', link_type: 'records' }],
   });
-  const env = envelope({ parts: op({ operation: 'update_open_decision', close: true }, 'Recorded as decision d-1.') });
+  const env = envelope({ parts: op({ operation: 'update_open_decision' }, 'Recorded as decision d-1.') });
   const outcome = await handleA2ASubmission(env, PROJECT);
-  assert.deepEqual(outcome, { openDecisionId: 'decision-1', closed: true });
+  assert.deepEqual(outcome, { openDecisionId: 'decision-1' });
   const actor = `pm-adjudicating-agent:${SESSION}`;
   const [comment] = commandsOf(out, 'appendComment');
   assert.equal(comment.payload.workItemId, 'decision-1');
   assert.equal(comment.payload.actor, actor);
   assert.equal(comment.payload.body, `[${actor}] Recorded as decision d-1.\nTicket: decision-1`);
   assert.equal(comment.payload.sourceMessageId, env.messageId);
-  const [close] = commandsOf(out, 'transitionStatus');
-  assert.deepEqual(close.payload, { command: 'transitionStatus', actor, workItemId: 'decision-1', status: 'done' });
-  assert.deepEqual(close.opts, { dedupeKey: `${env.messageId}:close-open-decision` });
-});
-
-test('REQ-15: update_open_decision without close comments and leaves the open decision open', async (t) => {
-  registerTask('pm-adjudicating-agent');
-  const out = harness(t, {
-    assignee: 'pm-adjudicating-agent',
-    links: [{ from_work_item_id: WORK_ITEM_ID, to_work_item_id: 'decision-1', link_type: 'records' }],
-  });
-  await handleA2ASubmission(envelope({ parts: op({ operation: 'update_open_decision' }, 'Re-presented as decision-2.') }), PROJECT);
-  assert.equal(commandsOf(out, 'appendComment').length, 1);
   assert.equal(commandsOf(out, 'transitionStatus').length, 0);
 });
 
@@ -732,7 +719,7 @@ test('Decision Status REQ-04: update_open_decision with sendBack comments, then 
   });
   const env = envelope({ parts: op({ operation: 'update_open_decision', sendBack: true }, 'This answer settles nothing.') });
   const outcome = await handleA2ASubmission(env, PROJECT);
-  assert.deepEqual(outcome, { openDecisionId: 'decision-1', closed: false, sentBack: true });
+  assert.deepEqual(outcome, { openDecisionId: 'decision-1', sentBack: true });
   const actor = `pm-adjudicating-agent:${SESSION}`;
   assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus']);
   const [comment, sendBack] = out.commands;
@@ -751,14 +738,14 @@ test('Decision Status REQ-04: update_open_decision with sendBack false comments 
     links: [{ from_work_item_id: WORK_ITEM_ID, to_work_item_id: 'decision-1', link_type: 'records' }],
   });
   const outcome = await handleA2ASubmission(envelope({ parts: op({ operation: 'update_open_decision', sendBack: false }, 'x') }), PROJECT);
-  assert.deepEqual(outcome, { openDecisionId: 'decision-1', closed: false });
+  assert.deepEqual(outcome, { openDecisionId: 'decision-1' });
   assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment']);
 });
 
-test('Decision Status REQ-04: a malformed sendBack, or close and sendBack both true, is reported on the task and changes nothing', async (t) => {
+test('Decision Status REQ-04: a malformed sendBack, or any close, is reported on the task and changes nothing', async (t) => {
   const cases = [
     [op({ operation: 'update_open_decision', sendBack: 'yes' }, 'x'), /missing a sendBack flag of true or false/],
-    [op({ operation: 'update_open_decision', close: true, sendBack: true }, 'x'), /missing one of close and sendBack, not both/],
+    [op({ operation: 'update_open_decision', close: true }, 'x'), /missing a message without close/],
   ];
   for (const [parts, expected] of cases) {
     registerTask('pm-adjudicating-agent');
@@ -860,7 +847,7 @@ test('tool to gateway: create-person-task and record-decision from the submit to
   for (const env of [personEnvelope, decisionEnvelope, workEnvelope, linkEnvelope]) {
     assert.notEqual(await handleA2ASubmission(env, PROJECT), null);
   }
-  const updateEnvelope = await submitThroughTool(['update-open-decision', '--text', 'Recorded.', '--close', 'true']);
+  const updateEnvelope = await submitThroughTool(['update-open-decision', '--text', 'Recorded.']);
   assert.notEqual(await handleA2ASubmission(updateEnvelope, PROJECT), null);
 
   const actor = 'pm-adjudicating-agent:tool-session-1';
@@ -869,7 +856,7 @@ test('tool to gateway: create-person-task and record-decision from the submit to
     ['recordDecision', actor],
     ['create', actor],
     ['addArtifactLink', actor],
-    ['appendComment', actor], ['transitionStatus', actor],
+    ['appendComment', actor],
   ]);
   assert.equal(out.commands[0].payload.input.assigneeUser, 'owner');
   assert.deepEqual(out.commands[0].payload.input.artifactLinks, ['art-9']);
@@ -879,8 +866,9 @@ test('tool to gateway: create-person-task and record-decision from the submit to
   assert.equal(out.commands[3].payload.toWorkItemId, 'step-2');
   assert.equal(out.commands[4].payload.id, 'd-7');
   assert.equal(out.commands[4].payload.chosen, 2);
+  assert.equal(out.commands[4].payload.recordTaskId, WORK_ITEM_ID);
   assert.equal(out.commands[5].payload.input.assigneeAgentId, 'pm-drafting-agent');
-  assert.equal(out.commands[8].payload.workItemId, 'decision-1');
+  assert.equal(out.commands[7].payload.workItemId, 'decision-1');
 });
 
 // ---------------------------------------------------------------------------

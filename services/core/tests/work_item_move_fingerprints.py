@@ -27,7 +27,7 @@ COMMAND = 'python3 services/core/tests/work_item_move_fingerprints.py'
 
 FINGERPRINTS = {
     'workitems.store._assert_story_fields_present': 'ad25f9a25a493df7584140a2cbac96a5ec7a06feed53fd928280b1a9186996e6',
-    'workitems.store._validate_transition': '5075f857f0080fb3d5425884d72a36391f0fc5992a6152da1da2637d0ab84934',
+    'workitems.store._validate_transition': 'b82349c09c4223f8fb02094904ed418cfcb59939bfd1b49fa7e050f2838b4d7d',
     'workitems.store._unblock_dependents': 'dcdb1d39134770aa9401a3edb6172bdc3d57082d6885cb105f7caf44d6dc3b6a',
     'workitems.acceptance.done_refusal': 'b0117d0b03058abdd32a5d20936e8ad61685e8813c0982b9ba8c934c3377d49c',
     'workitems.audit_story.done_refusal': '6e8244403690e225783d4bd18d587bc7eff18adf3f527e97ddf0e474c1e825ba',
@@ -41,7 +41,7 @@ FINGERPRINTS = {
     'workitems.parking.resume': 'd8a26780885725d07bad3e202050edae12d12f792fe03284323d5195423a7e6a',
     'workitems.parking.unpark': 'd023b7701b76d1e2ee74732b1a24b2c763bf0769da4097d61df35f027e6e92a1',
     'workitems.release_check.run_again': 'a9174c0c9baee4327090869b7ed31a0968b1c4b7816e2c7f33b09133dd3f9977',
-    'library.decision_state.done_refusal': 'ac77b58809cf9d672b8e2e17833ebf70d95f30523185c701c210084a1151f711',
+    'library.decision_state.done_refusal': 'fb0c2c8217b42c539c1d532191a2356b2090a0a47180e0081b9aa68daf3fbeba',
 }
 
 

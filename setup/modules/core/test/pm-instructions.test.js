@@ -57,9 +57,10 @@ test('adjudicating: a relayed answer is named in the record\'s sources and its a
 
 test('adjudicating: an outside session\'s decision is recorded and closed with no replacement task (Decision Card REQ-11)', () => {
   const step = part(ADJUDICATING, '### 2a. An option other than', '### 2b.');
-  const [write, close, outside] = ['send one `record-decision`', '--close true', '`Put by outside session:` line, create no replacement task'].map(s => step.indexOf(s));
+  const [write, close, outside] = ['send one `record-decision`', 'Core closes the open decision when it stores the record', '`Put by outside session:` line, create no replacement task'].map(s => step.indexOf(s));
   assert.ok(write !== -1 && write < close && close < outside, 'the record is written and the decision closed first, as for its own');
   assert.match(step.slice(outside), /Report `completed`/);
+  assert.doesNotMatch(ADJUDICATING, /--close/, 'no agent closes a decision (Decision Status REQ-05)');
 });
 
 test('adjudicating: an open decision names the options that settle nothing (Decision Status REQ-02)', () => {
@@ -90,9 +91,9 @@ test('adjudicating: an agent\'s question is put again and Core cancels the earli
   assert.doesNotMatch(step, /`update-open-decision/);
 });
 
-test('adjudicating: a question inside an own answer becomes a new decision after the record and the close (Decision Status REQ-04)', () => {
+test('adjudicating: a question inside an own answer becomes a new decision after the record (Decision Status REQ-04)', () => {
   const step = part(ADJUDICATING, '**An own answer that also holds a question.**', 'You MUST NOT change the own answer');
-  assert.match(step, /Record the answer and close the open decision first/);
+  assert.match(step, /Record the answer first, as above, which closes the open decision/);
   assert.match(step, /`Put by outside session:` line, whoever asked puts it\. Create nothing for it/);
   assert.match(step, /put a new open decision for the question, .* without a `Re-presents:` line/);
   assert.match(step, /It needs a new question key/);
@@ -108,12 +109,12 @@ test('adjudicating: an own answer is never read as an option (Decision Card REQ-
   assert.match(step, /and it is not `Need more info`, so 2a and 2b do not apply to it\. Record it by \[2c\]/);
 });
 
-test('adjudicating: an own answer is recorded as an added option, chosen, and closed (Decision Card REQ-14)', () => {
+test('adjudicating: an own answer is recorded as an added option, chosen (Decision Card REQ-14)', () => {
   const step = part(ADJUDICATING, '### 2c. An own answer: write the record', '## Handing Over the Replacement');
   assert.match(step, /one more option added after every row of the menu\. Its `number` is the next one after the menu's last row, its `whatHappens` is the own answer's text verbatim, its `example` is left out, and its `cost` is `Not stated: the owner's own answer`/);
   assert.match(step, /`chosen`: the added option's number\. `menuPick` stays the number in the menu's `My pick` line/);
   assert.match(step, /`reason`: `no reason given`/);
-  assert.match(step, /read it back and close the open decision as in 2a/);
+  assert.match(step, /read it back and comment on the open decision as in 2a/);
   assert.match(step, /its description quotes the own answer verbatim after the replacement text/);
   assert.match(step, /You MUST NOT change the own answer's text, in the record or in that quotation, and MUST NOT match it to a similar option/);
 });

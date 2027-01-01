@@ -616,7 +616,7 @@ def test_req03_a_decision_set_to_needs_clarification_by_hand_and_answered_settli
     assert status_rows(decision)[-1] == ('needs-clarification', 'ready', 'system:answer')
     assert [event['origin'] for event in status_events(decision)] == ['rollup']
     assert status_of(item) == 'waiting-on-dependency'
-    set_status(decision, 'done')
+    store.transition_status(decision, 'done', actor='tester', origin=write_gate.Origins.ADMIN_UI)
     assert status_of(item) == 'ready'
 
 

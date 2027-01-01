@@ -192,7 +192,7 @@ PATHS = (
              Event('The answer and its record'),
              _moves('decision-marked-done', 'decision-closed'),
              Status(('done',)),
-         ), exceptions=(Step('parts-finished'), Step('decision-sent-back'), Step('decision-put-again'),
+         ), exceptions=(Step('decision-sent-back'), Step('decision-put-again'),
                         Step('decision-answered'))),
 
     Path('approval', 'Approval', 'approval', 'The person approves it or sends it back', steps=(

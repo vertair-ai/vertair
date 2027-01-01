@@ -133,7 +133,7 @@ def test_req06_a_decision_that_went_back_is_cancelled_and_its_blocked_items_move
         assert route(alice, later, 'done', {}).status_code == 200
     else:
         store.append_comment(later, 'alice', '1')
-        store.transition_status(later, 'done', actor='alice')
+        store.transition_status(later, 'done', actor='alice', origin=write_gate.Origins.ADMIN_UI)
     assert status_of(later) == 'done'
     assert (status_of(ready), status_of(waiting)) == ('ready', 'ready')
     assert moves_to_ready(waiting) == readied_before + 1
@@ -259,7 +259,7 @@ def test_req06_a_step_whose_other_children_are_done_becomes_done(lib, pm_agents)
     later = agent_decision(re_presents=earlier, parent=step)
     assert status_of(earlier) == 'cancelled'
     store.append_comment(later, 'alice', '1')
-    store.transition_status(later, 'done', actor='alice')
+    store.transition_status(later, 'done', actor='alice', origin=write_gate.Origins.ADMIN_UI)
 
     assert status_of(step) == 'done'
 
@@ -469,7 +469,7 @@ def test_req06_the_late_send_back_of_its_record_task_is_refused_and_the_new_clos
         assert route(alice, later, 'done', {}).status_code == 200
     else:
         store.append_comment(later, 'alice', '1')
-        store.transition_status(later, 'done', actor='alice')
+        store.transition_status(later, 'done', actor='alice', origin=write_gate.Origins.ADMIN_UI)
     assert status_of(later) == 'done'
     assert status_of(target) == 'ready'
     assert moves_to_ready(target) == readied_before + 1

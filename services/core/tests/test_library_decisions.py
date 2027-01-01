@@ -22,7 +22,7 @@ from django.test.utils import CaptureQueriesContext
 from tests.test_library_app_support import AGENT, bearer, csrf, issue, lib
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status
 from tests.test_v91_published_port import published, refused_by_the_port_gate
-from workitems import project_config, store
+from workitems import project_config, store, write_gate
 from artifacts.models import Artifact
 from workitems.models import AccessLog, WorkItem
 
@@ -48,8 +48,10 @@ def read_decision(client: Client, decision_id: str) -> dict:
     return response.json()
 
 
-def record_answer(decision_id: str, *, chosen=2, reason='fits the budget', decided_at='2026-12-01T10:00:00Z') -> str:
-    """The decision record that the record task's agent writes."""
+def record_answer(decision_id: str, *, chosen=2, reason='fits the budget', decided_at='2026-12-01T10:00:00Z',
+                  task=None, actor='tester') -> str:
+    """The decision record that the record task's agent writes. With ``task``,
+    the gateway names the record task in the command."""
     record_id = str(uuid.uuid4())
     store.record_decision({
         'id': record_id, 'question': 'Which store?', 'background': 'We need one.', 'premises': [],
@@ -57,7 +59,8 @@ def record_answer(decision_id: str, *, chosen=2, reason='fits the budget', decid
                     {'number': 2, 'whatHappens': 'Replace it', 'example': 'a new one', 'cost': 'a week'}],
         'menuPick': 1, 'chosen': chosen, 'reason': reason, 'decidedBy': 'alice',
         'decidedAt': decided_at, 'workItemIds': [decision_id], 'sources': [],
-    }, PROJECT, actor='tester')
+        **({'recordTaskId': task} if task else {}),
+    }, PROJECT, actor=actor)
     return record_id
 
 
@@ -569,7 +572,7 @@ def test_req13_the_number_stays_after_an_answer_a_close_and_a_reassignment(lib):
     decision, _ = new_decision()
     number = number_of(decision)
     store.append_comment(decision, 'alice', '1')
-    set_status(decision, 'done')
+    store.transition_status(decision, 'done', actor='tester', origin=write_gate.Origins.ADMIN_UI)
     store.assign_work_item(decision, user='bob', actor='admin')
     assert number_of(decision) == number
     assert read_decision(alice, decision)['decisionNumber'] == number

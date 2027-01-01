@@ -76,8 +76,7 @@ def test_parts_finished_a_task_is_done_when_its_last_child_is_done(clean_db):
     assert_moved(task, 'parts-finished', 'in-progress', 'done')
 
 
-@shows('parts-finished', 'decision')
-def test_parts_finished_a_decision_with_a_settling_answer_is_done_when_its_last_child_is_done(lib):
+def test_parts_finished_leaves_a_decision_with_a_settling_answer_open_when_its_last_child_is_done(lib):
     person()
     decision = new_item('decision', 'ready', project=LIBRARY_PROJECT, assigneeUser='alice')
     child = new_item('task', 'in-progress', project=LIBRARY_PROJECT, parentId=decision)
@@ -85,7 +84,7 @@ def test_parts_finished_a_decision_with_a_settling_answer_is_done_when_its_last_
 
     person_moves(child, 'done')
 
-    assert_moved(decision, 'parts-finished', 'ready', 'done')
+    assert store.get_work_item(decision).status == 'ready'
 
 
 # --------------------------------------------------------- the story's parts

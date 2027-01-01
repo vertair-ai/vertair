@@ -95,7 +95,8 @@ MOVES = (
          ('release-state', 'blockers-done')),
     Move('hand-decision', (D,), ANY_STATUS, ANY_STATUS, PERSON,
          'A person can set the status of a decision by hand. '
-         'While the decision is open, only the administration form and the outside interface offer this.',
+         'While the decision is open, only the administration form and the outside interface offer this, '
+         'and the outside interface cannot close the decision.',
          ('blockers-done', 'decision-can-close')),
     Move('story-accepted', (S,), ('in-review',), 'done', PERSON,
          'A person accepts every criterion of the story.',
@@ -133,10 +134,9 @@ MOVES = (
          'A person answers the review of a draft.'),
 
     # Rows of Vertair itself, for the moves that Core makes.
-    Move('parts-finished', (P, T, D), ANY_STATUS, 'done', VERTAIR,
+    Move('parts-finished', (P, T), ANY_STATUS, 'done', VERTAIR,
          'Every item under this one is done.',
-         ('parts-done', 'audit-verdict'),
-         kind_conditions={'decision': ('decision-can-close',)}),
+         ('parts-done', 'audit-verdict')),
     Move('story-parts-finished', (S,), OPEN, 'in-review', VERTAIR,
          'Every part of the story is done. The Quality Engineer holds the story, '
          'so it gets no story check.',
@@ -207,7 +207,7 @@ MOVES = (
          'The agent finished work that needs no pull request.',
          ('audit-verdict',), leaves_out=('done', 'cancelled')),
     Move('decision-closed', (D,), ANY_STATUS, 'done', VERTAIR,
-         'The task that records the answer closes the decision.',
+         'Vertair closes the decision when it stores the record of the answer.',
          ('decision-can-close',)),
     # The decision that goes back to its asker.
     Move('decision-sent-back', (D,), OPEN, 'needs-clarification', VERTAIR,
@@ -283,7 +283,7 @@ CONDITIONS = (
               'The check still runs, or it has a verdict.'),
     Condition('decision-can-close', ('library.decision_state.done_refusal',),
               'A decision that went back to the one who asked cannot be closed. '
-              'Vertair itself also cannot close a decision that has no answer or is cancelled.'),
+              'Vertair itself closes a decision only when it stores the record of the answer.'),
 )
 
 

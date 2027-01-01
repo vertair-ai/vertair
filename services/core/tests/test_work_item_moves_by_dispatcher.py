@@ -24,6 +24,7 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 
+from tests.decision_support import decision_payload
 from tests.work_item_scenarios import assert_moved, new_item, shows
 from workitems import assignment, moves, store
 from workitems.command_consumer import handle_command
@@ -83,10 +84,11 @@ def story_check(kind: str, status: str) -> str:
     return item_id
 
 
-def answered_decision(kind: str, status: str) -> str:
+def answered_decision(status: str) -> tuple[str, str]:
     """A decision of a person with a settling answer: its User Assignee
     answered with an option that no mark says settles nothing, so its record
-    task left `proposed` and the decision did not go back to the asker."""
+    task left `proposed` and the decision did not go back to the asker. Returns
+    the decision and its record task."""
     user, _ = get_user_model().objects.get_or_create(username=PERSON)
     group, _ = Group.objects.get_or_create(name=assignment.ASSIGNABLE_USERS_GROUP)
     user.groups.add(group)
@@ -97,7 +99,7 @@ def answered_decision(kind: str, status: str) -> str:
     assert WorkItem.objects.get(pk=link.from_work_item_id).status == 'ready', (
         'the answer did not start the recording of the decision')
     assert WorkItem.objects.get(pk=decision).status == status, 'the answer moved the decision'
-    return decision
+    return decision, str(link.from_work_item_id)
 
 
 # ---------------------------------------------------------------------------
@@ -116,7 +118,6 @@ PLAIN_ROWS = (
     ('work-failed', (S, P, T), 'in-progress', 'failed', AGENT, plain),
     ('work-stopped', (S, P, T), 'in-progress', 'cancelled', AGENT, plain),
     ('draft-finished', (P, T), 'in-progress', 'done', AGENT, plain),
-    ('decision-closed', (D,), 'ready', 'done', PM_ACTOR, answered_decision),
     ('correction-prepared', (P,), 'proposed', 'ready', VERIFICATIONS, plain),
     ('check-prepared', (S,), 'proposed', 'ready', VERIFICATIONS, story_check),
     ('check-finished', (S,), 'in-progress', 'done', VERIFICATIONS, story_check),
@@ -145,6 +146,20 @@ def test_the_command_of_the_dispatcher_makes_the_move_of_its_row(clean_db, row, 
 
 for _row, _kinds, *_rest in PLAIN_ROWS:
     shows(_row, *_kinds)(test_the_command_of_the_dispatcher_makes_the_move_of_its_row)
+
+
+# ---------------------------------------------------------------------------
+# decision-closed: `recordDecision`, as the gateway sends it
+# ---------------------------------------------------------------------------
+
+@shows('decision-closed', D)
+def test_the_record_of_the_answer_closes_the_decision(clean_db):
+    decision, record_task = answered_decision('ready')
+
+    send_command(decision, {**decision_payload(actor=PM_ACTOR),
+                            'workItemIds': [decision], 'recordTaskId': record_task})
+
+    assert_moved(decision, 'decision-closed', 'ready', 'done')
 
 
 # ---------------------------------------------------------------------------

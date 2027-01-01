@@ -127,8 +127,8 @@ const MAP = {
     ],
   },
   'decision-closed': {
-    'the task that records the answer closes the decision': [
-      { file: 'pmAgents.gateway.test.js', name: 'REQ-17: update_open_decision comments on the open decision its records link names and, with close, moves it to done' },
+    'vertair closes the decision when it stores the record of the answer': [
+      { file: 'pmAgents.gateway.test.js', name: 'REQ-15: record_decision forwards the decision record\'s fields as one recordDecision command, actor the PM Agent' },
     ],
   },
   'correction-prepared': {

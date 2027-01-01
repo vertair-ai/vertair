@@ -848,9 +848,9 @@ const PM_CASES = [
   },
   {
     name: 'update-open-decision',
-    args: ['update-open-decision', '--text', 'Recorded as decision 6f1c2d3e.', '--close', 'true'],
+    args: ['update-open-decision', '--text', 'Recorded as decision 6f1c2d3e.'],
     text: 'Recorded as decision 6f1c2d3e.',
-    data: { operation: 'update_open_decision', close: true },
+    data: { operation: 'update_open_decision' },
   },
   {
     name: 'update-open-decision (comment only)',
@@ -866,10 +866,10 @@ const PM_CASES = [
     data: { operation: 'update_open_decision', sendBack: true },
   },
   {
-    name: 'update-open-decision (a close, and no send-back)',
-    args: ['update-open-decision', '--text', 'Recorded.', '--close', 'true', '--send-back', 'false'],
+    name: 'update-open-decision (no send-back)',
+    args: ['update-open-decision', '--text', 'Recorded.', '--send-back', 'false'],
     text: 'Recorded.',
-    data: { operation: 'update_open_decision', close: true, sendBack: false },
+    data: { operation: 'update_open_decision', sendBack: false },
   },
   // Decision and Approval Types REQ-06
   {
@@ -909,8 +909,8 @@ test('PM Agents: each operation refuses a request missing what it needs, and pub
     [['create-person-task', '--user', 'owner', '--parent', 'p', '--display-name', 'x'], /--description is required/],
     [['record-decision', '--record', '{not json'], /--record is not JSON/],
     [['record-decision', '--record', '[1,2]'], /--record is a JSON object/],
-    [['update-open-decision', '--close', 'true'], /--text is required/],
-    [['update-open-decision', '--text', 'x', '--close', 'yes'], /--close is "true" or "false"/],
+    [['update-open-decision', '--send-back', 'true'], /--text is required/],
+    [['update-open-decision', '--text', 'x', '--close', 'true'], /close/],
     // Decision Status REQ-02: the missing option, the option without a record
     // task, and the lists that the rule of REQ-01 refuses.
     [['create-person-task', '--user', 'owner', '--parent', 'p', '--display-name', 'x', '--description', 'd',
@@ -924,7 +924,6 @@ test('PM Agents: each operation refuses a request missing what it needs, and pub
       /--settles-nothing is 1 to 20 different whole numbers above zero/]),
     // Decision Status REQ-04: both flags.
     [['update-open-decision', '--text', 'x', '--send-back', 'yes'], /--send-back is "true" or "false"/],
-    [['update-open-decision', '--text', 'x', '--close', 'true', '--send-back', 'true'], /--close true and --send-back true do not go together/],
     // Decision and Approval Types REQ-06: each of the five flags is required.
     ...['user', 'artifact', 'display-name', 'allows', 'does-not-allow'].map(flag => {
       const flags = { user: 'owner', artifact: 'artifact-9', 'display-name': 'Approve', allows: 'a', 'does-not-allow': 'b' };

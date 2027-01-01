@@ -201,15 +201,20 @@ def named_option(text) -> int | None:
 WENT_BACK_TEXT = 'This decision went back to the asker, so it cannot be marked done.'
 UNANSWERED_TEXT = 'This decision has no answer yet, so it cannot be marked done.'
 CANCELLED_TEXT = 'This decision is cancelled, so it cannot be marked done.'
+RECORD_CLOSES_TEXT = ('Vertair closes a decision when it stores the record of the answer, '
+                      'or its assignee marks it done in the Vertair UI.')
 
 
-def done_refusal(item: WorkItem, origin: str) -> str | None:
+def done_refusal(item: WorkItem, origin: str, *, recording: bool = False) -> str | None:
     """decision-status.md REQ-05: why the move of ``item`` to ``done`` is
     refused, or None when it is allowed. An item that is no decision is never
     refused here. A decision that went back is refused for every origin. One
     with a ``proposed`` record task, or whose baseline is ``cancelled``, is
     refused for every origin except ``ADMIN_UI``, which keeps its right to
-    close them. The caller holds the item's row."""
+    close them. Any other decision closes for a person ("Mark done" and the
+    administration form, both ``ADMIN_UI``) and for ``recording``, which only
+    ``store.record_decision`` passes: no command, no outside call and no
+    rollup closes a decision. The caller holds the item's row."""
     tasks = record_tasks(item.id)
     if decision_state(item, tasks) is None:
         return None
@@ -221,4 +226,4 @@ def done_refusal(item: WorkItem, origin: str) -> str | None:
         return UNANSWERED_TEXT
     if store.work_item_baseline(item) == 'cancelled':
         return CANCELLED_TEXT
-    return None
+    return None if recording else RECORD_CLOSES_TEXT
