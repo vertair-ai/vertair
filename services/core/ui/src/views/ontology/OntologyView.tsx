@@ -10,6 +10,7 @@ import { LookupPage } from './LookupPage';
 import { EdgePanel, NodePanel } from './Panels';
 import { neighboursQuery, nodeQuery } from './queries';
 import { listedDocuments, type ListedDocument } from './sources';
+import { CHAT_SPACE } from '../../chat/space';
 
 type GraphRoute = Extract<Route, { view: 'graph' }>;
 
@@ -178,7 +179,8 @@ function GraphView({ node }: { node: string }) {
               )}
             </div>
           </div>
-          <aside aria-label="Panel" className="w-full md:w-[340px] md:shrink-0 md:overflow-y-auto">
+          {/* The panel is the right side at 768 pixels and wider, and the last area below; it ends with the space under the Chat button. */}
+          <aside aria-label="Panel" className={`w-full md:w-[340px] md:shrink-0 md:overflow-y-auto ${CHAT_SPACE}`}>
             {graph !== null && selection?.kind === 'node' && (
               <NodePanel key={selection.iri} iri={selection.iri} graph={graph} profile={profile} documents={documents} run={run} onExpand={expand} onChanged={refresh} />
             )}

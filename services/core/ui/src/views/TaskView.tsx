@@ -9,6 +9,7 @@ import { projectsOf, statusOrder } from './counts';
 import { sidewaysScroll } from '../components/ui/sidewaysScroll';
 import { button } from '../components/WorkItemModal';
 import { useSendFocus } from '../components/useSendFocus';
+import { CHAT_SPACE } from '../chat/space';
 
 type TasksRoute = Extract<Route, { view: 'tasks' }>;
 
@@ -402,7 +403,8 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
                       <span>{status}</span>
                       <span className="tabular-nums">{cards.length}</span>
                     </h2>
-                    <ul className="m-0 flex list-none flex-col gap-2 overflow-y-auto p-0">
+                    {/* The list ends with the free space under the Chat button, so its last card can be scrolled clear of it. */}
+                    <ul className={`m-0 flex list-none flex-col gap-2 overflow-y-auto p-0 ${CHAT_SPACE}`}>
                       {cards.map((item) => (
                         <Card key={item.id} item={item} />
                       ))}
