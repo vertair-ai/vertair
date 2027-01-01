@@ -234,7 +234,8 @@ MOVES = (
          ('story-fields',)),
 
     # The row of the outside tool.
-    Move('outside-tool', KINDS, ANY_STATUS, ANY_STATUS, OUTSIDE_TOOL,
+    # Only its assignee's answer moves an approval, so this row leaves it out.
+    Move('outside-tool', (S, P, T, R, D), ANY_STATUS, ANY_STATUS, OUTSIDE_TOOL,
          'Where an outside tool records the status, Core follows that tool.'),
 )
 
@@ -432,7 +433,7 @@ def full_sentence(move: Move) -> str:
     maker = _MAKER_WORDS[move.maker]
     maker = maker[0].upper() + maker[1:]
     if move.id == 'outside-tool':
-        items = 'any item'
+        items = 'any item but an approval'
     else:
         # "A task or a bug" counts as two items, so that three kinds read
         # "a story, a part of a story, a task or a bug".
