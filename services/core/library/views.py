@@ -30,6 +30,9 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       (Workflow View REQ-02, REQ-03;
                                       ``library.statuses``); the lifecycle
                                       relay is ``/api/semantics/lifecycle``
+  GET  /api/work-item-moves           every move of a work item, its starts and
+                                      its six paths (Work-item paths REQ-12;
+                                      ``library.moves``)
   GET  /api/projects/<project>/activity  a project's latest activity, newest
                                       first (Quota-Aware Dispatch REQ-07;
                                       ``library.activity``)
@@ -108,8 +111,9 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
 person's session (``library.auth``) except the merge, which an agent token
 with ``merge`` may also make, and a ``GET`` to a view that names
 ``read_scope``, which a chat's token with ``read`` may make as the chat's
-person (Chat on Every Page REQ-09). No view here names ``read_scope`` yet, so
-a chat's token reads nothing here. Who is calling is in ``library.auth``.
+person (Chat on Every Page REQ-09). Which views name ``read_scope`` is said
+in their own modules; a view without it refuses a chat's token. Who is
+calling is in ``library.auth``.
 
 **Authentication comes first** (REQ-11). ``library_view`` authenticates
 before it looks at the method, and every other path under ``/api`` reaches
