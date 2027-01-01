@@ -307,3 +307,91 @@ describe('the lifecycle tab (REQ-06)', () => {
     expect(screen.getByText(/ships with Vertair/)).toBeInTheDocument();
   });
 });
+
+// Work-item paths REQ-17: the text of a definition step stands below its button under 768 pixels and beside the
+// list from 768 pixels, and it is rendered in one place only.
+describe('the lifecycle tab by the width of the window (REQ-17)', () => {
+  let wide = true;
+  let listeners: Array<() => void> = [];
+
+  beforeEach(() => {
+    wide = true;
+    listeners = [];
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (media: string) => ({
+        get matches() {
+          return media === '(min-width: 768px)' ? wide : false;
+        },
+        media,
+        addEventListener: (_: string, l: () => void) => listeners.push(l),
+        removeEventListener: (_: string, l: () => void) => (listeners = listeners.filter((x) => x !== l)),
+      }),
+    });
+  });
+
+  afterEach(() => {
+    delete (window as { matchMedia?: unknown }).matchMedia;
+  });
+
+  function setWide(next: boolean) {
+    wide = next;
+    act(() => listeners.forEach((l) => l()));
+  }
+
+  test('below 768 pixels the text of a selected step stands directly below its button, once', async () => {
+    wide = false;
+    const { user } = await setup('#/workflow?tab=lifecycle');
+    const list = await screen.findByTestId('lifecycle-graph');
+    const button = within(list).getByRole('button', { name: 'Draft the PRD' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    await user.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(button).toHaveFocus();
+    const panels = screen.getAllByRole('complementary', { name: 'Step' });
+    expect(panels).toHaveLength(1);
+    expect(button.closest('li')!.contains(panels[0])).toBe(true);
+    expect(button.compareDocumentPosition(panels[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(button.getAttribute('aria-controls')).toBe(panels[0].id);
+    expect(within(panels[0]).getByText('Major-version PRD')).toBeInTheDocument();
+    // Selecting another step replaces the text, and it moves below that step's button.
+    const next = within(list).getByRole('button', { name: 'Run the Shovel Ready audit until it passes' });
+    await user.click(next);
+    expect(screen.getAllByRole('complementary', { name: 'Step' })).toHaveLength(1);
+    expect(next.closest('li')!.contains(screen.getByRole('complementary', { name: 'Step' }))).toBe(true);
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('from 768 pixels the text stands beside the list, once, and follows a change of the width', async () => {
+    const { user } = await setup('#/workflow?tab=lifecycle');
+    const list = await screen.findByTestId('lifecycle-graph');
+    await user.click(within(list).getByRole('button', { name: 'Draft the PRD' }));
+    expect(screen.getAllByRole('complementary', { name: 'Step' })).toHaveLength(1);
+    expect(list.contains(screen.getByRole('complementary', { name: 'Step' }))).toBe(false);
+    setWide(false);
+    expect(screen.getAllByRole('complementary', { name: 'Step' })).toHaveLength(1);
+    expect(list.contains(screen.getByRole('complementary', { name: 'Step' }))).toBe(true);
+    setWide(true);
+    expect(screen.getAllByRole('complementary', { name: 'Step' })).toHaveLength(1);
+    expect(list.contains(screen.getByRole('complementary', { name: 'Step' }))).toBe(false);
+  });
+
+  test('the tab key goes through the five steps and then the paths, in the order they are read', async () => {
+    wide = false;
+    const { user } = await setup('#/workflow?tab=lifecycle');
+    const list = await screen.findByTestId('lifecycle-graph');
+    await screen.findByTestId('path-list');
+    const section = screen.getByRole('region', { name: 'Lifecycle' });
+    const first = within(list).getAllByRole('button')[0];
+    await user.click(first);
+    const all = [...section.querySelectorAll('button')];
+    expect(all.slice(0, 5)).toEqual(within(list).getAllByRole('button'));
+    const order: Element[] = [document.activeElement!];
+    for (let i = 1; i < all.length; i++) {
+      await user.tab();
+      order.push(document.activeElement!);
+    }
+    expect(order).toEqual(all);
+  });
+});

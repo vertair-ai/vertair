@@ -171,7 +171,7 @@ describe('the paths (REQ-14)', () => {
     for (const p of MOVES.paths) {
       await user.click(await toggle(p.name));
       const items = [...screen.getByTestId(`path-steps-${p.id}`).children];
-      p.steps.forEach((s, i) => {
+      for (const [i, s] of p.steps.entries()) {
         const waits = items[i].querySelector('[data-mark="waits-for-person"]');
         const event = items[i].querySelector('[data-mark="event"]');
         if (s.type === 'status') {
@@ -179,15 +179,17 @@ describe('the paths (REQ-14)', () => {
           expect(event).toBeNull();
         } else if (s.type === 'event') {
           expect(event).toHaveTextContent('Event');
+          await user.click(within(items[i] as HTMLElement).getByRole('button'));
           expect(items[i]).toHaveTextContent(s.text);
         } else {
           expect(waits).toBeNull();
           expect(event).toBeNull();
         }
-      });
+      }
     }
     expect(document.body).toHaveTextContent('Waits for a person');
-  });
+    // It opens the text of every event of the six paths, so it takes longer than the default bound.
+  }, 30_000);
 
   test('production, the merge and the checks carry the mark Event', async () => {
     const { user } = await setup();
@@ -218,11 +220,185 @@ describe('the paths (REQ-14)', () => {
           expect(li).toHaveTextContent(rowOf(e.id).sentence);
         } else {
           expect(li.querySelector('[data-mark="event"]')).toHaveTextContent('Event');
+          await user.click(within(li as HTMLElement).getByRole('button'));
           expect(li).toHaveTextContent(e.text);
         }
       }
     }
   });
+});
+
+describe('a selected move or event (REQ-15, REQ-17)', () => {
+  const moveName = (from: string, to: string, id: string) => `From ${from} to ${to}. ${rowOf(id).sentence}`;
+  const selected = () => [...document.querySelectorAll('[data-selected]')];
+  const eventButton = (name: string) => within(document.querySelector(`[data-event="${name}"]`) as HTMLElement).getByRole('button');
+  const eventOf = (path: string, name: string) => {
+    const step = [...pathOf(path).steps, ...pathOf(path).exceptions].find((s) => s.type === 'event' && s.name === name);
+    if (step === undefined || step.type !== 'event') throw new Error(`the fixture lacks the event ${name}`);
+    return step;
+  };
+
+  test('in-review to done in the path Story shows who, why and what can stop it, below its button', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Story'));
+    const row = rowOf('story-accepted');
+    const button = screen.getByRole('button', { name: 'From in-review to done. A person accepts every criterion of the story.' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    await user.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(button).toHaveFocus();
+    const text = document.getElementById(button.getAttribute('aria-controls')!)!;
+    expect(button.nextElementSibling).toBe(text);
+    expect(within(text).getByRole('heading', { name: 'Who' })).toBeInTheDocument();
+    expect(within(text).getByRole('heading', { name: 'Why' })).toBeInTheDocument();
+    expect(within(text).getByRole('heading', { name: 'What can stop it' })).toBeInTheDocument();
+    expect(text.querySelector('[data-part="who"]')).toHaveTextContent('A person');
+    expect(text.querySelector('[data-part="why"]')).toHaveTextContent(row.sentence);
+    expect(row.conditions.story.length).toBeGreaterThan(0);
+    expect([...text.querySelectorAll('[data-part="stops"] li')].map((li) => li.textContent)).toEqual(row.conditions.story);
+    expect(text).toHaveTextContent('a criterion has no decision');
+    expect(text).not.toHaveTextContent('Nothing else is checked.');
+  });
+
+  test('a row without conditions says Nothing else is checked', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Story'));
+    expect(rowOf('work-started').conditions.story).toEqual([]);
+    await user.click(screen.getByRole('button', { name: moveName('ready', 'in-progress', 'work-started') }));
+    const [text] = selected();
+    expect(text.querySelector('[data-part="who"]')).toHaveTextContent(rowOf('work-started').maker);
+    expect(text.querySelector('[data-part="stops"]')).toHaveTextContent('Nothing else is checked.');
+  });
+
+  test('the conditions are those of the kind of the open path', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Task or bug'));
+    const row = rowOf('hand-task');
+    await user.click(within(screen.getByTestId('path-steps-task').querySelector('[data-move="hand-task"]') as HTMLElement).getByRole('button'));
+    const [text] = selected();
+    expect(row.conditions.task.length).toBeGreaterThan(0);
+    expect([...text.querySelectorAll('[data-part="stops"] li')].map((li) => li.textContent)).toEqual(row.conditions.task);
+  });
+
+  test('a move of an item of another kind shows the conditions of that kind', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Story'));
+    const row = rowOf('correction-prepared');
+    expect(row.conditions.story).toBeUndefined();
+    expect(row.conditions.part.length).toBeGreaterThan(0);
+    await user.click(within(document.querySelector('[data-exception="correction-prepared"]') as HTMLElement).getByRole('button'));
+    const [text] = selected();
+    expect([...text.querySelectorAll('[data-part="stops"] li')].map((li) => li.textContent)).toEqual(row.conditions.part);
+  });
+
+  test('an event shows its text; the merge its text alone, a check its text and the full sentences of its rows', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Part of a story'));
+    const merge = eventButton('The merge');
+    expect(document.querySelector('[data-event="The merge"]')).not.toHaveTextContent(eventOf('part', 'The merge').text);
+    await user.click(merge);
+    expect(merge).toHaveAttribute('aria-expanded', 'true');
+    expect(merge).toHaveFocus();
+    const [mergeText] = selected();
+    expect(merge.nextElementSibling).toBe(mergeText);
+    expect(mergeText).toHaveTextContent('The change is merged. This changes no status.');
+    expect(mergeText.querySelector('[data-part="rows"]')).toBeNull();
+
+    await user.click(eventButton('The checks'));
+    const step = eventOf('part', 'The checks');
+    expect(step.moves).toEqual(['check-prepared', 'check-finished', 'check-not-needed', 'check-tried-again', 'check-too-late']);
+    const [text] = selected();
+    expect(text.querySelector('[data-part="text"]')).toHaveTextContent(step.text);
+    expect([...text.querySelectorAll('[data-part="rows"] li')].map((li) => li.textContent)).toEqual(step.moves.map((id) => rowOf(id).full_sentence));
+  });
+
+  test('an audit, an exception of the task, lists the sentences of its rows', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Task or bug'));
+    const audit = eventOf('task', 'An audit');
+    expect(audit.moves).toEqual(['pass-recorded', 'pass-refused', 'audit-passed']);
+    await user.click(eventButton('An audit'));
+    const [text] = selected();
+    expect(text).toHaveTextContent(audit.text);
+    expect([...text.querySelectorAll('[data-part="rows"] li')].map((li) => li.textContent)).toEqual(audit.moves.map((id) => rowOf(id).full_sentence));
+  });
+
+  test('selecting another replaces the text, and selecting the same again closes it', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Story'));
+    const accepted = screen.getByRole('button', { name: moveName('in-review', 'done', 'story-accepted') });
+    const started = screen.getByRole('button', { name: moveName('ready', 'in-progress', 'work-started') });
+    await user.click(accepted);
+    await user.click(started);
+    expect(selected()).toHaveLength(1);
+    expect(accepted).toHaveAttribute('aria-expanded', 'false');
+    expect(started).toHaveAttribute('aria-expanded', 'true');
+    expect(started.nextElementSibling).toBe(selected()[0]);
+    expect(started).toHaveFocus();
+    const split = eventButton('The split into parts');
+    await user.click(split);
+    expect(selected()).toHaveLength(1);
+    expect(selected()[0]).toHaveAttribute('data-selected', 'event');
+    expect(started).toHaveAttribute('aria-expanded', 'false');
+    await user.click(split);
+    expect(selected()).toHaveLength(0);
+    expect(split).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('every move button is named with its sentence, every button says whether it is open, lines are hidden', async () => {
+    const { user } = await setup();
+    for (const p of MOVES.paths) {
+      await user.click(await toggle(p.name));
+      const detail = document.querySelector(`[data-path-detail="${p.id}"]`) as HTMLElement;
+      const moves = [...p.steps.flatMap((s) => (s.type === 'moves' ? s.moves : [])), ...p.exceptions.flatMap((e) => (e.type === 'move' ? [e] : []))];
+      const named = [...detail.querySelectorAll('[data-move] > button')].map((b) => b.getAttribute('aria-label'));
+      expect(named).toEqual(moves.map((m) => moveName(m.from, m.to, m.id)));
+      const events = [...p.steps, ...p.exceptions].filter((s) => s.type === 'event');
+      expect(detail.querySelectorAll('[data-event] > button')).toHaveLength(events.length);
+      for (const b of within(detail).getAllByRole('button')) expect(b).toHaveAttribute('aria-expanded', 'false');
+      expect(detail.querySelectorAll('[data-status] button')).toHaveLength(0);
+      for (const line of detail.querySelectorAll('[data-line]')) expect(line).toHaveAttribute('aria-hidden', 'true');
+    }
+  });
+
+  test('the tab key reaches the paths, moves and events in the order they are read, and the focus stays', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Story'));
+    const all = [...(await part()).querySelectorAll('button')];
+    const story = await toggle('Story');
+    expect(story).toHaveFocus();
+    const order: Element[] = [story];
+    for (let i = 1; i < all.length; i++) {
+      await user.tab();
+      order.push(document.activeElement!);
+    }
+    expect(order).toEqual(all);
+    expect(all.map((b) => b.closest('[data-path]')!.getAttribute('data-path'))).toContain('approval');
+    // Opening a text with the keyboard keeps the focus on its button, and the next tab goes on to the next step.
+    const accepted = screen.getByRole('button', { name: moveName('in-review', 'done', 'story-accepted') });
+    accepted.focus();
+    await user.keyboard('{Enter}');
+    expect(accepted).toHaveAttribute('aria-expanded', 'true');
+    expect(accepted).toHaveFocus();
+    await user.tab();
+    expect(document.activeElement).toBe(all[all.indexOf(accepted as HTMLButtonElement) + 1]);
+  });
+
+  test('the page shows no row id, whatever is open', async () => {
+    const { user } = await setup();
+    const ids = MOVES.moves.map((m) => m.id);
+    const texts: string[] = [];
+    for (const p of MOVES.paths) {
+      await user.click(await toggle(p.name));
+      const detail = document.querySelector(`[data-path-detail="${p.id}"]`) as HTMLElement;
+      for (const b of within(detail).getAllByRole('button')) {
+        await user.click(b);
+        texts.push(document.body.textContent ?? '', b.getAttribute('aria-label') ?? '');
+      }
+    }
+    for (const t of texts) for (const id of ids) expect(t).not.toContain(id);
+    // It clicks every button of the six paths, so it takes longer than the default bound.
+  }, 30_000);
 });
 
 describe('the fixture', () => {
