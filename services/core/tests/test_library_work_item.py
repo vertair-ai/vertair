@@ -22,7 +22,7 @@ from django.test.utils import CaptureQueriesContext
 from library import decision_state
 from tests.test_library_app_support import AGENT, bearer, csrf, issue, lib, person as _person
 from tests.test_v91_published_port import published, refused_by_the_port_gate
-from workitems import assignment, project_config, registry, store
+from workitems import assignment, project_config, registry, store, write_gate
 from workitems.models import AccessLog, WorkItem, WorkItemHistory
 from workitems.serializers import serialize_history
 
@@ -60,7 +60,7 @@ def new_decision(status='ready', task_statuses=('proposed',), assignee='alice') 
 
 
 def set_status(item_id: str, status: str) -> None:
-    store.transition_status(item_id, status, actor='tester')
+    store.transition_status(item_id, status, actor='tester', origin=write_gate.Origins.EXTERNAL_API)
 
 
 def status_of(item_id: str) -> str:

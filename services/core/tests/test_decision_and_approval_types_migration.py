@@ -72,7 +72,7 @@ def new_approval(**overrides) -> WorkItem:
 def give_answer(item_id, outcome, *, actor='alice', sentence=None) -> WorkItem:
     with transaction.atomic():
         row = WorkItemApproval.objects.select_for_update().get(pk=item_id)
-        return approvals.answer(row, outcome, actor=actor, origin=write_gate.Origins.DIRECT, sentence=sentence)
+        return approvals.answer(row, outcome, actor=actor, origin=write_gate.Origins.EXTERNAL_API, sentence=sentence)
 
 
 def row_values(item_id) -> dict:

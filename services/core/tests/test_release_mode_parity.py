@@ -103,12 +103,10 @@ def command(payload):
 
 
 def request_release_locally(release_id):
-    """A local release request: the `transitionStatus` command to
-    `in-progress`, through the Streams command handler (REQ-09)."""
-    return command_consumer.handle_command(command({
-        'command': 'transitionStatus', 'actor': 'scrummaster',
-        'workItemId': str(release_id), 'status': 'in-progress',
-    }))
+    """A local release request: a person's move to `in-progress` (REQ-09),
+    through the outside interface (work-item-paths.md REQ-03)."""
+    return store.transition_status(release_id, 'in-progress', actor='scrummaster',
+                                   origin=write_gate.Origins.EXTERNAL_API)
 
 
 def request_and_cut_locally(release_id):
@@ -369,9 +367,7 @@ def local_release_at(status):
     if status == 'done':
         approve_as(release_id)
     if status == 'cancelled':
-        command_consumer.handle_command(command({
-            'command': 'transitionStatus', 'actor': 'scrummaster',
-            'workItemId': str(release_id), 'status': status}))
+        store.transition_status(release_id, status, actor='scrummaster', origin=write_gate.Origins.EXTERNAL_API)
     assert store.get_work_item(release_id).status == status
     return release_id
 
@@ -424,7 +420,7 @@ def test_local_a_release_finished_after_the_first_check_refuses_the_report_and_k
         if status == 'done':
             WorkItem.objects.filter(id=release_id).update(status=status)
         else:
-            store.transition_status(release_id, status, actor='scrummaster')
+            store.transition_status(release_id, status, actor='scrummaster', origin=write_gate.Origins.EXTERNAL_API)
         after_race.update(local_snapshot(release_id))
         after_race['kinds'] = kinds(release_id)
         return real_text(*args, **kwargs)
@@ -506,9 +502,7 @@ def test_jira_a_report_for_an_in_progress_release_is_still_pushed(
 def test_both_modes_events_carry_the_same_three_payload_keys_on_their_callers_stream(
         clean_db, release_fields, jira_instance):  # noqa: F811
     local_release = make_item(item_type='release', project='engineering-app')
-    command_consumer.handle_command(build_envelope(Kind.WORK_ITEM_COMMAND, 'engineering-app', payload={
-        'command': 'transitionStatus', 'actor': 'scrummaster',
-        'workItemId': str(local_release), 'status': 'in-progress'}))
+    store.transition_status(local_release, 'in-progress', actor='scrummaster', origin=write_gate.Origins.EXTERNAL_API)
 
     project_config.set_mode(PROJECT, 'jira')
     project_config.set_mode('jira-target', 'jira')
@@ -544,9 +538,9 @@ def test_jira_done_reopened_done_publishes_done_twice_and_a_no_change_webhook_pu
 def test_local_a_release_moved_back_from_in_review_to_in_progress_publishes_nothing(clean_db):
     release_id = make_item(item_type='release')
     request_release_locally(release_id)
-    store.transition_status(release_id, 'in-review', actor='tester')
+    store.transition_status(release_id, 'in-review', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
 
-    store.transition_status(release_id, 'in-progress', actor='tester')
+    store.transition_status(release_id, 'in-progress', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
 
     assert kinds(release_id) == ['requested'], 'cuts no second candidate'
 
@@ -594,11 +588,9 @@ def test_local_a_cut_with_a_story_awaiting_acceptance_leaves_one_comment_and_mov
     outstanding = make_item(item_type='story', status='in-review', display_name='Awaiting')
     store.attach_artifact(outstanding, 'pull_request', contained_pull_request(1)['url'])
     release_id = make_item(item_type='release')
-    envelope = command({'command': 'transitionStatus', 'actor': 'scrummaster',
-                         'workItemId': str(release_id), 'status': 'in-progress'})
-
-    for _ in range(2):  # the second is a redelivery with the same completion key
-        command_consumer._handler(envelope)
+    for _ in range(2):  # the second is the same request again, and changes nothing
+        store.transition_status(release_id, 'in-progress', actor='scrummaster',
+                                origin=write_gate.Origins.EXTERNAL_API)
     assert kinds(release_id) == ['requested']
     assert cut(release_id, 1) == {'decision': 'refused'}
     assert cut(release_id, 1) == {'decision': 'not-requested'}, 'the trigger is delivered again'
