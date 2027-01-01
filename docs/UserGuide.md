@@ -551,6 +551,10 @@ A decision that was put again before the upgrade stays as it is. It shows **Re-p
 
 This release puts the chat on every page; see [Chatting about a page](#chatting-about-a-page). The upgrade ends the chats that are live. Their text is not kept, so finish them first.
 
+Start the new release as a whole. Core and PM Agents come from the same release, because Core sends each message with the page and with the access that lets the agent read.
+
+**The way back.** Start the earlier release as a whole. The chats that are live end again. Nothing else of the chat is kept, so there is nothing to take back.
+
 ---
 
 ## Running Vertair behind a reverse proxy
