@@ -30,8 +30,16 @@ Run in Core's ``api`` container with the source folder mounted there. It:
    on ``main``; a listed file that has a record keeps it, and is announced
    (REQ-18) if its latest commit is not the recorded one.
 
+One library repository serves every project of the install (Shared
+Library REQ-01). Step 2 refuses, under the library's lock, to create a
+repository when another one exists, and names it, so the operator imports
+into it with ``--repo``. An import into a repository that exists works also
+on an install with several.
+
 Before anything is written it says so when no registered project has the
-repository's name: the files then belong to no project. The import goes on.
+repository's name: documents without a stored project then belong to no
+registered project, and a PRD can be given its project on the open document.
+The import goes on.
 
 It registers only the files it listed. Running it again on an unchanged
 folder makes no commit and no record.
@@ -208,14 +216,16 @@ def _restore(repo: gitrepo.Repo, written: list[str]) -> None:
 
 
 class Command(BaseCommand):
-    help = "Import an existing folder into the library's git portion and register its files (once)."
+    help = ("Import an existing folder into the library's git portion and register its files (once). One library "
+            'repository serves every project of the install: the first import creates it, and a later import names '
+            'it with --repo.')
 
     def add_arguments(self, parser):
         parser.add_argument('--folder', required=True, help='The folder inside the repository, e.g. strategy/.')
         parser.add_argument('--from', dest='source', required=True, help='The folder to import, as mounted here.')
         parser.add_argument('--repo', default=DEFAULT_REPO,
-                            help="The repository: give the project's name, since a repository belongs to the "
-                                 f'project of the same name (default {DEFAULT_REPO}).')
+                            help='The repository. The first import creates it; once it exists, name it here, since '
+                                 f'one library serves all projects of the install (default {DEFAULT_REPO}).')
 
     def handle(self, *args, folder, source, repo, **options):
         try:
@@ -237,12 +247,13 @@ class Command(BaseCommand):
             os.close(source_fd)
 
     def _import(self, repo: gitrepo.Repo, folder: str, source: str, source_fd: int) -> None:
-        # A repository belongs to the project of the same name; one no
-        # project is named still imports, since an install may want a
-        # library without a project, but says so before anything is written.
+        # A repository that no project is named still imports, but says so
+        # before anything is written: a document without a stored project
+        # then belongs to no registered project until it is given one.
         if registry.get_project(repo.name) is None:
-            self.stdout.write(f'[library_import] no project is named {repo.name}, so these files will belong to no '
-                              f'project; name the project with --repo <project>')
+            self.stdout.write(f'[library_import] no project is named {repo.name}, so documents without a stored '
+                              f'project will belong to no registered project; a PRD can be given its project on '
+                              f'the open document')
         files = [f'{folder}/{relative}' for relative in _source_files(source_fd)]
         if not files:
             raise CommandError(f'--from {source} holds no file to import')
@@ -270,6 +281,13 @@ class Command(BaseCommand):
 
     def _write_and_register(self, repo: gitrepo.Repo, folder: str, files: list[str], opened: dict[str, int]) -> None:
         if not repo.exists():
+            # One library serves every project (Shared Library REQ-01): a
+            # second repository is refused here, under the lock, so two
+            # first imports at once cannot both create one.
+            present = [name for name in gitrepo.list_repos() if name != repo.name]
+            if present:
+                raise CommandError(f'the install already has the library repository {present[0]}, and one library '
+                                   f'serves every project; import into it with --repo {present[0]}')
             repo.create()
             self.stdout.write(f'[library_import] created repository {repo.main_dir}')
         # Every directory first, so a link on the way stops the import
