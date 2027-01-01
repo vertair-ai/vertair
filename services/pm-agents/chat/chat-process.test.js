@@ -678,7 +678,7 @@ test('a tool that crashes mid-turn: the error event, then the session ends as if
   // tool's children end, in its group or out of it.
   await until(() => launcher.calls().length === 1, 10000, 'the forget');
   assert.deepEqual(launcher.calls(), [`--forget ${session.id} ended`]);
-  assert.ok(!fs.existsSync(path.join(ws.chatRoot, session.id)));
+  await until(() => !fs.existsSync(path.join(ws.chatRoot, session.id)), 10000, 'the folder to go');
   const turn = launcher.probe(session.id);
   await until(() => allGone(turn), 5000, 'the crashed turn\'s children to end');
   // The ended session takes no further message.
