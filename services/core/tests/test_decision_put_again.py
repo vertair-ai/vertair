@@ -385,6 +385,125 @@ def test_req06_a_repeat_of_the_accepted_put_answers_200_and_moves_nothing(lib, p
     assert affects_links(body['id']) == [(target, 'blocks')]
 
 
+# ------------------------------- an answer that names no option, put early
+
+UNSETTLED_ANSWER = 'Which one is cheaper?'
+
+
+def record_task_of(decision: str) -> str:
+    [task] = WorkItemLink.objects.filter(to_work_item_id=decision, link_type=store.RECORDS_LINK_TYPE) \
+        .values_list('from_work_item_id', flat=True)
+    return str(task)
+
+
+def answered_without_an_option(path: str, session, target: str) -> str:
+    """A decision with a mark on option 2 that blocks ``target``, whose
+    assignee answered with a comment that names no option. It stays open,
+    and its record task has not judged the answer yet."""
+    if path == 'library':
+        earlier = put_decision(session, block=MORE_INFO_BLOCK, settlesNothing=[2], affects={'id': target})
+    else:
+        earlier = agent_decision(marks=[2])
+        block(earlier, target)
+    store.append_comment(earlier, 'alice', UNSETTLED_ANSWER)
+    assert status_of(earlier) == 'ready'
+    assert status_of(record_task_of(earlier)) not in ('done', 'cancelled', 'failed')
+    return earlier
+
+
+def put_again(path: str, session, earlier: str) -> str:
+    if path == 'library':
+        return put_decision(session, block=MORE_INFO_BLOCK, rePresents=earlier)
+    return agent_decision(re_presents=earlier)
+
+
+def late_send_back(decision: str):
+    """The record task's send-back, as test_work_item_moves_by_core sends it:
+    the command, with the status the record task read before the put."""
+    return send({'command': 'transitionStatus', 'actor': 'backend-agent', 'workItemId': str(decision),
+                 'status': 'needs-clarification', 'expectedStatus': 'ready'})
+
+
+@pytest.mark.parametrize('path', ['library', 'agent'])
+def test_req06_a_decision_with_marks_whose_answer_names_no_option_is_put_again_too(lib, pm_agents, path):
+    """Its asker says with the put that it is still open, though its record
+    task still runs."""
+    person()
+    session = manager()
+    target = new_item(status='waiting-on-dependency')
+    earlier = answered_without_an_option(path, session, target)
+
+    later = put_again(path, session, earlier)
+
+    assert status_of(earlier) == 'cancelled'
+    assert status_of(record_task_of(earlier)) not in ('done', 'cancelled', 'failed')
+    assert (affects_links(earlier), affects_links(later)) == ([], [(target, 'blocks')])
+    blockers = {str(blocker) for blocker in WorkItemLink.objects.filter(
+        to_work_item_id=target, link_type='blocks').values_list('from_work_item_id', flat=True)}
+    assert blockers == {later}
+    assert open_blockers(target) == [later]
+    assert blockers_are_not_cancelled(target)
+
+
+@pytest.mark.parametrize('path', ['library', 'agent'])
+def test_req06_the_late_send_back_of_its_record_task_is_refused_and_the_new_close_frees_the_item(
+        lib, pm_agents, path):
+    alice = person()
+    session = manager()
+    target = new_item(status='waiting-on-dependency')
+    earlier = answered_without_an_option(path, session, target)
+    later = put_again(path, session, earlier)
+    readied_before = moves_to_ready(target)
+
+    with pytest.raises(store.ExpectedStatusMismatchError):
+        late_send_back(earlier)
+
+    assert status_of(earlier) == 'cancelled'
+    assert affects_links(earlier) == []
+    assert open_blockers(target) == [later]
+    assert status_of(target) == 'waiting-on-dependency'
+
+    # The close of the new one starts the item once.
+    if path == 'library':
+        assert route(alice, later, 'answer', {'option': 1}).status_code == 200
+        assert route(alice, later, 'done', {}).status_code == 200
+    else:
+        store.append_comment(later, 'alice', '1')
+        store.transition_status(later, 'done', actor='alice')
+    assert status_of(later) == 'done'
+    assert status_of(target) == 'ready'
+    assert moves_to_ready(target) == readied_before + 1
+    assert open_blockers(target) == []
+    assert status_of(earlier) == 'cancelled'
+
+
+def test_req06_a_decision_with_marks_whose_answer_names_an_option_without_a_mark_moves_nothing(
+        lib, pm_agents, monkeypatch):
+    """The gateway has no refusal of its own, so the step alone decides: the
+    answer names option 1, which has no mark, so it settles the decision."""
+    person()
+    target = new_item(status='ready')
+    earlier = agent_decision(marks=[2])
+    block(earlier, target)
+    store.append_comment(earlier, 'alice', '1. The cheaper one')
+    assert status_of(earlier) == 'ready'
+    ran = []
+    real = store._take_over_re_presented
+
+    def counting(new_id, actor):
+        ran.append(str(new_id))
+        real(new_id, actor)
+
+    monkeypatch.setattr(store, '_take_over_re_presented', counting)
+
+    later = agent_decision(re_presents=earlier)
+
+    assert ran == [later]
+    assert status_of(earlier) == 'ready'
+    assert (affects_links(earlier), affects_links(later)) == ([(target, 'blocks')], [])
+    assert status_of(target) == 'ready'
+
+
 # ---------------------------------------------------------------- the locks
 
 def test_req06_a_put_again_by_a_session_and_by_an_agent_at_once_end_without_a_deadlock(
