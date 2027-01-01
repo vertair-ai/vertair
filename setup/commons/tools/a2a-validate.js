@@ -67,6 +67,14 @@ function isPlainObject(v) {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+// Decision Status REQ-01: 1 to 20 different whole numbers above zero.
+// `true` is no number, and neither is 2.5 or "3".
+function isSettlesNothingList(v) {
+  return Array.isArray(v) && v.length >= 1 && v.length <= 20 &&
+    v.every(n => Number.isSafeInteger(n) && n > 0) &&
+    new Set(v).size === v.length;
+}
+
 function isNonEmptyString(v) {
   return typeof v === 'string' && v.length > 0;
 }
@@ -337,6 +345,11 @@ function checkOperationFields(payload, errors) {
     if (operation === 'create_person_task') {
       required(['assigneeUser', 'parentId', 'displayName', 'description'], operation);
       optional(['artifactId', 'recordTaskDescription'], operation);
+      // Decision Status REQ-01, REQ-02. A record task without the list is an
+      // older message and stays valid.
+      if (data.settlesNothing !== undefined && !isSettlesNothingList(data.settlesNothing)) {
+        errors.push(`${path}.settlesNothing is present but is not a list of 1 to 20 different whole numbers above zero for the "create_person_task" operation`);
+      }
     }
 
     if (operation === 'record_decision' && !isPlainObject(data.record)) {
@@ -350,6 +363,13 @@ function checkOperationFields(payload, errors) {
       }
       if (data.close !== undefined && typeof data.close !== 'boolean') {
         errors.push(`${path}.close is present but is not true or false for the "update_open_decision" operation`);
+      }
+      // Decision Status REQ-04.
+      if (data.sendBack !== undefined && typeof data.sendBack !== 'boolean') {
+        errors.push(`${path}.sendBack is present but is not true or false for the "update_open_decision" operation`);
+      }
+      if (data.close === true && data.sendBack === true) {
+        errors.push(`${path}.close and sendBack are both true for the "update_open_decision" operation: a decision is either closed or sent back`);
       }
     }
   }

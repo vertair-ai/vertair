@@ -1541,6 +1541,14 @@ async function reportUnchangedRepair(workItemId, ctx) {
     `a person must run the integration build again, or move this item by hand to \`done\` or \`cancelled\`.\nTicket: ${workItemId}`, null);
 }
 
+// Decision Status REQ-01: a list of marks is 1 to 20 different whole numbers
+// above zero. `true` is no number, and neither is 2.5 or "3".
+function isSettlesNothingList(value) {
+  return Array.isArray(value) && value.length >= 1 && value.length <= 20 &&
+    value.every(n => Number.isSafeInteger(n) && n > 0) &&
+    new Set(value).size === value.length;
+}
+
 function nonEmpty(value) {
   return typeof value === 'string' && value.trim().length > 0;
 }
@@ -1733,6 +1741,9 @@ async function handleCreatePersonTask(data, { workItemId, project, pmActor, ctx 
   if (data.recordTaskDescription !== undefined && !nonEmpty(data.recordTaskDescription)) {
     missing.push('a non-empty recordTaskDescription');
   }
+  if (data.settlesNothing !== undefined && !isSettlesNothingList(data.settlesNothing)) {
+    missing.push('a settlesNothing list of 1 to 20 different whole numbers above zero');
+  }
   if (missing.length > 0) {
     await reportMissingFields(workItemId, 'create_person_task', missing, [], ctx);
     return null;
@@ -1753,6 +1764,9 @@ async function handleCreatePersonTask(data, { workItemId, project, pmActor, ctx 
     assigneeUser: data.assigneeUser,
   };
   if (data.artifactId !== undefined) personTask.artifactLinks = [data.artifactId];
+  // Decision Status REQ-02: the marks of the options that settle nothing
+  // belong to the decision, and only a decision has a record task.
+  if (withRecordTask && data.settlesNothing !== undefined) personTask.settlesNothing = data.settlesNothing;
   await canonicalWorkItems.publishCommand(ctx.projectName, { command: 'create', actor: pmActor, input: personTask },
     { dedupeKey: `${ctx.messageId}:create-person-task` });
 
@@ -1842,6 +1856,8 @@ async function handleUpdateOpenDecision(data, body, { workItemId, pmActor, ctx }
   const missing = [];
   if (!nonEmpty(body)) missing.push('the comment text');
   if (data.close !== undefined && typeof data.close !== 'boolean') missing.push('a close flag of true or false');
+  if (data.sendBack !== undefined && typeof data.sendBack !== 'boolean') missing.push('a sendBack flag of true or false');
+  if (data.close === true && data.sendBack === true) missing.push('one of close and sendBack, not both');
   const target = missing.length > 0 ? null : await recordsLinkTarget(workItemId);
   if (missing.length === 0 && !target) missing.push('a "records" link from this task to an open decision');
   if (missing.length > 0) {
@@ -1854,8 +1870,23 @@ async function handleUpdateOpenDecision(data, body, { workItemId, pmActor, ctx }
       command: 'transitionStatus', actor: pmActor, workItemId: target, status: 'done',
     }, { dedupeKey: `${ctx.messageId}:close-open-decision` });
   }
-  console.log(`[gateway] update_open_decision from ${workItemId}: commented on ${target}${data.close === true ? ' and closed it' : ''}`);
-  return { openDecisionId: target, closed: data.close === true };
+  // Decision Status REQ-04: an answer that settles nothing sends the decision
+  // back to the asker. `expectedStatus` leaves a decision that moved meanwhile.
+  const sentBack = data.sendBack === true;
+  if (sentBack) {
+    await canonicalWorkItems.publishCommand(ctx.projectName, {
+      command: 'transitionStatus', actor: pmActor, workItemId: target,
+      status: 'needs-clarification', expectedStatus: 'ready',
+    }, { dedupeKey: `${ctx.messageId}:send-back-open-decision` });
+  }
+  console.log(
+    `[gateway] update_open_decision from ${workItemId}: commented on ${target}` +
+    (data.close === true ? ' and closed it' : '') +
+    (sentBack ? ' and sent it back to the asker' : '')
+  );
+  const result = { openDecisionId: target, closed: data.close === true };
+  if (sentBack) result.sentBack = true;
+  return result;
 }
 
 module.exports = {

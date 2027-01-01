@@ -74,6 +74,18 @@ const REFERENCE = {
   'reference-function': { type: 'string' },
 };
 
+// Decision Status REQ-01: "3,4" -> [3, 4]. Null for anything but 1 to 20
+// different whole numbers above zero with commas between them.
+function parseSettlesNothing(value) {
+  const parts = String(value).split(',').map(p => p.trim());
+  if (parts.length < 1 || parts.length > 20) return null;
+  if (!parts.every(p => /^[0-9]+$/.test(p))) return null;
+  const numbers = parts.map(Number);
+  if (!numbers.every(n => Number.isSafeInteger(n) && n > 0)) return null;
+  if (new Set(numbers).size !== numbers.length) return null;
+  return numbers;
+}
+
 // `--reference-function` is the context *inside* the file `--reference-file`
 // names, so on its own it reaches nothing: `withReference` below drops it, and
 // the agent is never told. Refused instead, the same way the other two
@@ -273,7 +285,7 @@ const OPERATIONS = {
   // --record-task-description it is an open decision, and the gateway also
   // creates its record task, linked to it by `records`.
   'create-person-task': {
-    summary: "PM Agents only: create a person's work item (--user) under --parent; add --record-task-description for an open decision.",
+    summary: "PM Agents only: create a person's work item (--user) under --parent; add --record-task-description for an open decision, with --settles-nothing naming the option numbers that settle nothing (for example 3,4).",
     state: 'working',
     flags: {
       ...TEXT,
@@ -283,8 +295,26 @@ const OPERATIONS = {
       description: { type: 'string' },
       artifact: { type: 'string' },
       'record-task-description': { type: 'string' },
+      'settles-nothing': { type: 'string' },
     },
     required: ['user', 'parent', 'display-name', 'description'],
+    // Decision Status REQ-02: an open decision names the options that settle
+    // nothing, by the rule of REQ-01: 1 to 20 different whole numbers above zero.
+    check(args, problems) {
+      const withRecordTask = args['record-task-description'] !== undefined;
+      const marks = args['settles-nothing'];
+      if (withRecordTask && marks === undefined) {
+        problems.push('--settles-nothing is required with --record-task-description: the option numbers that settle nothing, for example 3,4');
+        return;
+      }
+      if (!withRecordTask && marks !== undefined) {
+        problems.push('--settles-nothing belongs to an open decision and is given only with --record-task-description');
+        return;
+      }
+      if (marks !== undefined && parseSettlesNothing(marks) === null) {
+        problems.push('--settles-nothing is 1 to 20 different whole numbers above zero with commas between them, for example 3,4');
+      }
+    },
     data(args) {
       const data = {
         operation: 'create_person_task',
@@ -295,6 +325,7 @@ const OPERATIONS = {
       };
       if (args.artifact !== undefined) data.artifactId = args.artifact;
       if (args['record-task-description'] !== undefined) data.recordTaskDescription = args['record-task-description'];
+      if (args['settles-nothing'] !== undefined) data.settlesNothing = parseSettlesNothing(args['settles-nothing']);
       return data;
     },
   },
@@ -323,18 +354,25 @@ const OPERATIONS = {
   // PM Agents only (PM Agents REQ-17): acts on the open decision this record
   // task's `records` link names.
   'update-open-decision': {
-    summary: "PM Agents only: comment on the open decision this record task records; --close true also moves it to done.",
+    summary: "PM Agents only: comment on the open decision this record task records; --close true also moves it to done, and --send-back true sends it back to the asker.",
     state: 'working',
-    flags: { ...TEXT, close: { type: 'string' } },
+    flags: { ...TEXT, close: { type: 'string' }, 'send-back': { type: 'string' } },
     required: ['text'],
     check(args, problems) {
       if (args.close !== undefined && args.close !== 'true' && args.close !== 'false') {
         problems.push('--close is "true" or "false"');
       }
+      if (args['send-back'] !== undefined && args['send-back'] !== 'true' && args['send-back'] !== 'false') {
+        problems.push('--send-back is "true" or "false"');
+      }
+      if (args.close === 'true' && args['send-back'] === 'true') {
+        problems.push('--close true and --send-back true do not go together: a decision is either closed or sent back');
+      }
     },
     data(args) {
       const data = { operation: 'update_open_decision' };
       if (args.close !== undefined) data.close = args.close === 'true';
+      if (args['send-back'] !== undefined) data.sendBack = args['send-back'] === 'true';
       return data;
     },
   },
