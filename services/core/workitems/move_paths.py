@@ -79,9 +79,11 @@ EVENT_ROWS = {
 
 @dataclass(frozen=True)
 class Status:
-    """A status of a path, or the two ends of a choice."""
+    """A status of a path, or the two ends of a choice. ``gate`` is set where
+    a person accepts or refuses a result at this status."""
     statuses: tuple
     waits_for_person: bool = False
+    gate: Optional[Gate] = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,15 @@ class Step:
     id: str
     leaves: Optional[str] = None
     to: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Gate:
+    """The place where a person accepts or refuses a result: the move that
+    passes it and the move that fails it. A gate holds no sentence: the
+    answer takes the maker and the statuses from the rows of the table."""
+    passes: Step
+    fails: Step
 
 
 @dataclass(frozen=True)
@@ -142,7 +153,7 @@ PATHS = (
         Status(('in-progress',)),
         Event('The split into parts'), Event('The work on the parts'), Event('Beta'), Event('The story check'),
         _moves('story-check-passed', 'story-parts-finished', 'work-on-beta'),
-        Status(('in-review',), True),
+        Status(('in-review',), True, Gate(Step('story-accepted'), Step('story-rejected'))),
         _moves('story-accepted'),
         Status(('done',)),
     ), exceptions=(Step('story-rejected'), Step('correction-prepared'))),
@@ -166,7 +177,7 @@ PATHS = (
         Status(('in-progress',)),
         *_BUILD,
         _moves('work-on-beta'),
-        Status(('in-review',), True),
+        Status(('in-review',), True, Gate(Step('hand-task', to='done'), Step('hand-task', to='in-progress'))),
         _moves(Step('hand-task', to='done')),
         Status(('done',)),
     ), exceptions=(Step('draft-finished'), Step('draft-sent-back', leaves='done'), Step('draft-answered'),
@@ -179,7 +190,7 @@ PATHS = (
         Status(('in-progress',)),
         Event('The build of the candidate'),
         _moves('candidate-built'),
-        Status(('in-review',), True),
+        Status(('in-review',), True, Gate(Step('release-approved'), Step('release-cancelled'))),
         Event('The release check'),
         _moves('release-approved'),
         Status(('done',)),
@@ -196,7 +207,7 @@ PATHS = (
                         Step('decision-answered'))),
 
     Path('approval', 'Approval', 'approval', 'The person approves it or sends it back', steps=(
-        Status(('ready',), True),
+        Status(('ready',), True, Gate(Step('approval-given'), Step('approval-sent-back'))),
         _moves('approval-given', 'approval-sent-back'),
         Status(('done', 'cancelled')),
     )),
@@ -227,7 +238,9 @@ def _layout_ids() -> list:
     ids = []
     for path in PATHS:
         for part in path.steps + path.exceptions:
-            if isinstance(part, Moves):
+            if isinstance(part, Status) and part.gate is not None:
+                ids.extend((part.gate.passes.id, part.gate.fails.id))
+            elif isinstance(part, Moves):
                 ids.extend(step.id for step in part.steps)
             elif isinstance(part, Step):
                 ids.append(part.id)
@@ -332,12 +345,38 @@ def _statuses_around(steps: tuple, index: int, direction: int) -> tuple:
     return ()
 
 
-def _path(path: Path, table: dict) -> dict:
+def _gate(status: Status, kind: str, table: dict, starts: tuple) -> Optional[dict]:
+    """The gate of a status step: who decides, the move that passes it, the
+    move that fails it and where a failure leads. ``None`` when the status has
+    no gate or the table lacks either of its rows."""
+    gate = status.gate
+    if gate is None or gate.passes.id not in table or gate.fails.id not in table:
+        return None
+    ends = {}
+    for name, step in (('pass', gate.passes), ('fail', gate.fails)):
+        move = table[step.id]
+        ends[name] = {'id': step.id, 'from': _from(move, step, status.statuses), 'to': _to(move, step, ())}
+    fails_to = ends['fail']['to']
+    if fails_to in moves.ENDED:
+        start = next((start for start in starts if kind in start.kinds), None)
+        returns_to = start.statuses[0] if start is not None else None
+        ends_at = fails_to
+        words = f'Ends at {ends_at}. A new item starts at {returns_to}.'
+    else:
+        returns_to, ends_at = fails_to, None
+        words = f'Returns to {returns_to}.'
+    return {'decides': _capital(moves._MAKER_WORDS[table[gate.passes.id].maker]),
+            'pass': ends['pass'], 'fail': ends['fail'],
+            'returns_to': returns_to, 'ends_at': ends_at, 'words': words}
+
+
+def _path(path: Path, table: dict, starts: tuple) -> dict:
     steps = []
     for index, part in enumerate(path.steps):
         if isinstance(part, Status):
             steps.append({'type': 'status', 'statuses': list(part.statuses),
-                          'waits_for_person': part.waits_for_person})
+                          'waits_for_person': part.waits_for_person,
+                          'gate': _gate(part, path.kind, table, starts)})
         elif isinstance(part, Event):
             steps.append(_event(part, table))
         else:
@@ -383,7 +422,7 @@ def drawing() -> dict:
         'kinds': [{'id': kind, 'name': KIND_NAMES[kind]} for kind in moves.KINDS],
         'moves': [_row(move, conditions) for move in moves.MOVES],
         'starts': [{'kinds': list(start.kinds), 'sentence': _start_sentence(start)} for start in starts],
-        'paths': [_path(path, table) for path in PATHS],
+        'paths': [_path(path, table, starts) for path in PATHS],
         'on_the_way': {
             'sentence': ON_THE_WAY_SENTENCE,
             'groups': [_group(group, table, starts) for group in GROUPS],
