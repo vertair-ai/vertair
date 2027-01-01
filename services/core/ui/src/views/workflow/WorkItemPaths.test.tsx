@@ -418,3 +418,171 @@ describe('the fixture', () => {
     for (const id of named) expect(ids.has(id)).toBe(true);
   });
 });
+
+describe('what can happen on the way, and all moves (REQ-16)', () => {
+  const onTheWay = () => screen.findByTestId('on-the-way');
+  const groupOf = (name: string) => document.querySelector(`[data-group="${name}"]`) as HTMLElement;
+  const idsIn = (el: Element | null) => (el === null ? [] : [...el.querySelectorAll('[data-move]')].map((m) => m.getAttribute('data-move')));
+  /** Every sentence "All moves" must list: for each kind, its starts and then its rows, a row once for each of its kinds. */
+  const allSentences = (answer = MOVES) =>
+    answer.kinds.flatMap((k) => [
+      ...answer.starts.filter((s) => s.kinds.includes(k.id)).map((s) => s.sentence),
+      ...answer.moves.filter((r) => r.kinds.includes(k.id)).map((r) => r.full_sentence),
+    ]);
+  const openAllMoves = async (user: Awaited<ReturnType<typeof setup>>['user']) => {
+    const part = await screen.findByTestId('all-moves');
+    await user.click(within(part).getByRole('button', { name: 'All moves' }));
+    return part;
+  };
+
+  test('stands below the paths with its sentence and the five groups once, in order', async () => {
+    await setup();
+    const p = await onTheWay();
+    const list = await pathList();
+    expect(list.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(p).getByRole('heading', { name: 'What can happen on the way' })).toBeInTheDocument();
+    expect(p).toHaveTextContent(MOVES.on_the_way.sentence);
+    expect([...document.querySelectorAll('[data-group]')].map((g) => g.getAttribute('data-group'))).toEqual(MOVES.on_the_way.groups.map((g) => g.name));
+    expect(MOVES.on_the_way.groups).toHaveLength(5);
+  });
+
+  test('is not repeated inside a path', async () => {
+    const { user } = await setup();
+    for (const p of MOVES.paths) {
+      await user.click(await toggle(p.name));
+      const detail = document.querySelector(`[data-path-detail="${p.id}"]`)!;
+      expect(detail.querySelector('[data-group]')).toBeNull();
+      expect(detail).not.toHaveTextContent(MOVES.on_the_way.sentence);
+    }
+    expect(document.querySelectorAll('[data-group]')).toHaveLength(5);
+  });
+
+  test('each group shows its starts, its moves and the way back, as buttons with the texts of their rows', async () => {
+    await setup();
+    await onTheWay();
+    for (const g of MOVES.on_the_way.groups) {
+      const el = groupOf(g.name);
+      expect(idsIn(el.querySelector('[data-field="moves"]'))).toEqual(g.moves);
+      expect(idsIn(el.querySelector('[data-field="way-back"]'))).toEqual(g.way_back);
+      for (const id of [...g.moves, ...g.way_back]) {
+        const row = rowOf(id);
+        expect(within(el).getAllByRole('button', { name: `From ${row.from} to ${row.to}. ${row.sentence}` }).length).toBeGreaterThan(0);
+      }
+      for (const s of g.starts) expect(el).toHaveTextContent(s);
+      if (g.way_back_text !== null) expect(el.querySelector('[data-field="way-back"]')).toHaveTextContent(g.way_back_text);
+    }
+    // The ways back of the table: the usage limit comes back by itself, a failure and a cancellation by a person.
+    expect(idsIn(groupOf('Waiting for another item').querySelector('[data-field="way-back"]'))).toEqual(['blockers-finished']);
+    expect(idsIn(groupOf('A usage limit').querySelector('[data-field="way-back"]'))).toEqual(['work-started']);
+    expect(groupOf('A usage limit')).toHaveTextContent('Vertair starts the work again by itself.');
+    expect(groupOf('A failure')).toHaveTextContent('A person sets "ready", and the work starts again.');
+    expect(groupOf('A cancellation')).toHaveTextContent('A person can set "ready" again.');
+  });
+
+  test('a group that waits for a person carries the words, and only such a group', async () => {
+    await setup();
+    await onTheWay();
+    for (const g of MOVES.on_the_way.groups) {
+      expect(groupOf(g.name).querySelector('[data-mark="waits-for-person"]') !== null).toBe(g.waits_for_person);
+    }
+    expect(within(groupOf('A question to a person')).getByText('Waits for a person')).toBeInTheDocument();
+  });
+
+  test('a button in a group shows who, why and the conditions of all kinds of the row, each sentence once', async () => {
+    const { user } = await setup();
+    await onTheWay();
+    const row = rowOf('work-stuck');
+    const button = within(groupOf('A question to a person')).getByRole('button', { name: `From ${row.from} to ${row.to}. ${row.sentence}` });
+    await user.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    const detail = document.getElementById(button.getAttribute('aria-controls')!)!;
+    expect(within(detail).getByText(row.maker)).toBeInTheDocument();
+    const stops = [...new Set(Object.values(row.conditions).flat())];
+    const shown = detail.querySelector('[data-part="stops"]')!;
+    if (stops.length === 0) expect(shown).toHaveTextContent('Nothing else is checked.');
+    else expect([...shown.querySelectorAll('li')].map((li) => li.textContent)).toEqual(stops);
+    // A row of several kinds whose conditions repeat shows each sentence once.
+    const shared = MOVES.moves.find((r) => r.kinds.length > 1 && Object.values(r.conditions).flat().length > new Set(Object.values(r.conditions).flat()).size)!;
+    const group = MOVES.on_the_way.groups.find((g) => [...g.moves, ...g.way_back].includes(shared.id))!;
+    const b = within(groupOf(group.name)).getAllByRole('button', { name: `From ${shared.from} to ${shared.to}. ${shared.sentence}` })[0];
+    await user.click(b);
+    const items = [...document.getElementById(b.getAttribute('aria-controls')!)!.querySelectorAll('[data-part="stops"] li')].map((li) => li.textContent);
+    expect(items).toEqual([...new Set(Object.values(shared.conditions).flat())]);
+    expect(new Set(items).size).toBe(items.length);
+  });
+
+  test('"All moves" is closed at first and, opened, lists each kind with its starts first and then its rows', async () => {
+    const { user } = await setup();
+    const part = await screen.findByTestId('all-moves');
+    const button = within(part).getByRole('button', { name: 'All moves' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(part.querySelector('li')).toBeNull();
+    expect((await onTheWay()).compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await openAllMoves(user);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect([...part.querySelectorAll('[data-kind]')].map((k) => k.getAttribute('data-kind'))).toEqual(MOVES.kinds.map((k) => k.id));
+    for (const k of MOVES.kinds) {
+      const el = part.querySelector(`[data-kind="${k.id}"]`)!;
+      expect(within(el as HTMLElement).getByRole('heading', { name: k.name })).toBeInTheDocument();
+      const items = [...el.querySelectorAll('li')];
+      const starts = MOVES.starts.filter((s) => s.kinds.includes(k.id)).map((s) => s.sentence);
+      const rows = MOVES.moves.filter((r) => r.kinds.includes(k.id)).map((r) => r.full_sentence);
+      expect(items.map((li) => li.textContent)).toEqual([...starts, ...rows]);
+      expect(items.slice(0, starts.length).every((li) => li.hasAttribute('data-start'))).toBe(true);
+    }
+    // A row with several kinds stands under each of them.
+    const shared = MOVES.moves.find((r) => r.kinds.length > 1)!;
+    for (const kind of shared.kinds) expect(part.querySelector(`[data-kind="${kind}"]`)).toHaveTextContent(shared.full_sentence);
+  });
+
+  test('the number of sentences is the number of rows, once for each of their kinds, and the starts', async () => {
+    const { user } = await setup();
+    const part = await openAllMoves(user);
+    const count = MOVES.moves.reduce((n, r) => n + r.kinds.length, 0) + MOVES.starts.reduce((n, s) => n + s.kinds.length, 0);
+    expect(part.querySelectorAll('li')).toHaveLength(count);
+    expect([...part.querySelectorAll('li')].map((li) => li.textContent)).toEqual(allSentences());
+    // Every row of the answer is there.
+    for (const r of MOVES.moves) expect(part).toHaveTextContent(r.full_sentence);
+  });
+
+  test('one more row that no path names shows its sentence; the same answer without it does not', async () => {
+    const extra = {
+      id: 'extra-row',
+      kinds: ['task', 'release'],
+      from: '"ready"',
+      to: '"cancelled"',
+      maker: 'A person',
+      sentence: 'A test row that no path names.',
+      conditions: { task: [], release: [] },
+      full_sentence: 'A person moves a task or a bug or a release from "ready" to "cancelled". A test row that no path names.',
+    };
+    MOVES.moves.push(extra);
+    try {
+      const { user } = await setup();
+      const part = await openAllMoves(user);
+      expect(within(part).getAllByText(extra.full_sentence)).toHaveLength(2);
+      expect(part.querySelectorAll('li')).toHaveLength(allSentences().length);
+    } finally {
+      MOVES.moves.pop();
+      cleanup();
+    }
+    expect(MOVES.moves.some((r) => r.id === extra.id)).toBe(false);
+    const { user } = await setup();
+    const part = await openAllMoves(user);
+    expect(part).not.toHaveTextContent(extra.full_sentence);
+    expect(part.querySelectorAll('li')).toHaveLength(allSentences().length);
+  });
+
+  test('shows no row id, with every button of the groups pressed and all moves open', async () => {
+    const { user } = await setup();
+    const p = await onTheWay();
+    await openAllMoves(user);
+    const ids = MOVES.moves.map((m) => m.id);
+    const texts: string[] = [];
+    for (const b of within(p).getAllByRole('button')) {
+      await user.click(b);
+      texts.push(document.body.textContent ?? '', b.getAttribute('aria-label') ?? '');
+    }
+    for (const t of texts) for (const id of ids) expect(t).not.toContain(id);
+  }, 30_000);
+});

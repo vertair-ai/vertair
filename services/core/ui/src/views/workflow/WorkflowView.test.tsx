@@ -54,11 +54,14 @@ describe('the statuses tab (REQ-04)', () => {
     onlyApiCalls(api);
   });
 
-  test('draws no edge between statuses and says no transition graph is declared', async () => {
+  test('draws no edge between statuses and says that the Lifecycle tab, a link with the same project, shows the moves', async () => {
     await setup('#/workflow?project=alpha');
     const g = await graph();
     for (const e of g.querySelectorAll('[data-edge]')) expect(e.getAttribute('data-edge')).toMatch(/^in-qa->/);
-    expect(screen.getByText(/No transition graph is declared/)).toHaveTextContent(/checked only by the status vocabulary and Core's existing gates/);
+    const tab = screen.getByRole('region', { name: 'Statuses' });
+    expect(tab).toHaveTextContent('The Lifecycle tab shows how items move from one status to the next.');
+    expect(within(tab).getByRole('link', { name: 'The Lifecycle tab' })).toHaveAttribute('href', '#/workflow?project=alpha&tab=lifecycle');
+    expect(document.body.textContent).not.toMatch(/No transition graph|checked only by/);
   });
 
   test('a project with no custom status draws the ten alone', async () => {
