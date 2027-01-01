@@ -80,6 +80,20 @@ describe('the panel (REQ-02, REQ-04)', () => {
     expect(FakeEventSource.instances).toHaveLength(0);
   });
 
+  it('reads the live chats again at each opening, and the focus stays in the panel when a listed chat is gone', async () => {
+    const { chat, user } = setup('#/tasks');
+    await user.click(await screen.findByRole('button', { name: 'Chat' }));
+    await user.click(within(chatPanel()).getByRole('button', { name: 'Close chat' }));
+    const elsewhere = chat.seed();
+    await user.click(chatButton());
+    expect(await within(chatPanel()).findByRole('button', { name: /^Open chat/ })).toBeInTheDocument();
+    await user.click(within(chatPanel()).getByRole('button', { name: 'Close chat' }));
+    chat.sessions.delete(elsewhere.sessionId);
+    await user.click(chatButton());
+    await waitFor(() => expect(within(chatPanel()).queryByRole('button', { name: /^Open chat/ })).toBeNull());
+    expect(message()).toHaveFocus();
+  });
+
   it('keeps the chat, its text and its one stream over a change of view and a closed panel', async () => {
     const env = setup('#/tasks');
     await env.user.click(await screen.findByRole('button', { name: 'Chat' }));

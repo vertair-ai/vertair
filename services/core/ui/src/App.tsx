@@ -99,7 +99,12 @@ export default function App() {
   // On a phone the open panel fills the screen, and what lies behind it is out of reach. A blocking question hides the
   // panel, so it ends this too, as does a window that becomes wide.
   const chatCovers = chatOpen && !question && !wide;
-  const openChat = useCallback(() => setChatOpen(true), []);
+  // The list of live chats is read at each opening, because chats start and end elsewhere too.
+  const { refresh: refreshChats } = chat;
+  const openChat = useCallback(() => {
+    setChatOpen(true);
+    void refreshChats();
+  }, [refreshChats]);
   const closeChat = useCallback(() => setChatOpen(false), []);
   // A link in the chat changes the address in this window; on a phone the panel closes first, so the person sees what opened.
   const onChatLink = useCallback(() => {

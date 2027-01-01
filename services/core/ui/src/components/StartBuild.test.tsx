@@ -197,6 +197,38 @@ describe('the confirmation (REQ-16)', () => {
     expect(api.buildStartRequests).toHaveLength(1);
   });
 
+  test('a refusal that the next read gives as `missing` shows once, and keeps the focus', async () => {
+    let now: BuildStart = OFFERED;
+    const said = 'These specifications are not ready to build: Planned Row (WIP)';
+    const { user, startButton, opened } = setup({
+      start: () => now,
+      options: {
+        startBuild: () => {
+          now = { ...OFFERED, offered: false, missing: said };
+          return { status: 409, body: { error: 'NOT_OFFERED', message: said } };
+        },
+      },
+    });
+    await opened();
+    await user.click(startButton());
+    await waitFor(() => expect(document.querySelector('[data-field="start-missing"]')).not.toBeNull());
+    expect(screen.getAllByText(said)).toHaveLength(1);
+    expect(screen.getByText(said)).toHaveFocus();
+  });
+
+  test('a new value of `reads` takes the refusal away', async () => {
+    const { user, readAgain, startButton, opened, reads } = setup({ options: { startBuild: () => ({ status: 409, body: { error: 'BRIEF_CHANGED', message: CHANGED } }) } });
+    await opened();
+    await user.click(startButton());
+    await screen.findByText(CHANGED);
+    await waitFor(() => expect(reads()).toBe(2));
+    expect(screen.getByText(CHANGED)).toBeInTheDocument();
+    readAgain(1);
+    await waitFor(() => expect(reads()).toBe(3));
+    expect(screen.queryByText(CHANGED)).toBeNull();
+    expect(screen.getByRole('button', { name: START_LABEL })).toBeInTheDocument();
+  });
+
   test('a GateError shows nothing here', async () => {
     const { startButton, confirmation, opened, user } = setup({ options: { startBuild: () => ({ status: 401, body: { error: 'not signed in' } }) } });
     await opened();

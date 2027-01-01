@@ -372,6 +372,17 @@ describe('the end of a chat (REQ-06)', () => {
     expect(chat.calls.filter((c) => c.startsWith('DELETE'))).toEqual([]);
   });
 
+  it('going back to the list reads it again, so a chat that started elsewhere shows', async () => {
+    const { chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'first');
+    await send(hook);
+    const other = chat.seed();
+    act(() => hook.result.current.closeChat());
+    await waitFor(() => expect(hook.result.current.sessions?.map((s) => s.sessionId)).toContain(other.sessionId));
+    expect(hook.result.current.sessions).toHaveLength(2);
+  });
+
   it('refuses a third chat with Core\'s 409, keeping the text and the two live chats', async () => {
     const { chat } = setup({ limit: 2 });
     chat.seed();
@@ -428,6 +439,39 @@ describe('the page reference of each message (Chat on every page, REQ-07)', () =
     expect(lost.reference).toEqual({ page: 'Tasks', address: '#/tasks' });
     expect(repeat).toEqual(lost);
     expect(chat.messages).toEqual(['Hello']);
+  });
+
+  it('makes a new message from the present page after a refused start', async () => {
+    const { api, chat } = setup();
+    window.location.hash = '#/tasks';
+    const hook = await mounted();
+    chat.refuseNext('start', 409, { error: 'You already have 2 chat sessions; end one first.' });
+    await type(hook, 'This is wrong');
+    await send(hook);
+    window.location.hash = '#/decisions';
+    await send(hook);
+    expect(messageBodies(api).map((m) => m.reference)).toEqual([{ page: 'Decisions', address: '#/decisions' }]);
+  });
+
+  it.each([
+    ['a 4xx, with a new id and the present page', 400, true],
+    ['a 5xx, with the same id and the same page', 503, false],
+  ])('sends again after %s', async (_n, status, renewed) => {
+    const { api, chat } = setup();
+    window.location.hash = '#/tasks';
+    const hook = await mounted();
+    chat.refuseNext('message', status, { error: 'refused' });
+    await type(hook, 'This is wrong');
+    await send(hook);
+    expect(hook.result.current.refusal).toBe('refused');
+    window.location.hash = '#/decisions';
+    await send(hook);
+    const [refused, again] = messageBodies(api);
+    expect(refused.reference).toEqual({ page: 'Tasks', address: '#/tasks' });
+    if (renewed) {
+      expect(again.id).not.toBe(refused.id);
+      expect(again.reference).toEqual({ page: 'Decisions', address: '#/decisions' });
+    } else expect(again).toEqual(refused);
   });
 
   it('after "Remove" sends the next message with no key `reference`, and the one after it with the key', async () => {

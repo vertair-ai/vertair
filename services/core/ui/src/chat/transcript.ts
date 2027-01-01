@@ -11,7 +11,7 @@ export type Entry =
 
 export interface Transcript {
   entries: Entry[];
-  /** True from the person's message, or any agent output, until the turn ends or fails. */
+  /** True from the person's message, or any agent output, until the turn ends or fails. It stays true at the end of a turn while another message waits, because its turn starts at once. */
   running: boolean;
 }
 
@@ -51,6 +51,12 @@ function userEntry(event: ChatEvent): Entry {
   return reference === undefined ? entry : { ...entry, reference };
 }
 
+/** True while the person's messages are more than the ended turns. An error is no end: a failed turn also gives its `turn_end`. */
+function messageWaits(entries: Entry[]): boolean {
+  const count = (kind: Entry['kind']) => entries.filter((e) => e.kind === kind).length;
+  return count('user') > count('turn-end');
+}
+
 export const emptyTranscript: Transcript = { entries: [], running: false };
 
 /**
@@ -69,8 +75,10 @@ export function applyEvent(t: Transcript, event: ChatEvent): Transcript {
     }
     case 'tool_use':
       return { entries: [...t.entries, { kind: 'tool', name: event.name ?? 'tool', input: event.input ?? '' }], running: true };
-    case 'turn_end':
-      return { entries: [...t.entries, { kind: 'turn-end', interrupted: event.reason === 'interrupted' }], running: false };
+    case 'turn_end': {
+      const entries: Entry[] = [...t.entries, { kind: 'turn-end', interrupted: event.reason === 'interrupted' }];
+      return { entries, running: messageWaits(entries) };
+    }
     case 'error':
       return { entries: [...t.entries, { kind: 'error', message: event.message ?? 'The session reported an error.' }], running: false };
     default:

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { CHAT_SPACE } from '../../chat/space';
 import { readProfile, semanticsRefusal, type Profile } from '../../platform/semantics';
 import { readLifecycle, type LifecycleStep } from '../../platform/statuses';
 import { formatRoute, type Route } from '../../route';
@@ -205,7 +206,7 @@ export function LookupPage({ route }: { route: GraphRoute }) {
   const loading = lifecycle.state === 'loading' || profile.state === 'loading';
 
   return (
-    <div className="h-full min-w-0 overflow-y-auto px-4 py-4 sm:px-6">
+    <div className={`h-full min-w-0 overflow-y-auto px-4 pt-4 sm:px-6 ${CHAT_SPACE}`}>
       <div className="mx-auto flex min-w-0 max-w-[960px] flex-col gap-4">
         <h1 className="score-title m-0">Ontology</h1>
         <p className="m-0 text-muted-foreground">The vocabulary ships with Vertair and is not edited here.</p>

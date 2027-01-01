@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react';
+import { CHAT_SPACE } from '../../chat/space';
 import { parseHash } from '../../route';
 import { mockApi, renderApp } from '../../testing/mockApi';
 import { LIFECYCLE_STEPS } from '../workflow/lifecycleFixture';
@@ -51,6 +52,14 @@ describe('the lookup page (REQ-08)', () => {
     expect(within(group('Workflow steps')!).getAllByRole('listitem').map((li) => field(li, 'name')?.textContent)).toEqual(LIFECYCLE_STEPS.map((s) => s.label));
     expect(screen.getByText('The vocabulary ships with Vertair and is not edited here.')).toBeInTheDocument();
     expect(screen.queryByTestId('graph')).toBeNull();
+  });
+
+  it('ends with free space under the Chat button, because it scrolls by itself', async () => {
+    await setup();
+    await ready();
+    const area = screen.getByRole('heading', { name: 'Ontology' }).closest('.overflow-y-auto');
+    expect(area).toHaveClass('pt-4', CHAT_SPACE);
+    expect(area).not.toHaveClass('py-4');
   });
 
   it('shows every entry with a name, a data type and a definition that is not empty', async () => {

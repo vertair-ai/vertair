@@ -29,6 +29,26 @@ describe('the conversation', () => {
     expect(t.entries[5]).toEqual({ kind: 'turn-end', interrupted: true });
   });
 
+  it('runs on at the end of a turn while another message waits, and stops at the end of the last turn', () => {
+    let t = applyEvent(emptyTranscript, { type: 'user', id: ID, text: 'first' });
+    t = applyEvent(t, { type: 'user', id: ID, text: 'second' });
+    t = applyEvent(t, { type: 'turn_end' });
+    expect(t.running).toBe(true);
+    t = applyEvent(t, { type: 'turn_end' });
+    expect(t.running).toBe(false);
+  });
+
+  it('counts a failed turn once, and a chat that failed for good does not run although a message waits', () => {
+    let t = applyEvent(emptyTranscript, { type: 'user', id: ID, text: 'first' });
+    t = applyEvent(t, { type: 'user', id: ID, text: 'second' });
+    t = applyEvent(t, { type: 'error', message: 'the turn ended with an error' });
+    expect(t.running).toBe(false);
+    t = applyEvent(t, { type: 'turn_end' });
+    expect(t.running).toBe(true);
+    t = applyEvent(t, { type: 'error', message: 'the agent tool exited unexpectedly' });
+    expect(t.running).toBe(false);
+  });
+
   it('shows an error event and stops running; an unknown type changes nothing', () => {
     const running = applyEvent(emptyTranscript, { type: 'user', id: ID, text: 'x' });
     const failed = applyEvent(running, { type: 'error', message: 'the tool crashed' });
