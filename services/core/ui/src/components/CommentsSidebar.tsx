@@ -11,6 +11,7 @@ import {
 } from './ui/alert-dialog';
 import { preview, relativeTime, type ThreadItem } from './threads';
 import { useOpenQuestion } from '../chat/openQuestion';
+import { CHAT_SPACE } from '../chat/space';
 
 function Badge({ status }: { status: 'open' | 'resolved' }) {
   return (
@@ -336,7 +337,8 @@ export function CommentsSidebar({
     // Narrower than 768 pixels the panel lies over the document from the right edge, never wider than the window.
     <aside aria-label="Comments" className="absolute inset-y-0 right-0 z-30 flex w-[340px] max-w-full shrink-0 overflow-hidden bg-background shadow-lg md:static md:z-auto md:bg-transparent md:shadow-none">
       <div className="w-px shrink-0" style={{ background: 'var(--brass-hairline-v)' }} />
-      <div className="min-w-0 flex-1 overflow-y-auto">
+      {/* The scrolling list ends with the space under the Chat button. */}
+      <div className={`min-w-0 flex-1 overflow-y-auto ${CHAT_SPACE}`}>
         {onDismiss !== undefined && (
           <div className="flex justify-end px-2 pt-2 md:hidden">
             <button type="button" aria-label="Close comments" onClick={onDismiss} className={iconButton}>

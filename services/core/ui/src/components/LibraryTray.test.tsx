@@ -2,6 +2,9 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { LibraryTray, type TrayClose } from './LibraryTray';
+import { CHAT_SPACE } from '../chat/space';
+import { DocumentsByStatus } from './DocumentsByStatus';
+import { FolderSidebar } from './FolderSidebar';
 
 function Harness({ start, onClose }: { start: boolean; onClose: (how: TrayClose) => void }) {
   const [open, setOpen] = useState(start);
@@ -56,4 +59,27 @@ test('Escape inside the tray closes it, and the content is the same element afte
   expect(message).toHaveValue('half written');
   await user.click(screen.getByTestId('library-backdrop'));
   expect(onClose).toHaveBeenLastCalledWith('backdrop');
+});
+
+test('both lists of the tray end with the space under the Chat button, in their scrolling element', () => {
+  const noop = () => {};
+  render(
+    <div className="relative">
+      <LibraryTray open={true} onClose={noop}>
+        <DocumentsByStatus list={{ attention: null, groups: [], failures: [] }} failed={false} onRetry={noop} onOpen={noop} openRef={null} />
+        <FolderSidebar listing={{ git: [], artifacts: [] }} currentRef={null} onOpenFile={noop} />
+      </LibraryTray>
+    </div>,
+  );
+  const byStatus = screen.getByRole('navigation', { name: 'Documents by status' });
+  const tree = screen.getByRole('navigation', { name: 'Documents' });
+  for (const list of [byStatus, tree]) {
+    expect(list).toHaveClass('overflow-y-auto', CHAT_SPACE);
+  }
+});
+
+test('the list by status keeps the space while it is still being read', () => {
+  const noop = () => {};
+  render(<DocumentsByStatus list={null} failed={false} onRetry={noop} onOpen={noop} openRef={null} />);
+  expect(screen.getByRole('navigation', { name: 'Documents by status' })).toHaveClass(CHAT_SPACE);
 });

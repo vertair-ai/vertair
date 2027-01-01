@@ -4,6 +4,7 @@
 import { useState } from 'react';
 import { ChevronRight, File } from 'lucide-react';
 import { itemHref } from '../route';
+import { CHAT_SPACE } from '../chat/space';
 import type { AttentionKind, DocumentsByStatusList, GroupStatus, ListedDocument, StatusDocument } from '../platform/documentsByStatus';
 
 /** The word of each kind of item (REQ-12). */
@@ -124,7 +125,7 @@ export function DocumentsByStatus({ list, failed, onRetry, onOpen, openRef }: Do
 
   if (list === null) {
     return (
-      <nav aria-label="Documents by status" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3">
+      <nav aria-label="Documents by status" className={`min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3 ${CHAT_SPACE}`}>
         {failed ? <Retry text="Could not read the documents." onRetry={onRetry} /> : <p className="m-0 text-[13px] text-muted-foreground">Reading the documents…</p>}
       </nav>
     );
@@ -132,7 +133,7 @@ export function DocumentsByStatus({ list, failed, onRetry, onOpen, openRef }: Do
 
   const failedProjects = list.failures.filter((f) => f.part === 'specifications');
   return (
-    <nav aria-label="Documents by status" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3">
+    <nav aria-label="Documents by status" className={`min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3 ${CHAT_SPACE}`}>
       {failed && <Retry text="Could not read the documents." onRetry={onRetry} />}
       <Attention list={list} onRetry={onRetry} onOpen={onOpen} openRef={openRef} />
       {failedProjects.map((f) => (

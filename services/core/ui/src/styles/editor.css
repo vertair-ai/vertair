@@ -6,7 +6,8 @@
 /* The text column is at most 760px wide; the whole canvas is the editor, so a click anywhere in it lands in the text. */
 .doc-editor .cm-content {
   box-sizing: border-box; min-height: 100%; caret-color: var(--foreground);
-  padding: 20px max(40px, calc((100% - 760px) / 2)) 64px;
+  /* The bottom is at least CHAT_SPACE (chat/space.ts, pb-20 = 5rem), so the last line can be scrolled clear of the Chat button. */
+  padding: 20px max(40px, calc((100% - 760px) / 2)) 5rem;
 }
 /* Narrower than Tailwind's md breakpoint (768px), the text keeps about 16px on each side instead of 40px. */
 @media (max-width: 767.98px) {
