@@ -20,7 +20,6 @@ from tests import work_item_move_fingerprints as fingerprints
 from workitems import acceptance, moves, status_vocabulary, write_gate
 
 KIND_LETTERS = {'S': 'story', 'P': 'part', 'T': 'task', 'R': 'release', 'D': 'decision', 'A': 'approval'}
-ALL = 'SPTRDA'
 
 ANY = 'any status'
 OPEN = 'open'
@@ -59,9 +58,9 @@ EXPECTED = (
     ('work-on-beta', 'ST', OPEN, (), 'in-review', VERTAIR, ('runs-on-beta', 'story-fields'), {}),
     ('candidate-built', 'R', ('in-progress',), (), 'in-review', VERTAIR, (), {}),
     ('candidate-refused', 'R', ('in-progress',), (), 'proposed', VERTAIR, (), {}),
-    ('pass-refused', 'P', OPEN, (), 'cancelled', VERTAIR, (), {}),
-    ('audit-passed', 'S', OPEN, (), 'done', VERTAIR, ('story-fields', 'audit-verdict'), {}),
-    ('pass-recorded', 'P', OPEN, (), 'done', VERTAIR, ('audit-verdict',), {}),
+    ('pass-refused', 'T', OPEN, (), 'cancelled', VERTAIR, (), {}),
+    ('audit-passed', 'T', OPEN, (), 'done', VERTAIR, ('audit-verdict',), {}),
+    ('pass-recorded', 'T', OPEN, (), 'done', VERTAIR, ('audit-verdict',), {}),
     ('split-refused', 'SPT', ANY, (), 'needs-clarification', VERTAIR, ('story-fields',), {}),
     ('split-off', 'PT', ('proposed', 'waiting-on-dependency'), (), 'ready', VERTAIR, ('blockers-done',), {}),
 
@@ -88,7 +87,7 @@ EXPECTED = (
     ('check-tried-again', 'S', ('failed', 'cancelled'), (), 'ready', VERTAIR, ('blockers-done',), {}),
     ('check-too-late', 'S', OPEN, (), 'failed', VERTAIR, ('story-fields',), {}),
 
-    ('outside-tool', ALL, ANY, (), ANY, OUTSIDE, (), {}),
+    ('outside-tool', 'SPTRD', ANY, (), ANY, OUTSIDE, (), {}),
 )
 
 EXPECTED_CONDITIONS = (
@@ -227,7 +226,7 @@ def test_a_removed_status_fits_any_status_and_open():
     ids = {move.id for move in moves.fitting_rows('task', None, 'ready', 'person')}
     assert 'hand-task' in ids
     ids = {move.id for move in moves.fitting_rows('part', None, 'done', 'vertair')}
-    assert {'parts-finished', 'part-on-beta', 'pass-recorded', 'draft-finished'} <= ids
+    assert {'parts-finished', 'part-on-beta', 'draft-finished'} <= ids
     ids = {move.id for move in moves.fitting_rows('story', None, 'in-review', 'vertair')}
     assert {'story-parts-finished', 'story-check-passed', 'work-on-beta'} <= ids
     # A row that names statuses never fits an unknown status.
@@ -284,11 +283,12 @@ def test_may_move():
 
 
 def test_anyone_may_move_and_the_outside_tool():
-    # Approval from "done" to "in-progress": only the outside tool's row fits.
+    # Approval from "done" to "in-progress": no row fits, the outside tool's included.
     assert not moves.may_move('approval', 'done', 'in-progress', 'person')
     assert not moves.anyone_may_move('approval', 'done', 'in-progress', 'person')
     assert not moves.anyone_may_move('approval', 'done', 'in-progress', 'vertair')
-    assert moves.anyone_may_move('approval', 'done', 'in-progress', 'outside-tool')
+    assert not moves.anyone_may_move('approval', 'done', 'in-progress', 'outside-tool')
+    assert moves.anyone_may_move('decision', 'done', 'in-progress', 'outside-tool')
     # A row of a person fits whatever the maker.
     assert moves.anyone_may_move('task', 'ready', 'assigned', 'vertair')
     assert moves.anyone_may_move('approval', 'done', 'done', 'vertair')
@@ -341,7 +341,7 @@ def test_full_sentence_names_every_kind_and_group():
         'A person moves a task or a bug from any status to any status. '
         'A person can set any status of a task or a bug by hand.')
     assert moves.full_sentence(row('outside-tool')) == (
-        'The outside tool moves any item from any status to any status. '
+        'The outside tool moves any item but an approval from any status to any status. '
         'Where an outside tool records the status, Core follows that tool.')
     assert moves.full_sentence(row('split-off')).startswith(
         'Vertair itself moves a part of a story, a task or a bug '
