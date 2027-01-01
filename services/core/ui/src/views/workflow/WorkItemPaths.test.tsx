@@ -280,6 +280,17 @@ describe('a selected move or event (REQ-15, REQ-17)', () => {
     expect([...text.querySelectorAll('[data-part="stops"] li')].map((li) => li.textContent)).toEqual(row.conditions.task);
   });
 
+  test('a move of an item of another kind shows the conditions of that kind', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Story'));
+    const row = rowOf('correction-prepared');
+    expect(row.conditions.story).toBeUndefined();
+    expect(row.conditions.part.length).toBeGreaterThan(0);
+    await user.click(within(document.querySelector('[data-exception="correction-prepared"]') as HTMLElement).getByRole('button'));
+    const [text] = selected();
+    expect([...text.querySelectorAll('[data-part="stops"] li')].map((li) => li.textContent)).toEqual(row.conditions.part);
+  });
+
   test('an event shows its text; the merge its text alone, a check its text and the full sentences of its rows', async () => {
     const { user } = await setup();
     await user.click(await toggle('Part of a story'));

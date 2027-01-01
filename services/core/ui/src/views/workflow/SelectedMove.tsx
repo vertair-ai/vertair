@@ -18,9 +18,12 @@ function Part({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** A move: who makes it, why, and what can stop it for the kind of the open path. */
+/**
+ * A move: who makes it, why, and what can stop it for the kind of the open path. A path can show a move of an item of
+ * another kind, such as the task that corrects a story; then the conditions are those of the row's own kinds.
+ */
 export function SelectedMove({ id, row, kind }: { id: string; row: MoveRow | undefined; kind: string }) {
-  const stops = row?.conditions[kind] ?? [];
+  const stops = row === undefined ? [] : (row.conditions[kind] ?? [...new Set(Object.values(row.conditions).flat())]);
   return (
     <div id={id} data-selected="move" className={box}>
       {row !== undefined && (
