@@ -153,6 +153,23 @@ export default function App() {
     followedDocument.current = true;
     setTrayCloses((n) => n + 1);
   }, []);
+  // Each click on a link to the documents view, the menu link included (Documents by Status REQ-11, REQ-13). A click on the
+  // present address fires no `hashchange`, and the close of a modal can lead to the same address as a link in it, so the
+  // signal comes from the click itself. It is taken in the capture phase, before any link's own handler.
+  const [documentLinks, setDocumentLinks] = useState<{ count: number; ref?: string }>({ count: 0 });
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      const link = (e.target as Element | null)?.closest?.('a[href]');
+      const href = link?.getAttribute('href') ?? '';
+      if (!href.startsWith('#')) return;
+      const target = parseHash(href);
+      if (target.view !== 'documents') return;
+      setDocumentLinks((prev) => ({ count: prev.count + 1, ref: target.ref }));
+    };
+    window.addEventListener('click', onClick, true);
+    return () => window.removeEventListener('click', onClick, true);
+  }, []);
   const submitSearch = useCallback((text: string) => go({ ...parseHash(window.location.hash), search: text }), [go]);
   // Close goes to the same fragment without `search`; a panel with nothing submitted changes no fragment.
   const closeSearch = useCallback(() => {
@@ -256,9 +273,12 @@ export default function App() {
               <DocumentView
                 username={username}
                 openRef={route.view === 'documents' ? route.ref : undefined}
+                list={route.view === 'documents' ? route.list : undefined}
                 go={go}
                 active={route.view === 'documents' && !modalOpen && !panelOpen}
+                shown={route.view === 'documents' && !modalOpen}
                 trayCloses={trayCloses}
+                documentLinks={documentLinks}
               />
             </div>
           )}

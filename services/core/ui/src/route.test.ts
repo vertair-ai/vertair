@@ -185,3 +185,22 @@ describe('the Features view keeps its parameters in the fragment (Features View 
     }
   });
 });
+
+describe('the list of the documents view (Documents by Status REQ-11)', () => {
+  test('`list=folders` chooses the folder tree; absent, or any other value, is the list "By status"', () => {
+    expect(parseHash('#/documents?list=folders')).toEqual({ view: 'documents', list: 'folders' });
+    expect(parseHash('#/documents?ref=git%2Fa&list=folders')).toEqual({ view: 'documents', ref: 'git/a', list: 'folders' });
+    expect(parseHash('#/documents?list=status')).toEqual({ view: 'documents' });
+    expect(parseHash('#/documents?list=')).toEqual({ view: 'documents' });
+    expect(parseHash('#/documents')).not.toHaveProperty('list');
+  });
+
+  test('`list` is written also without `ref`, after `ref` and before `search` and `item`', () => {
+    expect(formatRoute({ view: 'documents', list: 'folders' })).toBe('#/documents?list=folders');
+    expect(formatRoute({ view: 'documents', ref: 'a', list: 'folders', search: 'x', item: 'w' })).toBe('#/documents?ref=a&list=folders&search=x&item=w');
+    expect(formatRoute({ view: 'documents', ref: 'a' })).toBe('#/documents?ref=a');
+    for (const r of [{ view: 'documents' as const, list: 'folders' as const }, { view: 'documents' as const, ref: 'git/x y.md', list: 'folders' as const }]) {
+      expect(parseHash(formatRoute(r))).toEqual(r);
+    }
+  });
+});

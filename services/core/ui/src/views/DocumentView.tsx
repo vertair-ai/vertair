@@ -11,6 +11,8 @@ import { FolderSidebar } from '../components/FolderSidebar';
 import { StatusPanel } from '../components/StatusPanel';
 import { LibraryTray, type TrayClose } from '../components/LibraryTray';
 import { MergePanel, type RepoMergeState } from '../components/MergePanel';
+import { DocumentsByStatus } from '../components/DocumentsByStatus';
+import { useDocumentsByStatus } from '../platform/documentsByStatus';
 import { listThreads, threadKey } from '../components/threads';
 import { isCommentableAt, selectionRange, type ThreadTarget } from '../components/newThread';
 import { parseCommentMarkers, appendToThread, deleteThread, editThreadMessage, normalizeAnchor, setThreadStatus } from '../comment-threads';
@@ -35,7 +37,7 @@ import {
   type Listing,
   type TreeEntry,
 } from '../platform/library';
-import type { Route } from '../route';
+import { parseHash, type Route } from '../route';
 
 /** The open document's place in the library: its ref, its record's id (null when it has none) and its repository. */
 interface Opened {
@@ -107,19 +109,36 @@ export function DocumentView({
   username,
   openRef,
   go,
+  list,
   active,
+  shown = active,
   trayCloses = 0,
+  documentLinks = { count: 0 },
 }: {
   username: string;
   openRef: string | undefined;
+  /** The list beside the document (Documents by Status REQ-11): `folders` for the folder tree, undefined for "By status". */
+  list?: 'folders';
   go: (next: Route) => void;
   /** False while the search panel or the work item modal is over the view: its keyboard shortcuts then do nothing. */
   active: boolean;
+  /**
+   * True while the view shows with no work item modal over it (Documents by Status REQ-12). Its change to true reads the list
+   * "By status" again; the search panel over the view does not count, so its open and close read nothing.
+   */
+  shown?: boolean;
   /**
    * Counts the document results followed from the search panel (Universal Search REQ-04). Each new count closes the library
    * tray, also when the result is the document already open, whose `openRef` does not change.
    */
   trayCloses?: number;
+  /**
+   * Counts the clicks on a link to the documents view, the menu link included, with the `ref` of the last one (Documents by
+   * Status REQ-11, REQ-13). A click on the present address fires no `hashchange`, so this is how the view learns of it. Each
+   * new count on a view that already shows reads the list again; a link that names a document closes the library tray, and
+   * one that names none opens it, so a phone starts with the list.
+   */
+  documentLinks?: { count: number; ref?: string };
 }) {
   const session = useDocument();
   const { meta, text } = session;
@@ -149,6 +168,9 @@ export function DocumentView({
   const threads = useMemo(() => (meta === null ? [] : listThreads(text)), [meta, text]);
   // A thread a person writes carries the session's username as its author (REQ-15).
   const authorName = username;
+  // The list "By status" (Documents by Status REQ-12): read when the view opens, when a modal over it closes, after a set
+  // status, after a merge, and after a click on a link to the view that is already open.
+  const byStatus = useDocumentsByStatus(shown);
 
   const failed = (e: unknown) => {
     if (!(e instanceof GateError)) setError(refusalText(e));
@@ -260,7 +282,7 @@ export function DocumentView({
     let live = true;
     void (async () => {
       if (!(await confirmLeave())) {
-        if (live) go({ view: 'documents', ref: shownRef ?? undefined });
+        if (live) go({ view: 'documents', ref: shownRef ?? undefined, list });
         return;
       }
       if (live) await load(openRef);
@@ -272,7 +294,15 @@ export function DocumentView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRef]);
 
-  const openFile = useCallback((ref: string) => go({ view: 'documents', ref }), [go]);
+  const openFile = useCallback((ref: string) => go({ view: 'documents', ref, list }), [go, list]);
+  // The control "By status" and "Folders" (REQ-11) writes its choice into the address, and keeps the rest of it.
+  const chooseList = useCallback(
+    (next: 'folders' | undefined) => {
+      const current = parseHash(window.location.hash);
+      go(current.view === 'documents' ? { ...current, list: next } : { view: 'documents', ref: shownRef ?? undefined, list: next });
+    },
+    [go, shownRef],
+  );
   const chooseFile = useCallback(
     (ref: string) => {
       setLibraryOpen(false);
@@ -286,6 +316,19 @@ export function DocumentView({
     seenTrayCloses.current = trayCloses;
     setLibraryOpen(false);
   }, [trayCloses]);
+  const seenDocumentLinks = useRef(documentLinks.count);
+  // What `shown` was at the last commit: a link that opens the view from elsewhere is read by the change of `shown` alone.
+  const wasShown = useRef(shown);
+  const { reload: reloadByStatus } = byStatus;
+  useEffect(() => {
+    if (documentLinks.count === seenDocumentLinks.current) return;
+    seenDocumentLinks.current = documentLinks.count;
+    setLibraryOpen(documentLinks.ref === undefined);
+    if (wasShown.current) reloadByStatus();
+  }, [documentLinks, reloadByStatus]);
+  useEffect(() => {
+    wasShown.current = shown;
+  }, [shown]);
   const closeLibrary = useCallback((_how: TrayClose) => {
     setLibraryOpen(false);
     libraryButton.current?.focus();
@@ -314,10 +357,11 @@ export function DocumentView({
       } finally {
         setStatusBusy(false);
       }
+      reloadByStatus();
       await refreshListing();
       await refreshStatus(opened.id);
     },
-    [opened, refreshListing, refreshStatus],
+    [opened, refreshListing, refreshStatus, reloadByStatus],
   );
 
   const merge = useCallback(
@@ -332,10 +376,11 @@ export function DocumentView({
         outcome = { ok: false as const, error: refusalText(e), paths: [] };
       }
       setMerges((m) => ({ ...m, [repo]: { busy: false, outcome } }));
+      reloadByStatus();
       await refreshListing();
       if (opened !== null) await refreshStatus(opened.id);
     },
-    [opened, refreshListing, refreshStatus],
+    [opened, refreshListing, refreshStatus, reloadByStatus],
   );
 
   // Switching documents: the comments sidebar goes back to All threads.
@@ -472,14 +517,34 @@ export function DocumentView({
   return (
     <div className="relative flex h-full min-h-0 w-full">
       <LibraryTray id="library-tray" open={libraryOpen} onClose={closeLibrary}>
-        {listing === null ? (
-          <p className="m-0 px-4 py-3 text-muted-foreground">Loading…</p>
-        ) : (
-          <>
-            <MergePanel repos={listing.git} states={merges} onMerge={(repo) => void merge(repo)} />
+        {listing !== null && <MergePanel repos={listing.git} states={merges} onMerge={(repo) => void merge(repo)} />}
+        <div role="group" aria-label="List" className="flex shrink-0 gap-1 px-4 pt-3">
+          {([
+            [undefined, 'By status'],
+            ['folders', 'Folders'],
+          ] as const).map(([value, label]) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={list === value}
+              onClick={() => chooseList(value)}
+              className={`score-ui cursor-pointer rounded-control border px-3 py-1 ${list === value ? 'border-foreground bg-foreground text-background' : 'border-border bg-transparent text-foreground hover:bg-surface'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {/* Both lists stay mounted while the view is, one of them hidden, so the open groups and folders survive a change (REQ-11). */}
+        <div hidden={list === 'folders'} className={`min-h-0 flex-1 flex-col ${list === 'folders' ? 'hidden' : 'flex'}`}>
+          <DocumentsByStatus list={byStatus.list} failed={byStatus.failed} onRetry={byStatus.reload} onOpen={chooseFile} openRef={opened?.ref ?? null} />
+        </div>
+        <div hidden={list !== 'folders'} className={`min-h-0 flex-1 flex-col ${list === 'folders' ? 'flex' : 'hidden'}`}>
+          {listing === null ? (
+            <p className="m-0 px-4 py-3 text-muted-foreground">Loading…</p>
+          ) : (
             <FolderSidebar listing={listing} currentRef={opened?.ref ?? null} onOpenFile={chooseFile} />
-          </>
-        )}
+          )}
+        </div>
         <ChatPanel repos={listing === null ? [] : listing.git.map((g) => g.repo)} />
       </LibraryTray>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
