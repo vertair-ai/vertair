@@ -1,4 +1,5 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { CHAT_SPACE } from '../chat/space';
 import userEvent from '@testing-library/user-event';
 import { createElement, useRef, useState } from 'react';
 import { caretAt, docText, type as typeText } from '../testing/editor';
@@ -78,7 +79,8 @@ describe('REQ-01: the open work item is part of the fragment', () => {
     await user.click(card);
     const d = await dialog();
     expect(window.location.hash).toBe(`${TASKS}&item=a1`);
-    expect(d).toHaveAttribute('aria-modal', 'true');
+    expect(d).not.toHaveAttribute('aria-modal');
+    expect(d).toHaveClass(CHAT_SPACE, 'overflow-y-auto');
     expect(d).toHaveAccessibleName('Alpha story');
     await waitFor(() => expect(d.querySelectorAll('[data-comment]')).toHaveLength(2));
     expect(listReads(api)).toBe(reads);
@@ -163,16 +165,18 @@ describe('REQ-01: the open work item is part of the fragment', () => {
     const d = await dialog();
     expect(d).toHaveFocus();
     expect(screen.getByRole('navigation', { name: 'Views', hidden: true }).closest('[inert]')).not.toBeNull();
-    // Tab goes round inside the dialog.
+    // The dialog does not stop Tab at its ends: the browser's own order goes on to the chat, as the view behind is inert.
     const close = within(d).getByRole('button', { name: 'Close' });
     await within(d).findByRole('button', { name: 'Send comment' });
-    await user.tab({ shift: true });
-    expect(d.contains(document.activeElement)).toBe(true);
+    const items = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    expect(items[0]).toBe(close);
     close.focus();
-    for (let i = 0; i < 6; i++) {
-      await user.tab();
-      expect(d.contains(document.activeElement)).toBe(true);
-    }
+    expect(fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(close).toHaveFocus();
+    const last = items[items.length - 1];
+    last.focus();
+    expect(fireEvent.keyDown(last, { key: 'Tab' })).toBe(true);
+    expect(last).toHaveFocus();
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.querySelector('[inert]')).toBeNull();
@@ -349,7 +353,7 @@ describe('REQ-04: the modal shows the work item', () => {
     expect((window as unknown as { __ran?: number }).__ran).toBeUndefined();
   });
 
-  it('shows a link in the description as a real link, which Tab reaches and the Tab trap counts', async () => {
+  it('shows a link in the description as a real link, which Tab reaches and the Tab rule on the page\'s body counts', async () => {
     const { user } = setup('#/tasks?project=alpha&item=a1', { details: { a1: { description: 'See [the plan](https://plan.example.org/x) here' } } });
     const d = await dialog();
     const region = await within(d).findByRole('region', { name: 'Description' });
@@ -368,27 +372,28 @@ describe('REQ-04: the modal shows the work item', () => {
     expect(document.activeElement).toBe(link);
   });
 
-  it('the Tab trap goes round from and to the link when it is the last and the first control', async () => {
+  it('the dialog does not stop Tab at the link when it is the last and the first control', async () => {
     const { user } = setup('#/tasks?project=alpha&item=a3', { details: { a3: { description: '[the plan](https://plan.example.org/x)' } } });
     const d = await dialog();
     const link = await within(d).findByRole('link', { name: 'the plan' });
     const items = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    // Every control after the link is taken out of the trap's list, so that the link is its last one, and then its first.
+    // Every control after the link is taken out of the list, so that the link is its last one, and then its first.
     const after = items.slice(items.indexOf(link) + 1);
     const before = items.slice(0, items.indexOf(link));
     for (const el of after) (el.setAttribute('disabled', ''), el.setAttribute('tabindex', '-1'));
     const last = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
     expect(last[last.length - 1]).toBe(link);
     link.focus();
-    await user.tab();
-    expect(document.activeElement).toBe(last[0]);
+    expect(fireEvent.keyDown(link, { key: 'Tab' })).toBe(true);
+    expect(link).toHaveFocus();
     for (const el of after) (el.removeAttribute('disabled'), el.removeAttribute('tabindex'));
     for (const el of before) (el.setAttribute('disabled', ''), el.setAttribute('tabindex', '-1'));
     const first = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
     expect(first[0]).toBe(link);
     link.focus();
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(first[first.length - 1]);
+    expect(fireEvent.keyDown(link, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(link).toHaveFocus();
+    expect(first[first.length - 1]).not.toBe(link);
   });
 
   it('shows the card place and no comment form for an open decision', async () => {
@@ -1348,6 +1353,19 @@ describe('Focus: the modal keeps the keyboard focus after a request', () => {
     await user.keyboard(keys);
     const items = [...d.querySelectorAll<HTMLElement>(FOCUSABLE)];
     expect(items[end === 'first' ? 0 : items.length - 1]).toHaveFocus();
+  });
+
+  it('the Tab rule on the page\'s body does nothing while the modal stands inside an inert element', async () => {
+    const { user } = setup('#/tasks?project=alpha&item=a1');
+    const d = await dialog();
+    await within(d).findByRole('textbox', { name: 'Comment' });
+    (document.activeElement as HTMLElement).blur();
+    d.parentElement!.setAttribute('inert', '');
+    expect(fireEvent.keyDown(document.body, { key: 'Tab' })).toBe(true);
+    expect(document.body).toHaveFocus();
+    d.parentElement!.removeAttribute('inert');
+    await user.keyboard('{Tab}');
+    expect(d.querySelector<HTMLElement>(FOCUSABLE)).toHaveFocus();
   });
 
   it('Escape still closes the modal after the focus fell to the body', async () => {

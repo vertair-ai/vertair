@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { CHAT_SPACE } from '../chat/space';
 import { ApiError, GateError } from '../platform/api';
 import { readFeature, type FeatureCause, type FeatureDetail, type FeatureState, type FeatureStory } from '../platform/features';
 import { refusalText } from '../platform/library';
 import { onWorkItemChanged } from '../platform/workItems';
 import { formatRoute, type Route } from '../route';
 import { shippedText } from '../views/FeaturesView';
-import { button, FOCUSABLE, tokensText } from './WorkItemModal';
+import { button, tokensText } from './WorkItemModal';
 
 type FeaturesRoute = Extract<Route, { view: 'features' }>;
 
@@ -311,23 +312,6 @@ export function FeatureModal({ featureKey, route, covered, onClose }: { featureK
     return () => document.removeEventListener('keydown', onKey);
   }, [covered, onClose]);
 
-  // Tab stays inside the dialog, as the view behind is inert while it is open.
-  const trap = (e: KeyboardEvent) => {
-    if (e.key !== 'Tab' || dialog.current === null) return;
-    const items = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    if (items.length === 0) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    const at = document.activeElement;
-    if (e.shiftKey && (at === first || at === dialog.current)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && at === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
-
   const feature = read.state === 'ok' ? read.feature : null;
   const title = read.state === 'missing' ? NOT_LISTED_TEXT : (feature?.name ?? 'Feature');
 
@@ -337,11 +321,9 @@ export function FeatureModal({ featureKey, route, covered, onClose }: { featureK
       <div
         ref={dialog}
         role="dialog"
-        aria-modal="true"
         aria-labelledby="feature-title"
         tabIndex={-1}
-        onKeyDown={trap}
-        className="flex max-h-full w-full max-w-[760px] flex-col gap-4 overflow-y-auto rounded-container border border-border bg-surface p-4 outline-none [box-shadow:var(--shadow-dialog)] sm:p-5"
+        className={`flex max-h-full w-full max-w-[760px] flex-col gap-4 overflow-y-auto rounded-container border border-border bg-surface px-4 pt-4 outline-none [box-shadow:var(--shadow-dialog)] sm:px-5 sm:pt-5 ${CHAT_SPACE}`}
       >
         <div className="flex items-start justify-between gap-4">
           <h2 id="feature-title" className="score-title m-0 min-w-0 break-words">
