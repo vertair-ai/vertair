@@ -7,8 +7,11 @@ hold — Universal Search REQ-05 to REQ-09.
                                       first ``results``, or an ``error``
 
 It is authenticated as every library API call is (``library.auth``), and an
-agent token is refused 403 because the view names no scope. Each answer of 200
-is logged with the person's username, and never with the searched text.
+agent token is refused 403 because the view names no agent scope. The view
+names ``read_scope``, so a chat's token may ``GET`` it as the chat's person
+(Chat on Every Page REQ-09). Each answer of 200 is logged with
+``caller.actor()``, the person's username or ``library-chat:<chat id>``, and
+never with the searched text.
 
 **Matching** (REQ-06). A search's words are its parts between white space, and
 a record matches when each word occurs in it as plain text. Only A to Z match
@@ -63,7 +66,7 @@ from django.db import OperationalError, connection, transaction
 from django.http import JsonResponse
 
 from artifacts import storage
-from artifacts.models import SOURCE_GIT, Artifact
+from artifacts.models import SCOPE_READ, SOURCE_GIT, Artifact
 from workitems import readstore
 
 from . import decision_state, gitrepo
@@ -363,7 +366,7 @@ def _groups_of(search_groups, names: list[str], subject: str, whole: bytes, word
         return {name: {'error': reason} for name in names}
 
 
-@library_view(['GET'])
+@library_view(['GET'], read_scope=SCOPE_READ)
 def search(request, caller):
     unknown = sorted(set(request.GET) - {'q'})
     if unknown:
@@ -382,5 +385,5 @@ def search(request, caller):
         **_groups_of(_search_work_items, ['decisions', 'workItems'], 'work items', whole, words),
         **_groups_of(_search_documents, ['documents'], 'documents', whole, words),
     }
-    readstore.log_access('search', actor=caller.username)
+    readstore.log_access('search', actor=caller.actor())
     return JsonResponse(body)
