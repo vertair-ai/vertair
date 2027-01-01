@@ -88,6 +88,29 @@ export const PROFILE: Profile = {
   ],
 };
 
+/**
+ * The same part of the profile with the comments the built-in profile gives these terms (services/memory/semantics/profile/ontology.ttl),
+ * as the lookup page reads it. `aig:value` has no comment there, so its definition comes from the definitions file.
+ */
+const COMMENTS: Record<string, string> = {
+  [`${AIG}Claim`]: 'An assertion or promoted fact: its category, text, the entities it is about and its evidence, rebuilt from the assertion record.',
+  [`${AIG}Entity`]: 'Something the semantic layer records in a document: the document itself, a section or an item.',
+  [`${AIG}Item`]: 'A list item led by a bold identifier the profile recognizes.',
+  [`${AIG}Section`]: 'An ATX heading outside a fenced code block.',
+  [`${AIG}SpecificationDocument`]: 'A document Core types with a specification type (Document Declarations REQ-08).',
+  [`${AIG}WorkItem`]: 'A Core work item, named by its canonical id.',
+  [`${AIG}about`]: 'The subject a diagnostic, or an assertion (aig:Claim), is about. Select claims by rdf:type aig:Claim, never by aig:about alone.',
+  [`${AIG}cites`]: "A citation derived from one of the profile's citation forms. Narrower than dcterms:references.",
+  [`${AIG}implements`]: "The requirement entity a work item's specification link resolves to (REQ-04).",
+  [`${AIG}inDocument`]: 'The document an entity is in.',
+  [`${AIG}title`]: "An entity's title: a document's as the profile says it is declared, a section's or item's own.",
+};
+
+export const LOOKUP_PROFILE: Profile = {
+  classes: PROFILE.classes.map((c) => ({ ...c, comment: c.comment ?? COMMENTS[c.iri] ?? null })),
+  properties: PROFILE.properties.map((p) => ({ ...p, comment: p.comment ?? COMMENTS[p.iri] ?? null })),
+};
+
 /** An open assertion about the specification, and a promoted fact about it and the brief. */
 const ASSERTIONS: Assertion[] = [
   {

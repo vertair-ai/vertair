@@ -1,5 +1,7 @@
 import type { MockApi } from '../../testing/mockApi';
 import type { Assertion, Evidence, Profile, Row, Term } from '../../platform/semantics';
+import type { LifecycleStep } from '../../platform/statuses';
+import { LIFECYCLE_STEPS } from '../workflow/lifecycleFixture';
 import { AIG, RDF_TYPE, neighboursQuery, nodeQuery, searchQuery, sourcesQuery, type StatementPattern } from './queries';
 
 /**
@@ -40,6 +42,12 @@ export interface MockSemanticsOptions {
   artifacts?: Record<string, number>;
   /** Derivation lags: every query answers `Vertair-Incomplete: true` with these reasons. */
   incomplete?: string;
+  /** The lifecycle read's steps; the built-in profile's (`LIFECYCLE_STEPS`) by default. */
+  lifecycle?: LifecycleStep[];
+  /** The lifecycle read is refused with this status and body. */
+  lifecycleRefusal?: { status: number; body: Record<string, unknown> };
+  /** The profile read is refused with this status and body. */
+  profileRefusal?: { status: number; body: Record<string, unknown> };
 }
 
 const DERIVED = `${AIG}DerivedFact`;
@@ -297,7 +305,8 @@ export function mockSemantics(api: MockApi, options: MockSemanticsOptions) {
       const a = answerQuery(text);
       return { ...a, headers: { ...headers, ...(a.headers ?? {}) } };
     }
-    if (req.path === '/api/semantics/profile' && req.method === 'GET') return { status: 200, body: options.profile ?? { classes: [], properties: [] } };
+    if (req.path === '/api/semantics/profile' && req.method === 'GET') return options.profileRefusal ?? { status: 200, body: options.profile ?? { classes: [], properties: [] } };
+    if (req.path === '/api/semantics/lifecycle' && req.method === 'GET') return options.lifecycleRefusal ?? { status: 200, body: { steps: options.lifecycle ?? LIFECYCLE_STEPS } };
     const about = /^\/api\/semantics\/assertions\?about=(.+)$/.exec(req.path);
     if (about !== null && req.method === 'GET') {
       const iri = decodeURIComponent(about[1]);

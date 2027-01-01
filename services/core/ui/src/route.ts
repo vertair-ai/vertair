@@ -42,8 +42,11 @@ type ViewRoute =
    * folder tree; absent, or any other value, is the default, the list "By status".
    */
   | { view: 'documents'; ref?: string; list?: 'folders' }
-  /** The ontology view (Ontology View REQ-04): the node it starts from, and the class its search is limited to (REQ-06). */
-  | { view: 'graph'; node?: string; class?: string }
+  /**
+   * The ontology view (Ontology View REQ-04): the node it starts from, and the class its search is limited to (REQ-06).
+   * Without a node it is the lookup page, and `q` is the text of its lookup (REQ-08), kept as typed, inner spaces included.
+   */
+  | { view: 'graph'; node?: string; class?: string; q?: string }
   /** The workflow view (Workflow View REQ-04): a project's statuses, or the lifecycle. */
   | { view: 'workflow'; project?: string; tab?: 'statuses' | 'lifecycle' }
   /** The prototype view (Prototype View REQ-02): a project's recorded beta and preview URLs. */
@@ -102,7 +105,7 @@ function parseView(hash: string): ViewRoute {
     };
   }
   if (path === 'documents') return { view: 'documents', ref: one('ref'), ...(one('list') === 'folders' ? { list: 'folders' as const } : {}) };
-  if (path === 'graph') return { view: 'graph', node: one('node'), class: one('class') };
+  if (path === 'graph') return { view: 'graph', node: one('node'), class: one('class'), q: one('q') };
   if (path === 'workflow') return { view: 'workflow', project: one('project'), tab: one('tab') === 'lifecycle' ? 'lifecycle' : one('tab') === 'statuses' ? 'statuses' : undefined };
   if (path === 'prototypes') return { view: 'prototypes', project: one('project') };
   if (path === 'decisions') return { view: 'decisions', project: one('project'), mine: params.get('mine') !== '0', closed: params.get('closed') === '1' };
@@ -139,6 +142,8 @@ export function formatRoute(route: Route): string {
   } else if (route.view === 'graph') {
     if (route.node !== undefined) params.set('node', route.node);
     if (route.class !== undefined) params.set('class', route.class);
+    // The lookup's text is written as typed, not trimmed; an empty one is absent.
+    if (route.q !== undefined && route.q !== '') params.set('q', route.q);
   } else if (route.view === 'prototypes') {
     if (route.project !== undefined) params.set('project', route.project);
   } else if (route.view === 'workflow') {

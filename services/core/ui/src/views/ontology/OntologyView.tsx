@@ -6,6 +6,7 @@ import type { Route } from '../../route';
 import { GraphCanvas, Legend, type Selection } from './GraphCanvas';
 import { addPage, clearAround, loadedOffsets, nextOffset, startGraph, type Graph } from './graph';
 import { layout, type Point } from './layout';
+import { LookupPage } from './LookupPage';
 import { EdgePanel, NodePanel } from './Panels';
 import { neighboursQuery, nodeQuery, searchQuery } from './queries';
 import { listedDocuments, type ListedDocument } from './sources';
@@ -20,11 +21,17 @@ interface Match {
 }
 
 /**
- * The ontology view (Ontology View REQ-04 … REQ-07). It starts from one node, picked by a search or named in the
+ * The ontology view (Ontology View REQ-04 … REQ-08). The graph starts from one node, picked by a search or named in the
  * fragment, draws that node and its neighbours one hop away, and draws more only when a person asks: one node's next
  * hop, or the next page of its neighbours. Every read is one bounded query through Core's relay.
  */
 export function OntologyView({ route, go }: { route: GraphRoute; go: (next: Route) => void }) {
+  // Without a node the page is the lookup of workflows and definitions (REQ-08); the graph shows only at an address that names one.
+  return route.node === undefined ? <LookupPage route={route} /> : <GraphView route={route} go={go} />;
+}
+
+/** The graph, from the node the fragment names. */
+function GraphView({ route, go }: { route: GraphRoute; go: (next: Route) => void }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [documents, setDocuments] = useState<ListedDocument[]>([]);
   const [graph, setGraph] = useState<Graph | null>(null);

@@ -21,10 +21,22 @@ test('format and parse round-trip every route', () => {
     { view: 'documents' as const, ref: 'git/library/strategy/a b.md' },
     { view: 'graph' as const, node: 'urn:vertair:artifact:0a1b#x', class: 'urn:vertair:ontology:WorkItem' },
     { view: 'graph' as const, node: undefined, class: undefined },
+    { view: 'graph' as const, node: undefined, class: undefined, q: ' a  b ' },
   ];
   for (const r of routes) expect(parseHash(formatRoute(r))).toEqual({ ...(r.view === 'tasks' ? { type: undefined } : {}), ...r });
   expect(formatRoute({ view: 'tasks', project: 'alpha', mine: false })).toBe('#/tasks?project=alpha');
   expect(formatRoute({ view: 'documents' })).toBe('#/documents');
+});
+
+test("the lookup page keeps its text in the fragment's own key q, inner and outer spaces as typed (Ontology View REQ-08)", () => {
+  expect(parseHash('#/graph?q=draft')).toEqual({ view: 'graph', node: undefined, class: undefined, q: 'draft' });
+  expect(formatRoute({ view: 'graph', q: 'draft  the ' })).toBe('#/graph?q=draft++the+');
+  expect(parseHash(formatRoute({ view: 'graph', q: ' draft  the ' }))).toMatchObject({ view: 'graph', q: ' draft  the ' });
+  expect(formatRoute({ view: 'graph', q: '' })).toBe('#/graph');
+  expect(parseHash('#/graph?q=')).toMatchObject({ q: undefined });
+  // `search` is every view's own key, for another purpose.
+  expect(parseHash('#/graph?q=bug&search=x')).toMatchObject({ view: 'graph', q: 'bug', search: 'x' });
+  expect(formatRoute({ view: 'graph', q: 'bug', search: 'x' })).toBe('#/graph?q=bug&search=x');
 });
 
 test('the ontology view keeps its node and its class in the fragment', () => {
