@@ -1,5 +1,6 @@
 """
-Decision Card REQ-01 and REQ-02, and Decision Affects REQ-04:
+Decision Card REQ-01 and REQ-02, Decision Affects REQ-04, and the documents
+of a decision in Documents by Status REQ-09:
 ``GET /api/decisions`` and ``GET /api/decisions/<id>`` through Core's real HTTP routes and session
 middleware, over rows that Core's own store functions wrote.
 
@@ -21,11 +22,13 @@ from tests.test_library_app_support import AGENT, bearer, issue, lib
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, set_status
 from tests.test_v91_published_port import published, refused_by_the_port_gate
 from workitems import project_config, store
+from artifacts.models import Artifact
 from workitems.models import AccessLog, WorkItem
 
 __all__ = ['lib']
 
-ADDED = {'decisionNumber', 'comments', 'outcome', 'answer', 'recordTask', 'record', 'rePresentedBy', 'affects'}
+ADDED = {'decisionNumber', 'comments', 'outcome', 'answer', 'recordTask', 'record', 'rePresentedBy', 'affects',
+         'documents'}
 
 
 def listed(client: Client, query: str = '') -> list[dict]:
@@ -343,6 +346,57 @@ def test_affects_req04_ten_decisions_take_as_many_queries_as_one(lib):
         with CaptureQueriesContext(connection) as captured:
             rows = listed(alice)
         assert all(len(row['affects']) == 2 for row in rows)
+        return len(rows), len(captured)
+
+    seed(1)
+    one, expected = queries()
+    seed(9)
+    ten, actual = queries()
+    assert (one, ten) == (1, 10)
+    assert actual == expected
+
+
+# ------------------------------------------- Documents by Status REQ-09: read
+
+def linked_document(decision_id: str, name: str, *, original: str = '') -> Artifact:
+    """A document record, linked to the decision as its next artifact link."""
+    artifact = Artifact.objects.create(file=f'uploads/{uuid.uuid4()}/{name}', original_filename=original,
+                                       uploaded_by='tester')
+    store.add_artifact_link(decision_id, str(artifact.id), actor='tester')
+    return artifact
+
+
+def test_documents_req09_a_decision_without_documents_reads_an_empty_list(lib):
+    alice = person()
+    decision, _ = new_decision()
+    assert read_decision(alice, decision)['documents'] == []
+    assert listed(alice)[0]['documents'] == []
+
+
+def test_documents_req09_the_documents_read_with_id_and_name_in_the_order_of_the_links(lib):
+    alice = person()
+    decision, _ = new_decision()
+    second = linked_document(decision, 'b.md')
+    first = linked_document(decision, 'a.md', original='The billing PRD.md')
+
+    expected = [{'id': str(second.id), 'name': 'b.md'}, {'id': str(first.id), 'name': 'The billing PRD.md'}]
+    assert read_decision(alice, decision)['documents'] == expected
+    assert listed(alice)[0]['documents'] == expected
+
+
+def test_documents_req09_ten_decisions_take_as_many_queries_as_one(lib):
+    alice = person()
+
+    def seed(count):
+        for _ in range(count):
+            decision, _ = new_decision()
+            linked_document(decision, 'a.md')
+            linked_document(decision, 'b.md')
+
+    def queries():
+        with CaptureQueriesContext(connection) as captured:
+            rows = listed(alice)
+        assert all([one['name'] for one in row['documents']] == ['a.md', 'b.md'] for row in rows)
         return len(rows), len(captured)
 
     seed(1)
