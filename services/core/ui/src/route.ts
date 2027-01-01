@@ -37,7 +37,11 @@ type ViewRoute =
       /** The id of the document whose modal shows over the view. */
       doc?: string;
     }
-  | { view: 'documents'; ref?: string }
+  /**
+   * The documents view: the document it shows, and the list beside it (Documents by Status REQ-11). `list=folders` shows the
+   * folder tree; absent, or any other value, is the default, the list "By status".
+   */
+  | { view: 'documents'; ref?: string; list?: 'folders' }
   /** The ontology view (Ontology View REQ-04): the node it starts from, and the class its search is limited to (REQ-06). */
   | { view: 'graph'; node?: string; class?: string }
   /** The workflow view (Workflow View REQ-04): a project's statuses, or the lifecycle. */
@@ -97,7 +101,7 @@ function parseView(hash: string): ViewRoute {
       doc: one('doc'),
     };
   }
-  if (path === 'documents') return { view: 'documents', ref: one('ref') };
+  if (path === 'documents') return { view: 'documents', ref: one('ref'), ...(one('list') === 'folders' ? { list: 'folders' as const } : {}) };
   if (path === 'graph') return { view: 'graph', node: one('node'), class: one('class') };
   if (path === 'workflow') return { view: 'workflow', project: one('project'), tab: one('tab') === 'lifecycle' ? 'lifecycle' : one('tab') === 'statuses' ? 'statuses' : undefined };
   if (path === 'prototypes') return { view: 'prototypes', project: one('project') };
@@ -128,8 +132,10 @@ export function formatRoute(route: Route): string {
     if (route.replaced) params.set('replaced', '1');
     if (route.open !== undefined) params.set('open', route.open);
     if (route.doc !== undefined) params.set('doc', route.doc);
-  } else if (route.view === 'documents' && route.ref !== undefined) {
-    params.set('ref', route.ref);
+  } else if (route.view === 'documents') {
+    // `list` is written also when there is no `ref` (Documents by Status REQ-11).
+    if (route.ref !== undefined) params.set('ref', route.ref);
+    if (route.list === 'folders') params.set('list', 'folders');
   } else if (route.view === 'graph') {
     if (route.node !== undefined) params.set('node', route.node);
     if (route.class !== undefined) params.set('class', route.class);

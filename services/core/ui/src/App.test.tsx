@@ -45,7 +45,8 @@ test('each view opens in one click from any other, and the current one is marked
   expect(await screen.findByRole('heading', { name: 'Tasks' })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Tasks' })).toHaveAttribute('aria-current', 'page');
   await user.click(screen.getByRole('link', { name: 'Documents' }));
-  expect(await screen.findByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
+  // Documents opens with the list "By status" (Documents by Status REQ-11); the folder tree is one click away.
+  expect(await screen.findByRole('navigation', { name: 'Documents by status' })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Documents' })).toHaveAttribute('aria-current', 'page');
   await user.click(screen.getByRole('link', { name: 'Ontology' }));
   expect(await screen.findByRole('heading', { name: 'Ontology' })).toBeInTheDocument();
@@ -111,6 +112,7 @@ test('the overview, tasks and documents views call only the library API', async 
   await user.click(screen.getByRole('link', { name: 'Tasks' }));
   await screen.findByRole('link', { name: 'Story one' });
   await user.click(screen.getByRole('link', { name: 'Documents' }));
+  await user.click(await screen.findByRole('button', { name: 'Folders' }));
   await user.click(await screen.findByRole('button', { name: /a\.md/ }));
   await screen.findByTestId('editor');
   expect(api.requests.length).toBeGreaterThan(4);

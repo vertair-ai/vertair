@@ -20,7 +20,7 @@ from artifacts import audited
 from artifacts.audited import AuditedDocument, set_audited
 from artifacts.models import Artifact
 from library import announce
-from tests.artifacts_support import admin_client
+from tests.artifacts_support import admin_client, without_status
 from tests.test_library_access_support import AGENT, issue, record, status_call, typed_as
 from tests.test_library_app_git import _host_commit
 from tests.test_library_app_support import (  # noqa: F401 - lib is a fixture
@@ -38,12 +38,14 @@ FILES = {'prd.md': b'# PRD\n', 'a.md': b'# A\n', 'b.md': b'# B\n', 'brief.md': b
 @pytest.fixture
 def world(lib):  # noqa: F811
     """A library of a PRD, two feature specifications and a build brief,
-    registered and typed through Core's status call."""
+    registered and typed through Core's status call. The specifications have
+    no status, as those from before the Draft rule."""
     import_folder(lib, FILES)
     admin = admin_client('typist')
     lib.docs = {name: record_for(f'strategy/{name}') for name in FILES}
     for name, type_name in (('prd.md', PRD), ('a.md', FEATURE), ('b.md', FEATURE), ('brief.md', BRIEF)):
         assert status_call(lib.docs[name].id, typed_as(type_name), client=admin).status_code == 200
+        without_status(lib.docs[name])
     return lib
 
 
