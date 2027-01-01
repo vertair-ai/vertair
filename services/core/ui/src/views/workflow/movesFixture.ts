@@ -2,7 +2,7 @@ import type { WorkItemMoves } from '../../platform/moves';
 
 /**
  * A full answer of `GET /api/work-item-moves` (work-item paths REQ-12): the output of
- * `services/core/workitems/move_paths.py` `drawing()` at Source 6ca9e92, with every row, start, path and group.
+ * `services/core/workitems/move_paths.py` `drawing()` at Source 67a5400, with every row, start, path and group.
  * The texts of the paths, moves, events and groups live here and in Core, never in the view.
  */
 export const MOVES: WorkItemMoves = {
@@ -360,13 +360,13 @@ export const MOVES: WorkItemMoves = {
       "from": "any open status except \"in-review\"",
       "to": "\"in-review\"",
       "maker": "Vertair itself",
-      "sentence": "Every part of the story is done, and the project has no story check.",
+      "sentence": "Every part of the story is done. The Quality Engineer holds the story, so it gets no story check.",
       "conditions": {
         "story": [
           "A part is not done yet."
         ]
       },
-      "full_sentence": "Vertair itself moves a story from any open status except \"in-review\" to \"in-review\". Every part of the story is done, and the project has no story check."
+      "full_sentence": "Vertair itself moves a story from any open status except \"in-review\" to \"in-review\". Every part of the story is done. The Quality Engineer holds the story, so it gets no story check."
     },
     {
       "id": "story-check-passed",
@@ -501,49 +501,48 @@ export const MOVES: WorkItemMoves = {
     {
       "id": "pass-refused",
       "kinds": [
-        "part"
+        "task"
       ],
       "from": "any open status",
       "to": "\"cancelled\"",
       "maker": "Vertair itself",
       "sentence": "An audit pass may not start with this session, and a new pass takes its place.",
       "conditions": {
-        "part": []
+        "task": []
       },
-      "full_sentence": "Vertair itself moves a part of a story from any open status to \"cancelled\". An audit pass may not start with this session, and a new pass takes its place."
+      "full_sentence": "Vertair itself moves a task or a bug from any open status to \"cancelled\". An audit pass may not start with this session, and a new pass takes its place."
     },
     {
       "id": "audit-passed",
       "kinds": [
-        "story"
+        "task"
       ],
       "from": "any open status",
       "to": "\"done\"",
       "maker": "Vertair itself",
       "sentence": "A pass of the audit found nothing that must change.",
       "conditions": {
-        "story": [
-          "A story that leaves \"proposed\" needs its behavior, acceptance criteria, constraints, edge cases and out of scope.",
+        "task": [
           "An audit needs a recorded verdict. An audit story needs a pass."
         ]
       },
-      "full_sentence": "Vertair itself moves a story from any open status to \"done\". A pass of the audit found nothing that must change."
+      "full_sentence": "Vertair itself moves a task or a bug from any open status to \"done\". A pass of the audit found nothing that must change."
     },
     {
       "id": "pass-recorded",
       "kinds": [
-        "part"
+        "task"
       ],
       "from": "any open status",
       "to": "\"done\"",
       "maker": "Vertair itself",
       "sentence": "The audit pass has its verdict.",
       "conditions": {
-        "part": [
+        "task": [
           "An audit needs a recorded verdict. An audit story needs a pass."
         ]
       },
-      "full_sentence": "Vertair itself moves a part of a story from any open status to \"done\". The audit pass has its verdict."
+      "full_sentence": "Vertair itself moves a task or a bug from any open status to \"done\". The audit pass has its verdict."
     },
     {
       "id": "split-refused",
@@ -986,8 +985,7 @@ export const MOVES: WorkItemMoves = {
         "part",
         "task",
         "release",
-        "decision",
-        "approval"
+        "decision"
       ],
       "from": "any status",
       "to": "any status",
@@ -998,10 +996,9 @@ export const MOVES: WorkItemMoves = {
         "part": [],
         "task": [],
         "release": [],
-        "decision": [],
-        "approval": []
+        "decision": []
       },
-      "full_sentence": "The outside tool moves any item from any status to any status. Where an outside tool records the status, Core follows that tool."
+      "full_sentence": "The outside tool moves any item but an approval from any status to any status. Where an outside tool records the status, Core follows that tool."
     }
   ],
   "starts": [
