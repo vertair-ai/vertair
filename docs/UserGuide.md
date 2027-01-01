@@ -474,6 +474,44 @@ The fill sets Delivered only for a specification that has no status, is not repl
 
 The report starts with `linked <number>` and one line for each story, and goes on with `delivered <number>` and one line for each specification. A dry run ends with "dry run: nothing was written; run again with --apply to write". A second run with `--apply` changes nothing.
 
+**The document statuses.** The list **By status** of the **Documents** view groups the specifications by their status; see [Documents by status](#documents-by-status). It adds no table and no column, so the database needs no migration. A specification that was written before the list often has an empty status, and it then stands in **No status**. A second fill, `fill_document_status`, gives it the status that its header names. Do these four steps for each project:
+
+1. Run `fill_features` for the project, first without and then with `--apply`, as above.
+2. Run `fill_document_status` for the project without `--apply`, and read the list:
+
+   ```bash
+   docker exec core-api python manage.py fill_document_status --project <name>
+   ```
+
+3. Look in that list for features that are finished but would get a status other than Delivered. Give the feature fill evidence for them in `evidence.json`, and repeat steps 1 and 2.
+4. Run `fill_document_status` with `--apply`:
+
+   ```bash
+   docker exec core-api python manage.py fill_document_status --project <name> --apply
+   ```
+
+Step 4 waits for the release that has **Start this build**. Before that release, the start of a feature would offer features that are not ready.
+
+The first line of each run says that `fill_features` runs first. The reason is that the feature fill sets Delivered only on an empty status. Then the command prints one line for each specification of the project whose status is empty, in the order of the paths. A specification is a Major-version PRD or a Feature Specification. Each line has the path and either the status that it gets or the reason why it stays empty. The first row that applies decides:
+
+| The specification | Its line |
+|---|---|
+| Another document replaces it | stays empty: `It was replaced.` |
+| Its path is not under `strategy/prds/` | stays empty: `It is not under strategy/prds/.` |
+| One of its stories has started: its status is anything but `proposed` or `cancelled` | stays empty: `It has a story that has started.` |
+| Its file cannot be read from `main` | stays empty: `It cannot be read from main.` |
+| Its header names no status | stays empty: `Its header has no status.` |
+| Its header names two different statuses | stays empty: `Its header has more than one status.` |
+| Its header says WIP | gets WIP |
+| Its header says Draft | gets Draft |
+| Its header says Approved | gets Ready for Audit |
+| Its header says Locked | gets Audited |
+| Its header says another word | stays empty: `Its header says "<word>".` |
+
+The command reads the first word of each status in the header. Capital letters, marks for bold text or code, and punctuation at the end of the word do not matter.
+
+The last lines give the number for Draft, WIP, Ready for Audit and Audited, then `stays empty: <number>` and `already has a status: <number>`. A dry run writes nothing, to the database or to git, and ends with "dry run: nothing was written; run again with --apply to write". With `--apply`, each line says what was written, such as "set to WIP". The fill never replaces a status, so a second run writes nothing. A name that is not a project with a library repository ends the command with an error that names the project, and nothing is written.
+
 ### Upgrading to decision and approval types
 
 This release gives each decision the type `decision`, and it adds approvals; see [Approving a document](#approving-a-document). Its migration gives the type to the decisions that exist. Then run this command once, after the new release is up:
@@ -930,6 +968,71 @@ When Core refuses a link, its reason shows beside the control. When no answer ar
 
 ---
 
+## Documents by status
+
+The **Documents** view shows the library's documents in a column beside the open document. At the top of the column, two buttons choose the list:
+
+- **By status** shows the specifications in groups by their status. The view opens on it.
+- **Folders** shows the folder tree, with the same functions as before.
+
+The address holds the choice: `list=folders` means **Folders**, and no `list`, or another value, means **By status**. Opening a document from either list keeps the choice, and so does the browser's Back button. A link from another view that names only a document opens it with **By status**. A change between the lists does not close the open document, and an unsaved edit stays.
+
+### The groups
+
+**By status** shows **Needs your attention** first, then the status groups in this order. Each group heading shows the name, the number of its documents and one line about its meaning:
+
+| Group | Line |
+|---|---|
+| **Draft** | A stub. A required section is missing or empty. |
+| **WIP** | Every required section is filled. A decision or a spike is still open. |
+| **Ready for Audit** | Every required section is filled, and nothing is outstanding. |
+| **Audited** | The text has passed its audit and has not changed since. |
+| **In Progress** | The work on it has started. |
+| **Delivered** | All its work is done. |
+| **No status** | Nobody has set a status. |
+
+A group without documents does not show. **Delivered** and **No status** are closed at first, and the others are open. Click a group's heading to open or close it. The page keeps this until it is reloaded.
+
+The list holds each Major-version PRD and Feature Specification that no other document replaces. A document stands in one group only, and Core works it out at each read:
+
+- A Feature Specification with a story that has started stands where its feature stands: **In Progress** or **Delivered**. See [The three states](#the-three-states).
+- A PRD whose features are all Delivered stands in **Delivered**. A PRD with at least one feature In progress or Delivered stands in **In Progress**. This holds only when its capability table can be read and the state of each of its features is known.
+- Every other document stands in the group of its status. A status that is not one of the seven puts it in **No status**.
+
+A row shows the document's title and its type. For a Feature Specification it also shows the title of its PRD. Rows are sorted by title, without regard to capital letters. Click a title to open the document. The open document's title shows in bold.
+
+To give a document without a status the status of its header, see **The document statuses** in [Upgrading to the Features view](#upgrading-to-the-features-view).
+
+### Needs your attention
+
+This group lists the documents that wait for you. Each row shows the document's title and one word for each of its open items:
+
+| Word | The item |
+|---|---|
+| **Approve** | An open approval of the document that is assigned to you. See [Approving a document](#approving-a-document). |
+| **Review** | An open review of a PRD draft that is assigned to you. Each document of the draft shows. See [Requesting a new PRD](#requesting-a-new-prd). |
+| **Decide** | An open decision that is assigned to you and links the document. See [Answering decisions](#answering-decisions). |
+
+Click a word to open its item in a modal over the view. The open document stays. Click the title to open the document. When nothing waits for you, the group says "Nothing needs your attention."
+
+### When the list reads again
+
+The list reads again when you open the **Documents** view, when you close an item's modal, when you set a document's status and when you merge. It does not read by itself in between.
+
+When a read fails, the list says "Could not read the documents." and shows **Try again**. When only a part fails, it says "Could not read what needs your attention." or "Could not read the specifications of `<project>`.", and shows the rest.
+
+### On a phone
+
+In a window narrower than 768 pixels, the column is a tray over the document:
+
+- Choosing **Documents** from the menu shows the list at once, also when a document was open before.
+- Opening a document shows the document in place of the list. The **Library** button returns to the list.
+- A link that names a document shows the document, not the list. This holds also for the document that is already open behind the list.
+
+A long title breaks onto the next line. Nothing in the list scrolls sideways.
+
+---
+
 ## Following features
 
 The **Features** view, in the header between **Overview** and **Tasks**, shows how far each feature of a project has come.
@@ -987,7 +1090,7 @@ A custom status counts as the standard status it stands for. So a custom status 
 
 A feature of rule 8 stands in no group. Below the groups, one line counts them: "2 features have no stories and no document status". Click **List them** to show their cards, and **Hide them** to hide them again.
 
-Such a feature often shipped before its stories were linked to it. The fill in [Upgrading to the Features view](#upgrading-to-the-features-view) can link its stories, or set it to Delivered from a release note or an audit.
+Such a feature often shipped before its stories were linked to it. The fill in [Upgrading to the Features view](#upgrading-to-the-features-view) can link its stories, or set it to Delivered from a release note or an audit. The fill of the document statuses in the same part can give its specification the status that its header names, and the feature is then **Planned**.
 
 ### The marks
 
