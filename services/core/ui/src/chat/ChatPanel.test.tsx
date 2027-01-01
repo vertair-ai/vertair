@@ -586,6 +586,24 @@ describe('the keyboard focus after a request (build brief 12, X35)', () => {
     await waitFor(() => expect(message()).toHaveFocus());
   });
 
+  it('a control that leaves after its press passes the focus on inside the panel', async () => {
+    const env = await setup();
+    env.chat.seed();
+    env.chat.seed();
+    cleanup();
+    renderApp('#/documents');
+    const first = async () => within(await screen.findByRole('list', { name: 'Live chats' })).getAllByRole('button', { name: /^Open chat/ })[0];
+    await env.user.click(await first());
+    await waitFor(() => expect(message()).toHaveFocus());
+    await env.user.click(screen.getByRole('button', { name: 'All chats' }));
+    await waitFor(async () => expect(await first()).toHaveFocus());
+    await env.user.click(screen.getAllByRole('button', { name: /^End chat in/ })[1]);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /^End chat in/ })).toHaveLength(1));
+    expect(await first()).toHaveFocus();
+    await env.user.click(screen.getByRole('button', { name: /^End chat in/ }));
+    await waitFor(() => expect(message()).toHaveFocus());
+  });
+
   it('a turn that ends without "Stop" pressed does not move the focus', async () => {
     const env = await setup();
     const session = await startAndOpen(env, 'First');

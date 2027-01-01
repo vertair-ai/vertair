@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Entry } from './transcript';
+import type { ChatSession } from './api';
 import type { Chat } from './useChat';
 import { ChatList } from './ChatList';
 import { useSendFocus } from '../components/useSendFocus';
@@ -81,6 +82,10 @@ export function ChatPanel({ chat }: { chat: Chat }) {
   // until the person presses the control, so the panel never takes the focus by itself.
   const sendButton = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  // True from a press on a control that can leave the panel ("Open", "All chats", "End chat", "Stop") until the list or the
+  // open chat changes.
+  const leaving = useRef(false);
   // The chat whose "Stop" the person pressed, until its turn ends.
   const [stopPressed, setStopPressed] = useState<string | null>(null);
 
@@ -94,6 +99,14 @@ export function ChatPanel({ chat }: { chat: Chat }) {
   useEffect(() => {
     if (stopPressed !== null && (stopPressed !== openId || !transcript.running)) setStopPressed(null);
   }, [stopPressed, openId, transcript.running]);
+
+  // A control that left took the focus with it, to the page's body, where Escape would reach the layer under the chat. The
+  // focus then goes to the message box, or to the list's first control. A focus that the person moved stays.
+  useEffect(() => {
+    if (!leaving.current) return;
+    leaving.current = false;
+    if (document.activeElement === null || document.activeElement === document.body) panel.current?.querySelector<HTMLElement>('[data-chat-focus]')?.focus();
+  }, [openId, chat.sessions]);
 
   // Keep the newest line in view: on each event, and again after each delayed drawing of a reply.
   const scrollToEnd = useCallback(() => {
@@ -111,15 +124,32 @@ export function ChatPanel({ chat }: { chat: Chat }) {
     if (openId === null) return;
     const id = openId;
     setStopPressed(id);
-    // A refused stop did not end the turn, and the button keeps the focus.
-    if (!(await chat.interrupt())) setStopPressed((p) => (p === id ? null : p));
+    leaving.current = true;
+    // A refused stop did not end the turn, and the button keeps the focus, unless the chat has ended.
+    if (await chat.interrupt()) leaving.current = false;
+    else setStopPressed((p) => (p === id ? null : p));
+  }
+
+  function openChat(session: ChatSession) {
+    leaving.current = true;
+    chat.openChat(session);
+  }
+
+  function showList() {
+    leaving.current = true;
+    chat.closeChat();
+  }
+
+  function end(session: ChatSession) {
+    leaving.current = true;
+    void chat.end(session);
   }
 
   const listShown = open === null && chat.sessions !== null && chat.sessions.length > 0;
   // An open chat's conversation, or an ended chat's, which keeps its messages.
   const logShown = open !== null || (chat.endedNote !== null && transcript.entries.length > 0);
   return (
-    <section aria-label="Chat" className="flex max-h-[55%] min-h-[220px] min-w-0 shrink-0 flex-col gap-2 border-t border-border bg-background p-3">
+    <section ref={panel} aria-label="Chat" className="flex max-h-[55%] min-h-[220px] min-w-0 shrink-0 flex-col gap-2 border-t border-border bg-background p-3">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="score-subheading m-0 flex-1">Chat</h2>
         {open === null && chat.repos.length > 1 && (
@@ -137,10 +167,10 @@ export function ChatPanel({ chat }: { chat: Chat }) {
             <span className="score-ui min-w-0 truncate text-muted-foreground" title={open.startedAt}>
               {open.repo}
             </span>
-            <button type="button" className={button} onClick={chat.closeChat}>
+            <button type="button" className={button} onClick={showList}>
               All chats
             </button>
-            <button type="button" className={button} onClick={() => void chat.end(open)}>
+            <button type="button" className={button} onClick={() => end(open)}>
               End chat
             </button>
           </>
@@ -156,7 +186,7 @@ export function ChatPanel({ chat }: { chat: Chat }) {
           {chat.listNote}
         </p>
       )}
-      {listShown && <ChatList sessions={chat.sessions!} onOpen={chat.openChat} onEnd={(s) => void chat.end(s)} focusMark />}
+      {listShown && <ChatList sessions={chat.sessions!} onOpen={openChat} onEnd={end} focusMark />}
       {logShown && (
         <div ref={log} role="log" aria-label="Conversation" aria-live="polite" className="score-ui min-h-[80px] flex-1 overflow-auto rounded-control border border-border">
           {transcript.entries.map((entry, i) => (
