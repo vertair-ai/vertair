@@ -5,8 +5,9 @@ API call is (``library.auth``): a person's session, with an agent token
 refused 403 and each state-changing call carrying Django's CSRF token.
 
   POST   /api/chat/sessions                 start a session; body ``{"repo"?}``
-  GET    /api/chat/sessions                 the person's live sessions
-  POST   /api/chat/sessions/<id>/messages   send text; body ``{"text"}``
+  GET    /api/chat/sessions                 the person's live sessions and the
+                                            library's repositories
+  POST   /api/chat/sessions/<id>/messages   send text; body ``{"text", "id"?}``
   POST   /api/chat/sessions/<id>/interrupt  end the current turn
   DELETE /api/chat/sessions/<id>            stop the session
   GET    /api/chat/sessions/<id>/events     the session's events, as
@@ -22,14 +23,20 @@ names):
 - ``vertair:chat:commands`` — the one command stream Core writes and the chat
   process reads. Each entry has ``type`` (``start``, ``message``,
   ``interrupt``, ``stop``) and ``sessionId``; a start adds ``repo``,
-  ``token``, ``idleSeconds`` and ``liveSeconds``, and a message ``text``.
+  ``token``, ``idleSeconds`` and ``liveSeconds``, and a message ``text``
+  and ``id``.
 - ``vertair:chat:events:<sessionId>`` — one event stream per session, which
   the chat process writes. Core creates it, empty, with the record, and
-  deletes it with the record.
+  deletes it with the record. Core also writes into it each message of the
+  person that it accepts, as an event ``type=user`` with ``id`` and
+  ``text``, before the message's command.
 - ``vertair:chat:session:<sessionId>`` — the session's record, a hash:
-  ``sessionId``, ``username``, ``repo``, ``credentialId``, ``startedAt``
-  and ``answered`` (``0`` until Core answers the start, then ``1``). Kept in
-  Redis, not in a table (REQ-05).
+  ``sessionId``, ``username``, ``userId`` (the text of the account's primary
+  key; a record from before it was added has none), ``repo``,
+  ``credentialId``, ``startedAt`` and ``answered`` (``0`` until Core answers
+  the start, then ``1``), and one field ``message:<id>``, with the value
+  ``1``, for each message Core has accepted, so a repeat of an id starts no
+  second turn. Kept in Redis, not in a table (REQ-05).
 - ``vertair:chat:credential:<credentialId>`` — the session id of the
   credential's session, so Core finds the session from the credential.
 - ``vertair:chat:person:<username>`` — the set of the person's session ids,
@@ -56,6 +63,13 @@ whose start Core has not yet answered is counted while it is within
 too (its start can no longer be answered, as when Core's worker died during
 the start), and is skipped and deleted as an answered record whose live key
 is gone is.
+
+**A message** (REQ-05). Its ``id`` is a UUID the browser makes, kept in lower
+case; Core makes one when the body has none. One Redis script,
+``_SEND_MESSAGE``, checks that the record and the live key exist and that the
+id is new, and then writes the ``user`` event, the record's ``message:<id>``
+field and the ``message`` command, in that order. It answers 202 for a new
+id and for a repeat, and 404 when the session is gone.
 """
 
 from __future__ import annotations
@@ -104,7 +118,7 @@ EVENTS_POLL_SECONDS = 1.0
 COMMAND_STREAM_MAXLEN = 10000
 
 START_KEYS = {'repo'}
-MESSAGE_KEYS = {'text'}
+MESSAGE_KEYS = {'text', 'id'}
 STREAM_ID = re.compile(r'^\d+-\d+$')
 
 
@@ -145,13 +159,35 @@ if redis.call('SCARD', KEYS[1]) >= tonumber(ARGV[1]) then
   return 0
 end
 redis.call('SADD', KEYS[1], ARGV[2])
-redis.call('HSET', KEYS[2], 'sessionId', ARGV[2], 'username', ARGV[3], 'repo', ARGV[4],
-           'credentialId', ARGV[5], 'startedAt', ARGV[6], 'answered', '0')
+redis.call('HSET', KEYS[2], 'sessionId', ARGV[2], 'username', ARGV[3], 'userId', ARGV[8],
+           'repo', ARGV[4], 'credentialId', ARGV[5], 'startedAt', ARGV[6], 'answered', '0')
 redis.call('SET', KEYS[3], '1', 'EX', tonumber(ARGV[7]))
 redis.call('SET', KEYS[4], ARGV[2])
 local id = redis.call('XADD', KEYS[5], '*', 'type', 'created')
 redis.call('XDEL', KEYS[5], id)
 return 1
+"""
+
+# REQ-05's one act for a message: the session still lives (its record and its
+# live key) and the id is new, and then the person's event, the id and the
+# command, in that order, so the question stands before the reply the command
+# starts. The event stream is written without a bound, as the chat process
+# writes it; the command stream with the bound ``_send`` gives it.
+# KEYS: the record, the live key, the event stream, the command stream.
+# ARGV: the id, the text, the session id, COMMAND_STREAM_MAXLEN.
+_SEND_MESSAGE = """
+if redis.call('EXISTS', KEYS[1]) == 0 or redis.call('EXISTS', KEYS[2]) == 0 then
+  return 'gone'
+end
+local field = 'message:' .. ARGV[1]
+if redis.call('HEXISTS', KEYS[1], field) == 1 then
+  return 'repeat'
+end
+redis.call('XADD', KEYS[3], '*', 'type', 'user', 'id', ARGV[1], 'text', ARGV[2])
+redis.call('HSET', KEYS[1], field, '1')
+redis.call('XADD', KEYS[4], 'MAXLEN', '~', ARGV[4], '*', 'type', 'message', 'sessionId', ARGV[3],
+           'text', ARGV[2], 'id', ARGV[1])
+return 'sent'
 """
 
 _clients: dict[str, redis.Redis] = {}
@@ -275,7 +311,7 @@ def sessions(request, caller):
     except redis.RedisError as err:
         return _unavailable(err)
     live = sorted((r for r in records if r.get('answered') == '1'), key=lambda r: r['startedAt'])
-    return JsonResponse({'sessions': [_listed(r) for r in live]})
+    return JsonResponse({'sessions': [_listed(r) for r in live], 'repos': gitrepo.list_repos()})
 
 
 def _start(request, caller) -> JsonResponse:
@@ -320,7 +356,7 @@ def _start(request, caller) -> JsonResponse:
             keys=[person_key(username), record_key(session_id), attached_key(session_id),
                   credential_key(credential.id), events_key(session_id)],
             args=[limit, session_id, username, name, str(credential.id), timezone.now().isoformat(),
-                  settings.LIBRARY_CHAT_IDLE_SECONDS])
+                  settings.LIBRARY_CHAT_IDLE_SECONDS, str(request.user.pk)])
         if not admitted:
             credentials.revoke(credential.id)
             return refused
@@ -384,7 +420,34 @@ def messages(request, caller, session_id):
     text = body.get('text')
     if not isinstance(text, str) or not text.strip():
         return JsonResponse({'error': 'text (a non-empty string) is required'}, status=400)
-    return _command(caller, session_id, COMMAND_MESSAGE, text=text)
+    if 'id' in body:
+        message_id = _message_id(body['id'])
+        if message_id is None:
+            return JsonResponse({'error': 'id must be a UUID'}, status=400)
+    else:
+        message_id = str(uuid.uuid4())
+    try:
+        client = _client()
+        if _owned_live(client, caller.username, session_id) is None:
+            return _not_found(session_id)
+        result = client.register_script(_SEND_MESSAGE)(
+            keys=[record_key(session_id), live_key(session_id), events_key(session_id), COMMAND_STREAM],
+            args=[message_id, text, session_id, COMMAND_STREAM_MAXLEN])
+    except redis.RedisError as err:
+        return _unavailable(err)
+    if result == 'gone':
+        return _not_found(session_id)
+    return JsonResponse({'sessionId': session_id, 'result': 'sent', 'id': message_id}, status=202)
+
+
+def _message_id(value) -> str | None:
+    """A message's id in its lower-case form, or None when it is no UUID."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        return None
 
 
 @library_view(['POST'])
