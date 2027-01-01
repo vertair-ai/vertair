@@ -1,9 +1,12 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { vi } from 'vitest';
-import { mockApi, openDocument, renderApp } from '../testing/mockApi';
+import { EMPTY_DOCUMENTS_BY_STATUS, mockApi, openDocument, renderApp } from '../testing/mockApi';
+import type { DocumentsByStatusList } from '../platform/documentsByStatus';
 import { selectText, docText, caretAt, type as typeText } from '../testing/editor';
 import { parseCommentThreads } from '../comment-threads';
 import type { DocumentStatus } from '../platform/library';
+import type { BuildStart } from '../platform/buildBriefs';
+import { START_LABEL, TOKENS_TEXT } from '../components/StartBuild';
 
 // The overview's activity read (Delivery Monitoring REQ-08) answers no rows here.
 vi.mock('../platform/activity', async (actual) => ({ ...(await actual<typeof import('../platform/activity')>()), readActivity: () => Promise.resolve([]) }));
@@ -13,6 +16,8 @@ vi.setConfig({ testTimeout: 30000 });
 const enc = (s: string) => new TextEncoder().encode(s);
 const status = (s: Partial<DocumentStatus> = {}): DocumentStatus => ({ id: 'd1', documentType: 'PRD', status: 'Draft', statusHistory: [], contentHint: null, ...s });
 const REF = 'git/library/docs/a.md';
+/** Shows the folder tree in place of the list "By status", which the view opens with (Documents by Status REQ-11). */
+const showFolders = (user: { click: (e: Element) => Promise<void> }) => user.click(screen.getByRole('button', { name: 'Folders' }));
 
 describe('the tree (REQ-09)', () => {
   const files = {
@@ -23,7 +28,7 @@ describe('the tree (REQ-09)', () => {
 
   test('opens on strategy/ expanded and selected; the other folders and Other documents are one click away', async () => {
     mockApi({ files, artifacts: [{ id: '0f0e0d0c-0000-4000-8000-000000000001', originalFilename: 'scan.pdf', bytes: new Uint8Array([0xff, 0xfe, 0x00, 0x81]) }] });
-    const user = renderApp('#/documents');
+    const user = renderApp('#/documents?list=folders');
     const tree = await screen.findByRole('navigation', { name: 'Documents' });
     const strategy = within(tree).getByRole('button', { name: 'strategy/' });
     expect(strategy).toHaveAttribute('aria-expanded', 'true');
@@ -41,7 +46,7 @@ describe('the tree (REQ-09)', () => {
 
   test("a registered document shows its recorded status from the listing; an unregistered one shows none", async () => {
     mockApi({ files });
-    const user = renderApp('#/documents');
+    const user = renderApp('#/documents?list=folders');
     const tree = await screen.findByRole('navigation', { name: 'Documents' });
     await user.click(within(tree).getByRole('button', { name: 'docs/' }));
     expect(within(tree).getByRole('button', { name: /guide\.md/ }).querySelector('[data-status]')).toHaveTextContent('WIP');
@@ -56,24 +61,27 @@ describe('the tree (REQ-09)', () => {
         { id: '0f0e0d0c-0000-4000-8000-000000000002', originalFilename: 'scan.pdf', bytes: new Uint8Array([0xff, 0xfe, 0x00, 0x81]) },
       ],
     });
-    const user = renderApp('#/documents');
+    const user = renderApp('#/documents?list=folders');
     const tree = await screen.findByRole('navigation', { name: 'Documents' });
     await user.click(within(tree).getByRole('button', { name: 'Other documents' }));
     await user.click(within(tree).getByRole('button', { name: 'notes.md' }));
     await screen.findByTestId('editor');
     expect(docText()).toBe('Uploaded notes\n');
-    expect(window.location.hash).toBe('#/documents?ref=0f0e0d0c-0000-4000-8000-000000000001');
+    expect(window.location.hash).toBe('#/documents?ref=0f0e0d0c-0000-4000-8000-000000000001&list=folders');
     await user.click(within(tree).getByRole('button', { name: 'scan.pdf' }));
     expect(await screen.findByText(/scan\.pdf is not UTF-8 text \(4 bytes\)/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Download it' })).toBeInTheDocument();
     expect(screen.queryByTestId('editor')).toBeNull();
   });
 
-  test('the left panel keeps a place for the Chat panel below the tree', async () => {
+  test('Documents shows no chat: the left panel holds only the lists, and the Chat button stands outside the view (Chat on every page, REQ-06)', async () => {
     mockApi({ files });
-    renderApp('#/documents');
+    renderApp('#/documents?list=folders');
     const panel = await screen.findByRole('complementary', { name: 'Library' });
     expect(within(panel).getByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
+    expect(within(panel).queryByRole('region', { name: 'Chat' })).toBeNull();
+    expect(within(screen.getByRole('main')).queryByRole('textbox', { name: 'Message' })).toBeNull();
+    expect(screen.getByRole('main').contains(await screen.findByRole('button', { name: 'Chat' }))).toBe(false);
   });
 });
 
@@ -97,6 +105,7 @@ describe('status (REQ-10, REQ-11)', () => {
     expect(within(panel).getByRole('list', { name: 'Status history' })).toHaveTextContent('WIP — by alice');
     expect(within(panel).getByRole('list', { name: 'Status history' })).toHaveTextContent('previously Draft');
     // The tree shows what the listing says after the set.
+    await showFolders(user);
     await vi.waitFor(() => expect(screen.getByRole('button', { name: /a\.md/ }).querySelector('[data-status]')).toHaveTextContent('WIP'));
   });
 
@@ -266,13 +275,14 @@ describe('moving between documents', () => {
 
   test('leaving an unsaved document asks; Cancel stays on it, Discard opens the other', async () => {
     const { user } = await openDocument('Mine\n', { files: two });
+    await showFolders(user);
     caretAt('Mine');
     typeText('!');
     await user.click(screen.getByRole('button', { name: /b\.md/ }));
     let dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(docText()).toBe('Mine!\n');
-    expect(window.location.hash).toBe(`#/documents?ref=${encodeURIComponent(REF)}`);
+    expect(window.location.hash).toBe(`#/documents?ref=${encodeURIComponent(REF)}&list=folders`);
     await user.click(screen.getByRole('button', { name: /b\.md/ }));
     dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: /Don.t save|Discard/ }));
@@ -302,7 +312,8 @@ describe('moving between documents', () => {
 });
 
 test("the tree expands the open document's folders", async () => {
-  await openDocument('Text\n');
+  const { user } = await openDocument('Text\n');
+  await showFolders(user);
   const tree = screen.getByRole('navigation', { name: 'Documents' });
   expect(within(tree).getByRole('button', { name: 'docs/' })).toHaveAttribute('aria-expanded', 'true');
   expect(within(tree).getByRole('button', { name: /a\.md/ })).toHaveAttribute('aria-current', 'page');
@@ -320,7 +331,7 @@ describe('the library tray and the comments panel on a narrow window (BF-092)', 
 
   test('with no document open the tray starts open, and choosing a file closes it', async () => {
     mockApi({ files });
-    const user = renderApp('#/documents');
+    const user = renderApp('#/documents?list=folders');
     const tree = await screen.findByRole('navigation', { name: 'Documents' });
     expect(isOpen()).toBe(true);
     expect(screen.getByRole('button', { name: 'Library' })).toHaveAttribute('aria-expanded', 'true');
@@ -337,12 +348,13 @@ describe('the library tray and the comments panel on a narrow window (BF-092)', 
     await user.click(button);
     expect(isOpen()).toBe(true);
     expect(screen.getByRole('button', { name: 'Close library' })).toHaveFocus();
+    await showFolders(user);
     expect(within(tray()).getByRole('navigation', { name: 'Documents' })).toBeInTheDocument();
   });
 
   test('the Library button shows whether or not a document is open', async () => {
     mockApi({ files });
-    const user = renderApp('#/documents');
+    const user = renderApp('#/documents?list=folders');
     const tree = await screen.findByRole('navigation', { name: 'Documents' });
     expect(screen.getByRole('button', { name: 'Library' })).toBeInTheDocument();
     await user.click(within(tree).getByRole('button', { name: /plan\.md/ }));
@@ -368,6 +380,7 @@ describe('the library tray and the comments panel on a narrow window (BF-092)', 
   test('closing and opening the tray keeps the folders as they were and leaves unsaved changes alone', async () => {
     const { user } = await openDocument('Body\n', { files: { 'git/library/strategy/plan.md': 'Plan\n' } });
     await user.click(screen.getByRole('button', { name: 'Library' }));
+    await showFolders(user);
     const tree = within(tray()).getByRole('navigation', { name: 'Documents' });
     const strategy = within(tree).getByRole('button', { name: 'strategy/' });
     const before = strategy.getAttribute('aria-expanded');
@@ -544,11 +557,13 @@ describe('an address by the id of a library document', () => {
     [PATH]: { bytes: enc('The PRD\n'), id: ID, status: status({ id: ID, status: 'Draft' }) },
     'git/library/strategy/other.md': 'Other\n',
   };
-  const reads = (api: ReturnType<typeof mockApi>) => api.requests.filter((r) => r.method === 'GET' && r.path.startsWith('/api/documents/') && !r.path.endsWith('/status'));
+  // The reads of a document's content: not its status, and not the list "By status" (Documents by Status REQ-12).
+  const reads = (api: ReturnType<typeof mockApi>) =>
+    api.requests.filter((r) => r.method === 'GET' && r.path.startsWith('/api/documents/') && !r.path.endsWith('/status') && r.path !== '/api/documents/by-status');
 
   test('opens the file, with its path as the opened ref, its tree entry selected, and one read of its content', async () => {
     const api = mockApi({ files });
-    renderApp(`#/documents?ref=${ID}`);
+    renderApp(`#/documents?ref=${ID}&list=folders`);
     await screen.findByTestId('editor');
     expect(docText()).toBe('The PRD\n');
     const tree = screen.getByRole('navigation', { name: 'Documents' });
@@ -562,7 +577,7 @@ describe('an address by the id of a library document', () => {
 
   test('saves under the path, and opening the same file from the tree afterwards reads nothing again', async () => {
     const api = mockApi({ files });
-    const user = renderApp(`#/documents?ref=${ID}`);
+    const user = renderApp(`#/documents?ref=${ID}&list=folders`);
     await screen.findByTestId('editor');
     const tree = screen.getByRole('navigation', { name: 'Documents' });
     await user.click(within(tree).getByRole('button', { name: /prd\.md/ }));
@@ -577,9 +592,9 @@ describe('an address by the id of a library document', () => {
 
   test('the id address of the open document reads nothing again, and another document chosen afterwards replaces it', async () => {
     const api = mockApi({ files });
-    const user = renderApp(`#/documents?ref=${ID}`);
+    const user = renderApp(`#/documents?ref=${ID}&list=folders`);
     await screen.findByTestId('editor');
-    window.location.hash = `#/documents?ref=${ID}`;
+    window.location.hash = `#/documents?ref=${ID}&list=folders`;
     await new Promise((r) => setTimeout(r, 100));
     expect(reads(api)).toHaveLength(1);
     await user.click(screen.getByRole('button', { name: /other\.md/ }));
@@ -609,5 +624,275 @@ describe('an address by the id of a library document', () => {
     await screen.findByTestId('editor');
     expect(docText()).toBe('The PRD\n');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('Documents opens with the list by status (Documents by Status REQ-11, REQ-12, REQ-13)', () => {
+  const PLAN = 'git/library/strategy/plan.md';
+  const files = { [PLAN]: 'Plan\n', [REF]: 'Mine\n' };
+  const LIST: DocumentsByStatusList = {
+    ...EMPTY_DOCUMENTS_BY_STATUS,
+    groups: EMPTY_DOCUMENTS_BY_STATUS.groups.map((g) =>
+      g.status === 'Draft' ? { ...g, documents: [{ id: 'p1', ref: PLAN, title: 'The plan', type: 'Feature Specification', prdTitle: null }] } : g,
+    ),
+  };
+  const WORK = [{ id: 'w1', project: 'alpha', type: 'story', display_name: 'Story one', status: 'ready', assignee_user: 'alice', assignee_agent_id: null, priority: 2 }];
+  const byStatusReads = (api: ReturnType<typeof mockApi>) => api.requests.filter((r) => r.method === 'GET' && r.path === '/api/documents/by-status').length;
+  const tray = () => screen.getByRole('complementary', { name: 'Library' });
+  const choice = (name: 'By status' | 'Folders') => screen.getByRole('button', { name });
+
+  test('the view opens with "By status"; the folder tree is hidden and one click away', async () => {
+    mockApi({ files, documentsByStatus: LIST });
+    renderApp('#/documents');
+    const list = await screen.findByRole('navigation', { name: 'Documents by status' });
+    expect(await within(list).findByRole('button', { name: 'The plan' })).toBeInTheDocument();
+    expect(choice('By status')).toHaveAttribute('aria-pressed', 'true');
+    expect(choice('Folders')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('navigation', { name: 'Documents' })).toBeNull();
+    // The control sits in the library column with the list, so a phone has it in the tray.
+    expect(within(tray()).getByRole('group', { name: 'List' })).toContainElement(choice('Folders'));
+  });
+
+  test('the choice is in the address, with the open document kept, and both lists keep their state across a change', async () => {
+    mockApi({ files, documentsByStatus: LIST });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(REF)}`);
+    await screen.findByTestId('editor');
+    const list = await screen.findByRole('navigation', { name: 'Documents by status' });
+    const draft = within(list).getByRole('button', { name: /Draft/ });
+    await user.click(draft);
+    expect(draft).toHaveAttribute('aria-expanded', 'false');
+    await user.click(choice('Folders'));
+    expect(window.location.hash).toBe(`#/documents?ref=${encodeURIComponent(REF)}&list=folders`);
+    expect(choice('Folders')).toHaveAttribute('aria-pressed', 'true');
+    const tree = screen.getByRole('navigation', { name: 'Documents' });
+    const strategy = within(tree).getByRole('button', { name: 'strategy/' });
+    const before = strategy.getAttribute('aria-expanded');
+    await user.click(strategy);
+    expect(screen.queryByRole('navigation', { name: 'Documents by status' })).toBeNull();
+    await user.click(choice('By status'));
+    expect(window.location.hash).toBe(`#/documents?ref=${encodeURIComponent(REF)}`);
+    // The same elements, not a second rendering: the closed group stays closed and the folder keeps its state.
+    expect(screen.getByRole('navigation', { name: 'Documents by status' })).toBe(list);
+    expect(draft).toHaveAttribute('aria-expanded', 'false');
+    await user.click(choice('Folders'));
+    expect(screen.getByRole('navigation', { name: 'Documents' })).toBe(tree);
+    expect(strategy.getAttribute('aria-expanded')).not.toBe(before);
+    expect(docText()).toBe('Mine\n');
+  });
+
+  test('a title in the list opens its document, keeps the choice out of the address, and closes the tray', async () => {
+    mockApi({ files, documentsByStatus: LIST });
+    const user = renderApp('#/documents');
+    const list = await screen.findByRole('navigation', { name: 'Documents by status' });
+    expect(tray()).toHaveAttribute('data-state', 'open');
+    await user.click(await within(list).findByRole('button', { name: 'The plan' }));
+    await vi.waitFor(() => expect(docText()).toBe('Plan\n'));
+    expect(window.location.hash).toBe(`#/documents?ref=${encodeURIComponent(PLAN)}`);
+    expect(tray()).toHaveAttribute('data-state', 'closed');
+    expect(within(list).getByRole('button', { name: 'The plan' })).toHaveAttribute('aria-current', 'true');
+  });
+
+  test('the list is read when the view opens, again after a visit to another view, and not while the view is behind another', async () => {
+    const api = mockApi({ files, workItems: WORK });
+    const user = renderApp('#/documents');
+    await screen.findByRole('navigation', { name: 'Documents by status' });
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(1));
+    await user.click(screen.getByRole('link', { name: 'Overview' }));
+    await screen.findByRole('heading', { name: 'Overview' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(byStatusReads(api)).toBe(1);
+    await user.click(screen.getByRole('link', { name: 'Documents' }));
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(2));
+    // The click that opened the view reads once, not a second time for the click itself.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(byStatusReads(api)).toBe(2);
+  });
+
+  test('a click on the menu link of the view already open reads the list again and opens the tray', async () => {
+    const api = mockApi({ files });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(REF)}`);
+    await screen.findByTestId('editor');
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(1));
+    expect(tray()).toHaveAttribute('data-state', 'closed');
+    await user.click(screen.getByRole('link', { name: 'Documents' }));
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(2));
+    expect(window.location.hash).toBe('#/documents');
+    expect(tray()).toHaveAttribute('data-state', 'open');
+    // Another click on the present address fires no hashchange, and still reads.
+    await user.click(screen.getByRole('link', { name: 'Documents' }));
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(3));
+    expect(docText()).toBe('Mine\n');
+  });
+
+  test('Back to the address of the open document closes the tray that the menu link opened', async () => {
+    mockApi({ files });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(REF)}`);
+    await screen.findByTestId('editor');
+    await user.click(screen.getByRole('link', { name: 'Documents' }));
+    await vi.waitFor(() => expect(window.location.hash).toBe('#/documents'));
+    expect(tray()).toHaveAttribute('data-state', 'open');
+    act(() => window.history.back());
+    await vi.waitFor(() => expect(window.location.hash).toBe(`#/documents?ref=${encodeURIComponent(REF)}`));
+    await vi.waitFor(() => expect(tray()).toHaveAttribute('data-state', 'closed'));
+    expect(docText()).toBe('Mine\n');
+  });
+
+  test('a link to the document already open closes the tray, and reads the list again', async () => {
+    const api = mockApi({ files });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(REF)}`);
+    await screen.findByTestId('editor');
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(1));
+    await user.click(screen.getByRole('button', { name: 'Library' }));
+    expect(tray()).toHaveAttribute('data-state', 'open');
+    const link = document.createElement('a');
+    link.href = `#/documents?ref=${encodeURIComponent(REF)}`;
+    link.textContent = 'The open document';
+    document.body.append(link);
+    try {
+      await user.click(link);
+    } finally {
+      link.remove();
+    }
+    expect(tray()).toHaveAttribute('data-state', 'closed');
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(2));
+  });
+
+  test('closing a work item modal over the view reads the list again, and the view reads nothing of it while covered', async () => {
+    const api = mockApi({ files, workItems: WORK });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(REF)}&item=w1`);
+    const dialog = await screen.findByRole('dialog');
+    await new Promise((r) => setTimeout(r, 50));
+    // Behind the modal the view reads nothing of the list.
+    expect(byStatusReads(api)).toBe(0);
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(1));
+  });
+
+  test('a set status and a merge read the list again', async () => {
+    const api = mockApi({ files: { [REF]: { bytes: new TextEncoder().encode('Mine\n'), id: 'd1', status: status() } } });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(REF)}`);
+    await screen.findByTestId('editor');
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(1));
+    const panel = screen.getByRole('region', { name: 'Document status' });
+    await user.selectOptions(within(panel).getByRole('combobox'), 'WIP');
+    await user.click(within(panel).getByRole('button', { name: 'Set status' }));
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(2));
+    await user.click(within(screen.getByRole('region', { name: 'Merge to main' })).getByRole('button', { name: 'Merge library to main' }));
+    await vi.waitFor(() => expect(byStatusReads(api)).toBe(3));
+  });
+
+  test('a failed read says so and offers Try again', async () => {
+    const api = mockApi({ files });
+    api.on((req) => (req.path === '/api/documents/by-status' ? { status: 500, body: { error: 'boom' } } : undefined));
+    renderApp('#/documents');
+    const list = await screen.findByRole('navigation', { name: 'Documents by status' });
+    expect(await within(list).findByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+});
+
+describe('the start of a build on the page of its brief (Reshape Features REQ-16)', () => {
+  const APPROVED = 'git/library/strategy/approved-brief.md';
+  const WAITING = 'git/library/strategy/waiting-brief.md';
+  const SPEC = 'git/library/strategy/spec.md';
+  const OFFERED: BuildStart = {
+    offered: true,
+    missing: null,
+    approval: 'Approved by Vertair Manager.',
+    covers: [
+      { key: 'f1', name: 'First Feature', state: 'planned', status: 'Audited' },
+      { key: 'f2', name: 'Second Feature', state: 'planned', status: 'Audited' },
+    ],
+    task: null,
+  };
+  const WAITS: BuildStart = { ...OFFERED, offered: false, missing: 'This build brief is not approved yet, or its approval is not merged.', approval: null };
+  const files = {
+    [APPROVED]: { bytes: enc('Approved\n'), id: 'b1', status: status({ id: 'b1', documentType: 'Build Brief', status: null }) },
+    [WAITING]: { bytes: enc('Waiting\n'), id: 'b2', status: status({ id: 'b2', documentType: 'Build Brief', status: null }) },
+    [SPEC]: { bytes: enc('Spec\n'), id: 's1', status: status({ id: 's1', documentType: 'Feature Specification', status: 'Audited' }) },
+  };
+  const WORK = [{ id: 'w1', project: 'alpha', type: 'story', display_name: 'Story one', status: 'ready', assignee_user: 'alice', assignee_agent_id: null, priority: 2 }];
+  const answers: Record<string, BuildStart> = { b1: OFFERED, b2: WAITS };
+  const reads = (api: ReturnType<typeof mockApi>, id = 'b1') => api.requests.filter((r) => r.method === 'GET' && r.path === `/api/build-briefs/${id}/start`).length;
+  const start = () => document.querySelector<HTMLElement>('[data-field="start"]');
+  const open = async (ref: string, extra: Parameters<typeof mockApi>[0] = {}, hash = '') => {
+    const api = mockApi({ files, workItems: WORK, buildStart: (id) => answers[id], ...extra });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(ref)}${hash}`);
+    await screen.findByTestId('editor');
+    return { api, user };
+  };
+
+  test('an approved brief shows the list and "Start this build" directly under the document status', async () => {
+    const { api } = await open(APPROVED);
+    const button = await screen.findByRole('button', { name: START_LABEL });
+    const status = screen.getByRole('region', { name: 'Document status' });
+    expect(status.nextElementSibling).toBe(start());
+    expect(start()).toContainElement(button);
+    expect(within(start()!).getByRole('link', { name: 'First Feature' })).toHaveAttribute('href', '#/features?open=f1');
+    expect(reads(api)).toBe(1);
+  });
+
+  test('of an approved brief, a brief that waits and a specification, only the first has the button', async () => {
+    const { user, api } = await open(APPROVED);
+    await screen.findByRole('button', { name: START_LABEL });
+    await showFolders(user);
+    await user.click(screen.getByRole('button', { name: /waiting-brief\.md/ }));
+    expect(await screen.findByText(WAITS.missing!)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: START_LABEL })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /spec\.md/ }));
+    await vi.waitFor(() => expect(docText()).toBe('Spec\n'));
+    await vi.waitFor(() => expect(screen.getByRole('region', { name: 'Document status' }).querySelector('[data-field="status"]')).toHaveTextContent('Audited'));
+    expect(start()).toBeNull();
+    expect(screen.queryByRole('button', { name: START_LABEL })).toBeNull();
+    expect(reads(api, 's1')).toBe(0);
+  });
+
+  test('a document without a record shows no start and reads none', async () => {
+    const { api } = await open(REF, { files: { ...files, [REF]: 'Plain\n' } });
+    expect(screen.queryByRole('region', { name: 'Document status' })).toBeNull();
+    expect(start()).toBeNull();
+    expect(api.requests.some((r) => r.path.startsWith('/api/build-briefs/'))).toBe(false);
+  });
+
+  test('an open confirmation never shows for another brief', async () => {
+    const { user } = await open(APPROVED, { buildStart: () => OFFERED });
+    await user.click(await screen.findByRole('button', { name: START_LABEL }));
+    expect(screen.getByText(TOKENS_TEXT)).toBeInTheDocument();
+    await showFolders(user);
+    await user.click(screen.getByRole('button', { name: /waiting-brief\.md/ }));
+    await vi.waitFor(() => expect(docText()).toBe('Waiting\n'));
+    expect(await screen.findByRole('button', { name: START_LABEL })).toBeInTheDocument();
+    expect(screen.queryByText(TOKENS_TEXT)).toBeNull();
+  });
+
+  test('a set status and a merge read the start again; the open confirmation stays as it was', async () => {
+    const { user, api } = await open(APPROVED);
+    await user.click(await screen.findByRole('button', { name: START_LABEL }));
+    expect(reads(api)).toBe(1);
+    const panel = screen.getByRole('region', { name: 'Document status' });
+    await user.click(within(panel).getByRole('button', { name: 'Set status' }));
+    await vi.waitFor(() => expect(reads(api)).toBe(2));
+    await user.click(within(screen.getByRole('region', { name: 'Merge to main' })).getByRole('button', { name: 'Merge library to main' }));
+    await vi.waitFor(() => expect(reads(api)).toBe(3));
+    expect(screen.getByText(TOKENS_TEXT)).toBeInTheDocument();
+  });
+
+  test('the view becoming active again, when a work item modal over it closes, reads the start again', async () => {
+    const api = mockApi({ files, workItems: WORK, buildStart: (id) => answers[id] });
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(APPROVED)}&item=w1`);
+    const dialog = await screen.findByRole('dialog');
+    await vi.waitFor(() => expect(reads(api)).toBe(1));
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await vi.waitFor(() => expect(reads(api)).toBe(2));
+    expect(await screen.findByRole('button', { name: START_LABEL })).toBeInTheDocument();
+  });
+
+  test('a failed read shows its sentence and no button, and the document stays usable', async () => {
+    const { api, user } = await open(APPROVED, { buildStart: () => ({ status: 500, body: { error: 'boom', message: 'The start cannot be read now.' } }) });
+    expect(await within(await vi.waitFor(() => start()!)).findByText('The start cannot be read now.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: START_LABEL })).toBeNull();
+    caretAt('Approved');
+    typeText('!');
+    await user.click(screen.getByRole('button', { name: 'Save document' }));
+    await vi.waitFor(() => expect(api.lastSave(APPROVED)).toBe('Approved!\n'));
   });
 });

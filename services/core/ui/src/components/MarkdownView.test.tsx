@@ -179,6 +179,23 @@ describe('MarkdownView', () => {
       expect(a.getAttribute('href')).toBe(href);
     });
 
+    test.each([['&section;'], ['&copyright;'], ['&notit;']])('%s, a name that HTML does not define, stays as it is in the address', (name) => {
+      const a = anchor(`[x](https://e.x/?a=1${name})`);
+      expect(a.tagName).toBe('A');
+      expect(a.getAttribute('href')).toBe(`https://e.x/?a=1${name}`);
+    });
+
+    test.each([
+      ['&semi;', 'https://e.x/?a=1;'],
+      ['&amp;', 'https://e.x/?a=1&'],
+      ['&sect;', 'https://e.x/?a=1%C2%A7'],
+      ['&copy;', 'https://e.x/?a=1%C2%A9'],
+    ])('%s, a name that HTML defines, still becomes its character in the address', (name, href) => {
+      const a = anchor(`[x](https://e.x/?a=1${name})`);
+      expect(a.tagName).toBe('A');
+      expect(a.getAttribute('href')).toBe(href);
+    });
+
     test('an escaped ampersand is not read as a character reference', () => {
       const a = anchor('[x](https://e.x/?q=\\&amp;)');
       expect(a.getAttribute('href')).toBe('https://e.x/?q=&amp;');

@@ -145,7 +145,9 @@ def test_req01_the_migration_leaves_every_link_empty_and_changes_no_type_status_
         assert not Artifact.objects.filter(governing_prd__isnull=False).exists()
         assert not ArtifactGoverningPrdChange.objects.exists()
     finally:
-        MigrationExecutor(connection).migrate(after)
+        # Every app, not only artifacts: the way back also took the migrations of other apps that need 0007.
+        last = MigrationExecutor(connection)
+        last.migrate(last.loader.graph.leaf_nodes())
 
 
 # ------------------------------------------------------------------- REQ-02
@@ -398,7 +400,7 @@ def test_req05_a_person_changes_the_link_through_the_library_route_without_a_sta
     assert response.status_code == 200, response.content
     body = response.json()
     assert body['governingPrd'] == str(world.other_prd.id)
-    assert body['status'] is None
+    assert body['status'] == 'Draft'
     last = body['governingPrdHistory'][-1]
     assert (last['previousPrd'], last['newPrd'], last['actor']) == (
         str(world.prd.id), str(world.other_prd.id), 'alice')

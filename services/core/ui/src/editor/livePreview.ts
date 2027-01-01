@@ -74,9 +74,13 @@ const ESCAPE = /\\([!-/:-@[-`{-~])|&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A
 /** The character a named reference such as `amp` stands for, or undefined for a name HTML does not define. */
 function namedReference(name: string): string | undefined {
   // The name is letters and digits only, so the parser can only make text of it; a textarea's content is never markup.
+  // The browser also accepts some old names without their semicolon at the start of a longer name, so `&section;` becomes
+  // `§ion;`. A name that HTML does not define is then decoded only in part, and the value still ends with the semicolon:
+  // such a name is no reference and stays as it is. `semi` is the one name whose character is the semicolon itself.
   const el = document.createElement('textarea');
   el.innerHTML = `&${name};`;
-  return el.value === `&${name};` ? undefined : el.value;
+  if (el.value === `&${name};`) return undefined;
+  return el.value.endsWith(';') && name !== 'semi' ? undefined : el.value;
 }
 
 /**

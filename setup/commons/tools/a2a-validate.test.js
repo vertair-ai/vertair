@@ -820,8 +820,17 @@ const PM_WELL_FORMED = {
     operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide',
     description: 'Question key: k-1', recordTaskDescription: 'Question key: k-1', artifactId: 'artifact-9',
   }),
+  // Decision Status REQ-02: the list of marks. The case above, a record task
+  // without the list, stands for an older message and stays valid.
+  create_person_task_marks: () => pmPayload({
+    operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide',
+    description: 'Question key: k-1', recordTaskDescription: 'Question key: k-1', settlesNothing: [3, 4],
+  }),
   record_decision: () => pmPayload({ operation: 'record_decision', record: { id: 'r-1', question: 'q' } }),
   update_open_decision: () => pmPayload({ operation: 'update_open_decision', close: true }, 'Recorded.'),
+  // Decision Status REQ-04
+  update_open_decision_send_back: () => pmPayload({ operation: 'update_open_decision', sendBack: true }, 'Settles nothing.'),
+  update_open_decision_close_no_send_back: () => pmPayload({ operation: 'update_open_decision', close: true, sendBack: false }, 'Recorded.'),
   create_link: () => pmPayload({ operation: 'create_link', fromWorkItemId: 'check-1', toWorkItemId: 'pass-1', linkType: 'blocks' }),
   // Decision and Approval Types REQ-06
   create_approval: () => pmPayload({
@@ -868,6 +877,13 @@ test('PM Agents: each new operation is refused, naming the field, when its gatew
     [pmPayload({ operation: 'record_decision', record: 'not an object' }), /data\.record must be an object/],
     [pmPayload({ operation: 'update_open_decision' }), /non-empty text Part, the comment, for the "update_open_decision" operation/],
     [pmPayload({ operation: 'update_open_decision', close: 'yes' }, 'x'), /data\.close is present but is not true or false/],
+    // Decision Status REQ-01, REQ-02: the lists the rule refuses.
+    ...[[], [0], [-1], [2.5], [3, 3], ['3'], [true], null, '3,4', Array.from({ length: 21 }, (_, i) => i + 1)].map(list => [
+      pmPayload({ operation: 'create_person_task', assigneeUser: 'u', parentId: 'p', displayName: 'x', description: 'd', recordTaskDescription: 'r', settlesNothing: list }),
+      /data\.settlesNothing is present but is not a list of 1 to 20 different whole numbers above zero/]),
+    // Decision Status REQ-04: both flags.
+    [pmPayload({ operation: 'update_open_decision', sendBack: 'yes' }, 'x'), /data\.sendBack is present but is not true or false/],
+    [pmPayload({ operation: 'update_open_decision', close: true, sendBack: true }, 'x'), /data\.close and sendBack are both true/],
     // Decision and Approval Types REQ-06: each of the five fields is required.
     ...['assigneeUser', 'artifactId', 'displayName', 'allows', 'doesNotAllow'].map(field => {
       const data = {

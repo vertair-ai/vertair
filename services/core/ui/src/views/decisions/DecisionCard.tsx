@@ -12,6 +12,14 @@ import { namedOption, ownAnswer, readOptions, withoutMarkers, type Option } from
 const UNREADABLE = "This decision's options table cannot be read, so it cannot be answered here.";
 const HINT = 'Say what is unclear first, if you can.';
 const OWN_HINT = 'Write your answer in the box first.';
+/** What an answer does, under each option and each send button, before the click (Decision Status REQ-08). */
+const CLOSES = 'Closes the decision';
+const GOES_BACK = 'Goes back to the asker';
+/** The classes of those words. */
+const EFFECT = 'm-0 text-[13px] text-muted-foreground';
+
+/** Whether an answer with option `o` settles nothing: the asker marked it, or it is the Need more info row. */
+const goesBack = (o: Option, decision: Decision) => o.needMoreInfo || (decision.settlesNothing ?? []).includes(o.number);
 
 /** The record task's baseline statuses in which its work is still to come or under way (REQ-07). */
 const WAITING = ['ready', 'assigned', 'in-progress'];
@@ -53,6 +61,7 @@ export function howLong(iso: string): string {
 export function outcomeWords(decision: Decision, options: Option[] | null, closed: boolean): string {
   if (decision.outcome === 'recorded') return 'Recorded';
   if (decision.outcome === 're-presented') return 'Re-presented';
+  if (decision.outcome === 'with-the-asker') return 'With the asker';
   if (decision.outcome === 'open') return closed ? 'Closed without an answer.' : 'Waiting for an answer';
   if (decision.answer === null) return 'The record task has started without an answer';
   const named = namedOption(decision.answer.body, options);
@@ -94,6 +103,9 @@ function Answer({ answer, options }: { answer: NonNullable<Decision['answer']>; 
 function OutcomeDetails({ decision, options, closed, mine }: { decision: Decision; options: Option[] | null; closed: boolean; mine: boolean }) {
   const { outcome, answer, recordTask, record, rePresentedBy } = decision;
   const taken = outcome === 'answer-taken';
+  const back = outcome === 'with-the-asker';
+  // The task that reads a returned answer has stopped (Decision Status REQ-09).
+  const backStopped = back && !WAITING.includes(recordTask.status) && recordTask.status !== 'done';
   const stopped = taken && !WAITING.includes(recordTask.status) && recordTask.status !== 'done';
   const named = answer === null ? null : namedOption(answer.body, options);
   // An own answer is answered; only an answer that names no option, or Need more info, brings the question back.
@@ -106,6 +118,8 @@ function OutcomeDetails({ decision, options, closed, mine }: { decision: Decisio
       {closed && answer !== null && record === null && <p className="m-0">This decision is closed.</p>}
       {taken && putAgain && recordTask.status === 'done' && <p className="m-0">Whoever asked will put the decision again.</p>}
       {stopped && answer !== null && <p className="m-0">Your answer is kept</p>}
+      {back && <p className="m-0">The asker will put the decision again.</p>}
+      {backStopped && <p className="m-0">The task that reads your answer has stopped</p>}
       {record !== null && (
         <div data-field="record">
           <p className="m-0 whitespace-pre-wrap break-words">
@@ -121,12 +135,12 @@ function OutcomeDetails({ decision, options, closed, mine }: { decision: Decisio
           Record task: <span data-field="record-status">{recordTask.status}</span>, for {howLong(recordTask.statusSince)}
         </p>
       )}
-      {(stopped || (taken && answer === null)) && (
+      {(stopped || backStopped || (taken && answer === null)) && (
         <a href={itemHref(recordTask.id)} className="self-start text-primary">
           Open the record task
         </a>
       )}
-      {outcome === 're-presented' && rePresentedBy !== null && (
+      {rePresentedBy !== null && (
         <a href={itemHref(rePresentedBy)} className="self-start text-primary">
           Open the newer decision
         </a>
@@ -164,6 +178,8 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
   const pressed = useRef<HTMLButtonElement | null>(null);
   const hint = useId();
   const ownHint = useId();
+  // The ids of the words under each option (`${effect}-<number>`), under "Other", and under each send button.
+  const effect = useId();
   const { id } = item;
 
   const read = useCallback(async (): Promise<Decision | null> => {
@@ -332,7 +348,7 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
                   type="button"
                   data-option={o.number}
                   disabled={stopped}
-                  aria-describedby={o.needMoreInfo ? hint : undefined}
+                  aria-describedby={o.needMoreInfo ? `${effect}-${o.number} ${hint}` : `${effect}-${o.number}`}
                   onClick={(e) => void answer({ option: o.number, reason }, e.currentTarget)}
                   className={CONTROL}
                 >
@@ -341,6 +357,9 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
                     {o.whatHappens}
                   </span>
                 </button>
+                <p id={`${effect}-${o.number}`} data-field="effect" className={`${EFFECT} mt-1`}>
+                  {goesBack(o, decision) ? GOES_BACK : CLOSES}
+                </p>
                 {o.needMoreInfo && (
                   <p id={hint} className="m-0 mt-1 text-[13px] text-muted-foreground">
                     {HINT}
@@ -351,13 +370,22 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
                     {box(o.needMoreInfo ? 'What is unclear' : `Your reason for option ${o.number}`)}
                     {/* No data-option: the option rows are counted by that attribute. */}
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" disabled={stopped} onClick={(e) => void answer({ option: o.number, reason }, e.currentTarget)} className={SEND}>
+                      <button
+                        type="button"
+                        disabled={stopped}
+                        aria-describedby={`${effect}-send`}
+                        onClick={(e) => void answer({ option: o.number, reason }, e.currentTarget)}
+                        className={SEND}
+                      >
                         {o.needMoreInfo ? 'Send Need more info with this text' : `Send option ${o.number} with this reason`}
                       </button>
                       <button type="button" disabled={stopped} onClick={cancel} className={CLOSE}>
                         Cancel
                       </button>
                     </div>
+                    <p id={`${effect}-send`} data-field="effect" className={`${EFFECT} -mt-1`}>
+                      {goesBack(o, decision) ? GOES_BACK : CLOSES}
+                    </p>
                   </div>
                 ) : (
                   <button
@@ -380,11 +408,15 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
             type="button"
             aria-expanded={place === 'own'}
             disabled={stopped}
+            aria-describedby={`${effect}-own`}
             onClick={() => (place === 'own' ? field.current?.focus() : move('own'))}
             className={`${CONTROL} self-start`}
           >
             Other
           </button>
+          <p id={`${effect}-own`} data-field="effect" className={`${EFFECT} -mt-2`}>
+            {CLOSES}
+          </p>
           {place === 'own' && (
             <div className="flex flex-col gap-2">
               {box('Your answer')}
@@ -394,7 +426,7 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
                   type="button"
                   data-own-answer=""
                   disabled={stopped || blank}
-                  aria-describedby={blank ? ownHint : undefined}
+                  aria-describedby={blank ? `${effect}-submit ${ownHint}` : `${effect}-submit`}
                   onClick={(e) => void answer({ own: reason }, e.currentTarget)}
                   className={SEND}
                 >
@@ -404,6 +436,9 @@ export function DecisionCard({ item, username, version, onRefresh, onAnswered }:
                   Cancel
                 </button>
               </div>
+              <p id={`${effect}-submit`} data-field="effect" className={`${EFFECT} -mt-1`}>
+                {CLOSES}
+              </p>
               {blank && (
                 <p id={ownHint} className="m-0 -mt-1 text-[13px] text-muted-foreground">
                   {OWN_HINT}

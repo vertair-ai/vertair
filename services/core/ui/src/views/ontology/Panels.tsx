@@ -1,8 +1,9 @@
 // The panel a selected node or edge opens (Ontology View REQ-05): its IRI, its class or property, its label, its
-// category and its source references. A node's panel also offers the next hop and the node's assertions (REQ-07).
+// category and its source references; a class or property name links to its entry on the lookup page. A node's panel also offers the next hop and the node's assertions (REQ-07).
 import { useEffect, useState, type ReactNode } from 'react';
 import { GateError } from '../../platform/api';
 import { semanticsRefusal, type Profile, type QueryAnswer } from '../../platform/semantics';
+import { formatRoute } from '../../route';
 import { AssertionPanel } from './AssertionPanel';
 import { nodeName } from './GraphCanvas';
 import { CATEGORY_NAMES, categoryOf, nextOffset, type Graph, type GraphEdge } from './graph';
@@ -53,6 +54,15 @@ const categoryText = (entries: Entry[]) => {
   return categories.length === 0 ? 'None' : categories.map((c) => CATEGORY_NAMES[categoryOf(c)]).join(', ');
 };
 
+/** A class or property name, linked to its entry on the lookup page by the prefixed name that finds it there (REQ-05). */
+function TermLink({ profile, iri, children }: { profile: Profile | null; iri: string; children?: ReactNode }) {
+  return (
+    <a href={formatRoute({ view: 'graph', q: compact(iri) })} className="text-primary underline">
+      {children ?? termLabel(profile, iri)}
+    </a>
+  );
+}
+
 function Field({ name, children }: { name: string; children: ReactNode }) {
   return (
     <div className="mb-2">
@@ -90,7 +100,16 @@ export function NodePanel({ iri, graph, profile, documents, run, onExpand, onCha
           <code data-field="iri">{iri}</code>
         </Field>
         <Field name="Class">
-          <span data-field="class">{node === undefined || node.types.length === 0 ? 'None declared' : node.types.map((t) => `${termLabel(profile, t)} (${compact(t)})`).join(', ')}</span>
+          <span data-field="class">
+            {node === undefined || node.types.length === 0
+              ? 'None declared'
+              : node.types.map((t, i) => (
+                  <span key={t}>
+                    {i > 0 && ', '}
+                    <TermLink profile={profile} iri={t}>{`${termLabel(profile, t)} (${compact(t)})`}</TermLink>
+                  </span>
+                ))}
+          </span>
         </Field>
         <Field name="Label">
           <span data-field="label">{node?.label ?? 'None'}</span>
@@ -153,7 +172,9 @@ export function EdgePanel({ edge, graph, profile, documents, run, onSelectNode }
           <code data-field="iri">{edge.property}</code>
         </Field>
         <Field name="Label">
-          <span data-field="label">{termLabel(profile, edge.property)}</span>
+          <span data-field="label">
+            <TermLink profile={profile} iri={edge.property} />
+          </span>
         </Field>
         <Field name="From">{end(edge.subject)}</Field>
         <Field name="To">{end(edge.object)}</Field>

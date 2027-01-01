@@ -44,7 +44,8 @@ test('the document is one continuous editor: no append area, no per-block field'
   await openDoc(user);
   expect(screen.getAllByTestId('editor')).toHaveLength(1);
   expect(screen.queryByTestId('append-area')).toBeNull();
-  expect(document.querySelector('textarea')).toBeNull();
+  // The chat's message box stands below the tree; the document itself has no text field.
+  expect([...document.querySelectorAll('textarea')].filter((t) => t.closest('section[aria-label="Chat"]') === null)).toEqual([]);
   expect(docText()).toBe(ORIGINAL);
 });
 

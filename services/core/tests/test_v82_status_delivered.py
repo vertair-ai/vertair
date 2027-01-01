@@ -19,7 +19,7 @@ import pytest
 from artifacts.models import Artifact
 from tests.artifacts_support import admin_client
 from tests.test_library_access_support import AGENT, OTHER_AGENT, issue, library_env, record, status_call  # noqa: F401
-from tests.test_definition_work_tracking_status import new_doc, library_set
+from tests.test_definition_work_tracking_status import history as history_rows, library_set, new_doc
 from tests.test_library_app_support import person
 from workitems import project_config, store
 from workitems.models import WorkItem
@@ -93,7 +93,7 @@ def test_a_feature_with_one_open_story_is_refused_naming_it_and_delivered_once_a
     assert (refused.status_code, refused.json()['error']) == (409, NOT_MET)
     assert str(open_story) in refused.json()['message']
     assert str(finished) not in refused.json()['message']
-    assert record(feature.id)['status'] is None and history(feature) == []
+    assert record(feature.id)['status'] == 'Draft' and history_rows(feature) == [(None, 'Draft', feature.uploaded_by)]
 
     done(open_story)
     accepted = deliver(feature, agent.token, task=task, basis=[feature])
@@ -128,7 +128,7 @@ def test_a_prd_whose_second_feature_has_an_open_story_is_refused_and_one_with_no
     none_linked = deliver(prd, agent.token, task=task, basis=[one, three])
     assert (none_linked.status_code, none_linked.json()['error']) == (409, NOT_MET)
     assert str(three.pk) in none_linked.json()['message']
-    assert record(prd.id)['status'] is None
+    assert record(prd.id)['status'] == 'Draft'
 
 
 def test_a_cancelled_story_is_not_done(agent):
@@ -154,7 +154,7 @@ def test_a_call_without_a_task_id_from_an_agent_is_403_and_writes_nothing(agent)
     story(feature, finished=True)
     refused = deliver(feature, agent.token, basis=[feature])
     assert (refused.status_code, refused.json()['error']) == (403, NOT_SETTABLE)
-    assert record(feature.id)['status'] is None and history(feature) == []
+    assert record(feature.id)['status'] == 'Draft' and history_rows(feature) == [(None, 'Draft', feature.uploaded_by)]
 
 
 @pytest.mark.parametrize('case', ['unknown', 'not-a-check-task', 'other-agent', 'unassigned'])
@@ -169,7 +169,7 @@ def test_a_task_that_is_not_the_calling_agent_s_delivery_check_is_403(agent, cas
     }[case]
     refused = deliver(feature, agent.token, task=task, basis=[feature])
     assert (refused.status_code, refused.json()['error']) == (403, NOT_SETTABLE)
-    assert record(feature.id)['status'] is None
+    assert record(feature.id)['status'] == 'Draft'
 
 
 def test_a_link_of_another_type_does_not_make_a_delivery_check_task(agent):
@@ -192,7 +192,7 @@ def test_a_missing_or_empty_basis_is_a_400_not_a_vacuous_pass(agent):
     for kwargs in ({}, {'basis': []}):
         refused = deliver(feature, agent.token, task=task, **kwargs)
         assert refused.status_code == 400, refused.content
-    assert record(feature.id)['status'] is None
+    assert record(feature.id)['status'] == 'Draft'
 
 
 @pytest.mark.parametrize('extra', [{'taskId': 'nope'}, {'taskId': 5}, {'basis': 'x'}, {'basis': ['nope']},
@@ -224,7 +224,7 @@ def test_a_person_stays_refused_with_or_without_a_task_and_basis(agent):
 
     for response in (admin, library):
         assert (response.status_code, response.json()['error']) == (403, NOT_SETTABLE), response.content
-    assert record(feature.id)['status'] is None and history(feature) == []
+    assert record(feature.id)['status'] == 'Draft' and history_rows(feature) == [(None, 'Draft', feature.uploaded_by)]
 
 
 def test_a_person_cannot_use_the_agents_task_to_deliver_by_naming_the_agent(agent):
@@ -290,7 +290,7 @@ def test_the_refusal_is_in_the_status_call_s_transaction_so_a_failed_history_ins
     with pytest.raises(RuntimeError):
         deliver(feature, agent.token, task=task, basis=[feature])
     monkeypatch.undo()
-    assert Artifact.objects.get(pk=feature.pk).status is None
+    assert Artifact.objects.get(pk=feature.pk).status == 'Draft'
 
 
 # ------------------------------------------------ Story Foundry REQ-14

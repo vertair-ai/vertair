@@ -2,8 +2,9 @@
 // names a Feature Specification's governing PRD (Governing PRD Link REQ-08)
 // and edits a draft a person sent back (New PRD REQ-07), and the Adjudicating
 // Agent records a relayed answer and an outside session's decision (Decision
-// Card REQ-11) and finds the requester when no version item is above (New PRD
-// REQ-07). The Drafting Agent also merges features (Reshape Features REQ-04,
+// Card REQ-11), finds the requester when no version item is above (New PRD
+// REQ-07), and marks and sends back an answer that settles nothing (Decision
+// Status REQ-02, REQ-04). The Drafting Agent also merges features (Reshape Features REQ-04,
 // REQ-13). A test reads the section the agent follows for that step, so
 // a rule in the wrong place fails.
 
@@ -61,12 +62,43 @@ test('adjudicating: an outside session\'s decision is recorded and closed with n
   assert.match(step.slice(outside), /Report `completed`/);
 });
 
-test('adjudicating: an outside session\'s decision answered Need more info stays open, with no record and no new decision (Decision Card REQ-11)', () => {
+test('adjudicating: an open decision names the options that settle nothing (Decision Status REQ-02)', () => {
+  const step = part(ADJUDICATING, '### 6. Create the open decision and its record task', '## The Decision Block');
+  assert.match(step, /`--settles-nothing`: the numbers of the options that settle nothing, with commas between them\. Name the `Need more info` row, and every other option after which the same question is still open, such as "Approve nothing yet"/);
+});
+
+test('adjudicating: a decision already at needs-clarification gets no record, whatever its answer names (Decision Status REQ-04)', () => {
+  const step = part(ADJUDICATING, '### 1. Find the answer', '### 2a.');
+  assert.match(step, /shows the open decision at `needs-clarification`, .* Follow \[2b\]\(#2b-need-more-info-or-no-option-send-back-and-put-again\) whatever option the answer names, and write no record/);
+});
+
+test('adjudicating: an answer that settles nothing sends the decision back first, an outside session\'s too (Decision Status REQ-04)', () => {
   const step = part(ADJUDICATING, '### 2b.', '1. Re-read your sources.');
   assert.match(step, /or naming no option, is `Need more info`: no record is written/);
-  assert.match(step, /`Put by outside session:` line, create no new open decision either/);
-  assert.match(step, /`update-open-decision` with no `--close`, whose `--text` says that the answer was `Need more info` and that whoever asked will put the decision again/);
-  assert.match(step, /The decision stays open\. Report `completed`, and skip the steps below/);
+  const [back, outside] = ['Before anything else, and for every decision, send the decision back to the asker: `update-open-decision --send-back true`', 'create no new open decision'].map(s => step.indexOf(s));
+  assert.ok(back !== -1 && back < outside, 'the decision is sent back before the two cases part');
+  assert.match(step, /whose `--text` says what the answer was/);
+  assert.match(step, /Do this also for a decision with a `Put by outside session:` line, and also when you need another fact/);
+  assert.match(step, /whoever asked puts it again\. Report `completed`, and skip the steps below/);
+});
+
+test('adjudicating: an agent\'s question is put again and Core cancels the earlier decision (Decision Status REQ-04)', () => {
+  const step = part(ADJUDICATING, '1. Re-read your sources.', '### 2c.');
+  assert.match(step, /then the line `Re-presents: <earlier open decision id>`/);
+  assert.match(step, /Core cancels the earlier decision/);
+  assert.doesNotMatch(step, /stays open for a person to close/);
+  assert.doesNotMatch(step, /`update-open-decision/);
+});
+
+test('adjudicating: a question inside an own answer becomes a new decision after the record and the close (Decision Status REQ-04)', () => {
+  const step = part(ADJUDICATING, '**An own answer that also holds a question.**', 'You MUST NOT change the own answer');
+  assert.match(step, /Record the answer and close the open decision first/);
+  assert.match(step, /`Put by outside session:` line, whoever asked puts it\. Create nothing for it/);
+  assert.match(step, /put a new open decision for the question, .* without a `Re-presents:` line/);
+  assert.match(step, /It needs a new question key/);
+  assert.match(step, /with `<open decision id>:question` as its argument, so a redispatch gets the same key/);
+  const kinds = part(ADJUDICATING, '## Creating Nothing Twice', '## Reading Back');
+  assert.match(kinds, /From a record task whose own answer held a question: its first line is the new question key of \[2c\]\([^)]*\), and it has no `Re-presents:` line/);
 });
 
 test('adjudicating: an own answer is never read as an option (Decision Card REQ-14)', () => {

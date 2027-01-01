@@ -101,7 +101,7 @@ def test_a_delivered_work_item_reaches_in_review_in_local_mode_and_blocks_a_rele
     assert comment.source_message_id == f'gw-20:{item_id}'
 
     release_id = make_item(item_type='release', display_name='A release')
-    store.transition_status(release_id, 'in-progress', actor='a-person')
+    store.transition_status(release_id, 'in-progress', actor='a-person', origin=write_gate.Origins.EXTERNAL_API)
     assert cut(release_id, {**contained_pull_request(231), 'url': PR_URL}) == {'decision': 'refused'}
     assert store.get_work_item(release_id).status == 'proposed'
 

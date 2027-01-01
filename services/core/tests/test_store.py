@@ -277,7 +277,7 @@ def test_a_release_request_is_proposed_to_in_progress_and_publishes_requested(cl
     """release-mode-parity.md REQ-09/REQ-10: a local Release's request is
     the move `proposed` -> `in-progress`, and it publishes `requested`."""
     release_id = _make_release(clean_db)
-    item = store.transition_status(release_id, 'in-progress', actor='tester')
+    item = store.transition_status(release_id, 'in-progress', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
     assert item.status == 'in-progress'
 
     events = outbox_events_for(release_id)
@@ -292,7 +292,7 @@ def test_a_local_release_moved_straight_to_in_review_publishes_nothing(clean_db)
     """REQ-10: "`requested` on `proposed` -> `in-progress` only" — a move to
     `in-review` is the candidate's, and publishes nothing."""
     release_id = _make_release(clean_db)
-    store.transition_status(release_id, 'in-review', actor='tester')
+    store.transition_status(release_id, 'in-review', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
 
     assert not any(e.event_type == store.RELEASE_EVENT_TYPE for e in outbox_events_for(release_id))
 
@@ -325,17 +325,17 @@ def test_release_request_ignores_other_releases_in_review(clean_db):
     count as outstanding beta-queue work — the Jira-mode-mirrored
     query explicitly excludes `issuetype != Release`."""
     other_release = _make_release(clean_db)
-    store.transition_status(other_release, 'in-review', actor='tester')
+    store.transition_status(other_release, 'in-review', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
 
     release_id = _make_release(clean_db)
-    item = store.transition_status(release_id, 'in-progress', actor='tester')
+    item = store.transition_status(release_id, 'in-progress', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
     assert item.status == 'in-progress'
 
 
 def test_release_done_req05_publishes_release_event_kind_done(clean_db):
     release_id = _make_release(clean_db)
-    store.transition_status(release_id, 'in-progress', actor='tester')
-    store.transition_status(release_id, 'in-review', actor='tester')
+    store.transition_status(release_id, 'in-progress', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
+    store.transition_status(release_id, 'in-review', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
     WorkItemReleaseDetail.objects.create(work_item_id=release_id, candidate_sha='c' * 40,
                                          contents={'candidateSha': 'c' * 40})
     approve_as(release_id)
@@ -347,8 +347,8 @@ def test_release_done_req05_publishes_release_event_kind_done(clean_db):
 
 def test_release_abandoned_req06_publishes_release_event_kind_abandoned(clean_db):
     release_id = _make_release(clean_db)
-    store.transition_status(release_id, 'in-progress', actor='tester')
-    item = store.transition_status(release_id, 'cancelled', actor='tester')
+    store.transition_status(release_id, 'in-progress', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
+    item = store.transition_status(release_id, 'cancelled', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
     assert item.status == 'cancelled'
 
     kinds = [e.payload['kind'] for e in outbox_events_for(release_id) if e.event_type == store.RELEASE_EVENT_TYPE]
@@ -357,7 +357,7 @@ def test_release_abandoned_req06_publishes_release_event_kind_abandoned(clean_db
 
 def test_record_release_candidate_req04_writeback_is_write_once_per_candidate(clean_db):
     release_id = _make_release(clean_db)
-    store.transition_status(release_id, 'in-progress', actor='tester')
+    store.transition_status(release_id, 'in-progress', actor='tester', origin=write_gate.Origins.EXTERNAL_API)
     # The candidate that the cut recorded (test_release_cut.py).
     WorkItemReleaseDetail.objects.create(work_item_id=release_id, candidate_sha='abc123')
 

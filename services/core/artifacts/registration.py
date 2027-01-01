@@ -37,7 +37,7 @@ from django.utils import timezone
 
 from . import events, storage
 from .models import (SOURCE_AGENT, UNSET, Artifact, DocumentType, MetadataRefused, check_governing_prd,
-                     lock_records, record_governing_prd)
+                     lock_records, record_governing_prd, start_as_draft)
 
 
 class RegistrationRefused(Exception):
@@ -173,6 +173,9 @@ def register_incoming(*, agent_id: str, session_id: str, incoming_path: str, ori
                 )
                 if prd is not None:
                     record_governing_prd(artifact, previous=None, new=prd, actor=artifact.uploaded_by, changed_at=now)
+                # Documents by Status REQ-04: Core's own step, so an agent
+                # without the status scope still gets Draft as the creator.
+                start_as_draft(artifact, actor=artifact.uploaded_by, changed_at=now)
                 events.record_upload(artifact, created=True)
         except BaseException:
             put_back()

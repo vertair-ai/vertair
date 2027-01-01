@@ -34,6 +34,11 @@ describe('canMarkDone: the one reading that the card and the list share', () => 
     ['an answer that names no option', answered('x', 'Whatever is cheaper')],
     ['another person', answered('b', '2'), 'bob'],
     ['a closed decision', answered('c', '2', 'done', { status: 'done' }), 'alice', true],
+    // Decision Status REQ-09: a decision that went back, before every other rule, a record or a newer decision included.
+    ['a decision with the asker', answered('w', '3', 'ready', { status: 'needs-clarification', outcome: 'with-the-asker', settlesNothing: [3, 4] })],
+    ['a decision with the asker that has a record', answered('w', '2', 'done', { outcome: 'with-the-asker', record: RECORD })],
+    ['a decision with the asker that is put again', answered('w', '2', 'done', { outcome: 'with-the-asker', rePresentedBy: 'x' })],
+    ['a decision with the asker and an own answer', answered('w', 'Own answer: later', 'ready', { outcome: 'with-the-asker' })],
   ];
   it.each(absent)('withholds the control for %s', (_, d, user = 'alice', closed = false) => expect(canMarkDone(d, user, closed)).toBe(false));
 
@@ -171,5 +176,24 @@ describe('REQ-06: the card offers "Mark done"', () => {
     await within(slot).findByRole('alert');
     await waitFor(() => expect(markDone()).toBeEnabled());
     expect(other()).toHaveFocus();
+  });
+});
+
+describe('Decision Status REQ-09: no "Mark done" for a decision that went back', () => {
+  it('withdraws the control once a marked option is sent', async () => {
+    const { user } = setup(decision('d1', { settlesNothing: [3, 4] }));
+    await card();
+    await user.click(document.querySelector<HTMLButtonElement>('[data-option="3"]')!);
+    await waitFor(() => expect(outcome()).toHaveTextContent('With the asker'));
+    expect(markDone()).toBeNull();
+  });
+
+  it("the mock refuses its close as Core does, with 409 WITH_THE_ASKER", async () => {
+    const api = mockApi();
+    const core = mockDecisions(api, [answered('w1', '3', 'ready', { status: 'needs-clarification', outcome: 'with-the-asker', settlesNothing: [3, 4] })]);
+    const res = await fetch('/api/decisions/w1/done', { method: 'POST', headers: { 'X-CSRFToken': 't', 'Content-Type': 'application/json' }, body: '{}' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'WITH_THE_ASKER', message: 'This decision went back to the asker, so it cannot be marked done.' });
+    expect(core.closes).toEqual([{ id: 'w1', body: {} }]);
   });
 });

@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type FormEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type FormEvent } from 'react';
+import { useReportOpen } from '../chat/openThing';
+import { CHAT_SPACE } from '../chat/space';
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { announceWorkItem, parkedOf, postComment, readWorkItem, type TokenTotal, type WorkItem, type WorkItemComment, type WorkItemDetail } from '../platform/workItems';
@@ -13,7 +15,7 @@ import { MarkdownView } from './MarkdownView';
 import { sidewaysScroll } from './ui/sidewaysScroll';
 import { useSendFocus } from './useSendFocus';
 
-/** Everything the modal can focus, for the Tab trap. */
+/** Everything the modal can focus, for the Tab rule while the focus is on the page's body. */
 export const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export const button = 'h-8 rounded-control border border-border bg-transparent px-3 text-[13px] font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
@@ -293,12 +295,13 @@ export function WorkItemModal({
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  // The trap above is the dialog's own, so it does not run while the focus is on the page's body: after a control left the page,
-  // or was disabled while its request ran. Tab then goes to the dialog's first control, and Shift+Tab to its last one, never to
-  // the page behind.
+  // While the focus is on the page's body, after a control left the page or was disabled while its request ran, the browser
+  // would start Tab from the top of the page. Tab then goes to the dialog's first control, and Shift+Tab to its last one, never
+  // to the page behind. It does nothing while the modal stands inside an inert element: it is not the layer in use then.
   useEffect(() => {
     const onTab = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'Tab' || dialog.current === null || document.activeElement !== document.body) return;
+      if (dialog.current.closest('[inert]') !== null) return;
       const items = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
       e.preventDefault();
       const target = items.length === 0 ? dialog.current : e.shiftKey ? items[items.length - 1] : items[0];
@@ -307,23 +310,6 @@ export function WorkItemModal({
     document.addEventListener('keydown', onTab);
     return () => document.removeEventListener('keydown', onTab);
   }, []);
-
-  // Tab stays inside the dialog, as the view behind is inert while it is open.
-  const trap = (e: KeyboardEvent) => {
-    if (e.key !== 'Tab' || dialog.current === null) return;
-    const items = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    if (items.length === 0) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    const at = document.activeElement;
-    if (e.shiftKey && (at === first || at === dialog.current)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && at === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
 
   /**
    * Shows Core's answer to an accepted write of the record's controls, and tells the view behind (Act REQ-08). `version` rises too, so
@@ -347,17 +333,17 @@ export function WorkItemModal({
 
   const item = read.state === 'ok' ? read.item : null;
   const title = read.state === 'missing' ? 'No such work item' : (item?.display_name ?? 'Work item');
+  // The chat's page reference (Chat on every page, REQ-07): the item once it is loaded; a missing, failed or loading one has no title.
+  useReportOpen('work-item', item === null ? null : { kind: 'work-item', id: item.id, title: item.display_name, type: item.type });
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-foreground/30 p-2 sm:p-6">
       <div
         ref={dialog}
         role="dialog"
-        aria-modal="true"
         aria-labelledby="work-item-title"
         tabIndex={-1}
-        onKeyDown={trap}
-        className={`flex max-h-full w-full ${item !== null && item.decision !== null ? 'max-w-[960px]' : 'max-w-[760px]'} flex-col gap-4 overflow-y-auto rounded-container border border-border bg-surface p-4 outline-none [box-shadow:var(--shadow-dialog)] sm:p-5`}
+        className={`flex max-h-full w-full ${item !== null && item.decision !== null ? 'max-w-[960px]' : 'max-w-[760px]'} flex-col gap-4 overflow-y-auto rounded-container border border-border bg-surface px-4 pt-4 outline-none [box-shadow:var(--shadow-dialog)] sm:px-5 sm:pt-5 ${CHAT_SPACE}`}
       >
         <div className="flex items-start justify-between gap-4">
           <h2 id="work-item-title" className="score-title m-0 min-w-0 break-words">

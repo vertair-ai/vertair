@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useState } from 'react';
 import { ChevronRight, File, Folder, FolderOpen } from 'lucide-react';
 import type { Listing, TreeEntry } from '../platform/library';
+import { CHAT_SPACE } from '../chat/space';
 
 /** The folder the document view opens on, expanded and selected (UI Core Views REQ-09). */
 const START_FOLDER = 'strategy';
@@ -152,7 +153,8 @@ export function FolderSidebar({ listing, currentRef, onOpenFile }: { listing: Li
   const state: TreeState = { expanded, selected, currentRef, toggle, onOpenFile };
 
   return (
-    <nav aria-label="Documents" className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+    // The tree ends with the space under the Chat button, which the tray of a phone reaches (REQ-01).
+    <nav aria-label="Documents" className={`min-h-0 flex-1 overflow-y-auto px-4 py-3 ${CHAT_SPACE}`}>
       {listing.git.map(({ repo, tree }) => (
         <section key={repo} className="mb-4">
           <SectionHeader

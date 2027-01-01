@@ -5,6 +5,8 @@
 // runs its stand-in tool (stub-tool.js) through the runner exactly as a real
 // adapter runs its tool: as library-chat, through the launcher, one
 // subprocess per turn. Selected by configuration (VERTAIR_CHAT_ADAPTER=stub).
+// The chat agent's instructions (REQ-10) are the tool's last argument, at
+// every turn.
 
 const path = require('node:path');
 const { createTurnSession } = require('../turn-session');
@@ -13,13 +15,14 @@ const TOOL = path.join(__dirname, 'stub-tool.js');
 const TRANSCRIPT = path.join(__dirname, 'stub-transcript.json');
 const TYPES = new Set(['text', 'tool_use', 'turn_end', 'error']);
 
-function create(runner) {
+function create(runner, { instructions } = {}) {
+  if (typeof instructions !== 'string' || !instructions.trim()) throw new Error('the chat agent\'s instructions are required');
   return createTurnSession({
     runner,
     tool: {
       command: process.execPath,
       begin() {},
-      args: () => [TOOL, TRANSCRIPT],
+      args: () => [TOOL, TRANSCRIPT, instructions],
       parser: () => (line) => {
         try {
           const event = JSON.parse(line);

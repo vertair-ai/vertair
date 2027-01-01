@@ -12,6 +12,18 @@ Who is calling the library API — Agent Document Access REQ-11, REQ-12.
 - **A chat session's token** (class ``chat``, Chat Panel REQ-05) is an
   agent's token whose actor is ``library-chat:<sessionId>``, the session id
   taken from the chat session's record in Redis, never from the call.
+- **A chat's read** (Chat on Every Page REQ-09): a chat's token may also
+  read as the chat's person, but only a ``GET`` (not ``HEAD`` or
+  ``OPTIONS``) to a view that names ``read_scope``, and only while the
+  credential is of the class ``chat`` and carries that scope. The person is
+  the account the chat's record names by ``userId``; on every such read
+  Core loads it afresh and answers 403 when the record names none, or the
+  account is gone, not active, or lacks ``PERSON_PERMISSION``. Nothing
+  falls back to another user, and no result is kept. The caller's ``user``
+  is then that person, whose eyes the answer has; its ``username`` stays
+  empty and its ``actor()`` still names the chat. Every other call with a
+  chat's token is an agent's, as above. A chat that has ended has no live
+  credential, so its token gets 401 before any of this is looked at.
 
 With neither, the answer is 401 and a pointer to Core's login page; a
 session user without the permission gets 403.
@@ -30,13 +42,15 @@ import re
 import secrets
 from dataclasses import dataclass
 
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.http import JsonResponse
 from django.middleware.csrf import CsrfViewMiddleware
 from django.urls import reverse
 from django.utils import timezone
 
 from artifacts import credentials
-from artifacts.models import LibraryCredential
+from artifacts.models import CREDENTIAL_CLASS_CHAT, LibraryCredential
 from workitems.models import ProjectToken
 
 PERSON_PERMISSION = 'artifacts.change_artifact'
@@ -45,8 +59,18 @@ SAFE_METHODS = ('GET', 'HEAD', 'OPTIONS')
 
 @dataclass
 class Caller:
+    """Who is calling. ``username`` is a person's own session's, and empty
+    for a credential. ``user`` is the Django user whose eyes the answer has:
+    ``request.user`` for a person, the chat's person for a chat's read, and
+    None for any other credential."""
     username: str | None = None
     credential: LibraryCredential | None = None
+    user: object | None = None
+
+    @property
+    def reader_name(self) -> str | None:
+        """The username of ``user``, or None when there is none."""
+        return self.user.get_username() if self.user is not None else None
 
     @property
     def chat_session(self) -> dict | None:
@@ -66,10 +90,35 @@ def login_url() -> str:
     return reverse('account_login')
 
 
-def authenticate(request, *, agent_scope: str | None = None) -> tuple[Caller | None, JsonResponse | None]:
-    """The caller, or the refusal to answer with."""
+def _chat_reader(credential: LibraryCredential) -> tuple[Caller | None, JsonResponse | None]:
+    """A chat's read: the caller with the chat's person as its ``user``, or
+    the 403. The account is loaded and checked on every call."""
+    record = getattr(credential, 'chat_session', None) or {}
+    user_id = record.get('userId')
+    if not user_id:
+        return None, JsonResponse({'error': 'this chat\'s record names no person'}, status=403)
+    try:
+        user = get_user_model().objects.filter(pk=user_id).first()
+    except (ValueError, TypeError, ValidationError):
+        user = None
+    if user is None or not user.is_active:
+        return None, JsonResponse({'error': 'this chat\'s person is gone or not active'}, status=403)
+    if not user.has_perm(PERSON_PERMISSION):
+        return None, JsonResponse({'error': f'this chat\'s person lacks the {PERSON_PERMISSION} permission'},
+                                  status=403)
+    return Caller(credential=credential, user=user), None
+
+
+def authenticate(request, *, agent_scope: str | None = None,
+                 read_scope: str | None = None) -> tuple[Caller | None, JsonResponse | None]:
+    """The caller, or the refusal to answer with. ``read_scope`` admits a
+    chat's ``GET`` as its person (see the head of this module); every other
+    credential's call takes the ``agent_scope`` path."""
     credential = credentials.authenticate(request)
     if credential is not None:
+        if (read_scope is not None and request.method == 'GET'
+                and credential.credential_class == CREDENTIAL_CLASS_CHAT and read_scope in credential.scopes):
+            return _chat_reader(credential)
         if agent_scope is None:
             return None, JsonResponse({'error': 'an agent token cannot call this; it needs a person\'s session'},
                                       status=403)
@@ -85,7 +134,7 @@ def authenticate(request, *, agent_scope: str | None = None) -> tuple[Caller | N
         refusal = CsrfViewMiddleware(lambda _request: None).process_view(request, None, (), {})
         if refusal is not None:
             return None, refusal
-    return Caller(username=user.get_username()), None
+    return Caller(username=user.get_username(), user=user), None
 
 
 # ---------------------------------------------------------------------------

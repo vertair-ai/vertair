@@ -53,18 +53,21 @@ def test_issue_with_an_unknown_class_is_refused(library_env):
     assert LibraryCredential.objects.count() == 0
 
 
-def test_the_chat_class_is_accepted_with_merge_and_status_only(library_env):
+def test_the_chat_class_is_accepted_with_merge_read_and_status_only(library_env):
     """v9.2 Chat Panel REQ-05: ``chat`` is a known class, the database's
-    ``ck_library_credential_class`` admits it, and it carries ``merge`` and
-    ``status`` only. It is not checked against the agents catalog."""
+    ``ck_library_credential_class`` admits it, and it carries ``merge``,
+    ``read`` (Chat on Every Page REQ-09) and ``status`` only. It is not
+    checked against the agents catalog."""
     from artifacts.credentials import issue as issue_credential
 
     credential, _token = issue_credential('chat', 'library-chat')
 
     row = LibraryCredential.objects.get(pk=credential.id)
-    assert (row.credential_class, row.name, sorted(row.scopes)) == ('chat', 'library-chat', ['merge', 'status'])
+    assert (row.credential_class, row.name, sorted(row.scopes)) == (
+        'chat', 'library-chat', ['merge', 'read', 'status'])
     with transaction.atomic():
-        LibraryCredential.objects.create(credential_class='chat', name='library-chat', scopes=['merge', 'status'],
+        LibraryCredential.objects.create(credential_class='chat', name='library-chat',
+                                         scopes=['merge', 'read', 'status'],
                                          token_hash='b' * 64)
 
 

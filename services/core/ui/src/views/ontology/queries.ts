@@ -1,6 +1,6 @@
 // The SPARQL queries the ontology view sends through Core's query relay (Ontology View REQ-04, REQ-05). Every query
 // carries a LIMIT, and the paged read orders by IRI so that its pages are stable. The view never reads the whole graph:
-// it reads one node, one page of a node's neighbours, one search, or the source references of one statement.
+// it reads one node, one page of a node's neighbours, or the source references of one statement.
 //
 // A statement lives in a named graph whose metadata gives its category and source references (`?g aig:category`,
 // `?g aig:sourceReference`), so each query reaches a statement's category through its graph.
@@ -11,8 +11,6 @@ export const RDF_TYPE = `${RDF}type`;
 
 /** How many neighbours one page reads. */
 export const PAGE_SIZE = 25;
-/** How many matches one search reads. */
-const SEARCH_LIMIT = 25;
 /** How many rows a node's own read, or a statement's source references, may take. */
 const NODE_LIMIT = 50;
 const SOURCES_LIMIT = 100;
@@ -23,29 +21,6 @@ const PREFIXES = `PREFIX aig: <${AIG}>\nPREFIX rdf: <${RDF}>\n`;
 function iriTerm(iri: string): string {
   if (iri === '' || /[\u0000- <>"{}|^`\\]/.test(iri)) throw new Error(`Not an IRI: ${iri}`);
   return `<${iri}>`;
-}
-
-/** A string literal written into a query, with its quotes, backslashes and line breaks escaped. */
-function literalTerm(text: string): string {
-  return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}"`;
-}
-
-/**
- * The nodes whose `aig:title` or `aig:localIdentifier` holds `term`, ignoring case (REQ-04), limited to the instances
- * of `classIri` when one is given (REQ-06). A diagnostic also states a local identifier, the one it is about; it is
- * not a node a person starts from, so it is left out.
- */
-export function searchQuery(term: string, classIri?: string): string {
-  return `# Ontology view: search
-${PREFIXES}SELECT DISTINCT ?node ?label WHERE {
-  VALUES ?term { ${literalTerm(term)} }
-  { ?node aig:title ?label } UNION { ?node aig:localIdentifier ?label }
-  FILTER(CONTAINS(LCASE(STR(?label)), LCASE(?term)))
-  FILTER NOT EXISTS { ?node rdf:type aig:Diagnostic }${classIri === undefined ? '' : `\n  ?node rdf:type ${iriTerm(classIri)} .`}
-}
-ORDER BY ?node ?label
-LIMIT ${SEARCH_LIMIT}
-`;
 }
 
 /** One node: each type and the category of the statement that types it, and the names it carries. */

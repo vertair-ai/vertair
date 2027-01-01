@@ -320,7 +320,10 @@ def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = 
     'proposed'), specificationLink: {artifactId, requirementId} (optional,
     work-items.md REQ-01 — "a Refinement Agent records them when it
     creates the work item"), artifactLinks: [artifactId, ...] (optional,
-    REQ-02, order preserved) }
+    REQ-02, order preserved), settlesNothing: [optionNumber, ...]
+    (optional, decision-status.md REQ-01: the options of a decision that
+    settle nothing, checked by `check_settles_nothing` before any row is
+    written; a missing key leaves the column empty) }
 
     `approval` (Decision and Approval Types REQ-01) is the one way to create
     an item of the type `approval`. Only `workitems/approvals.py` passes it;
@@ -380,6 +383,8 @@ def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = 
         verdict = _assert_assignment_valid(input['project'], input['id'], agent_id, username=username)
         assignee_user = verdict.get('user')
 
+    settles_nothing = check_settles_nothing(input['settlesNothing']) if 'settlesNothing' in input else None
+
     refuse_identity_of_deleted_item(input['id'], input.get('externalKey'), what='createWorkItem')
 
     item = WorkItem.objects.create(
@@ -396,6 +401,7 @@ def create_work_item(input: dict, *, actor: Optional[str] = None, origin: str = 
         writes_services=input.get('writesServices'),
         parent_id=input.get('parentId'),
         project=input['project'],
+        settles_nothing=settles_nothing,
         created_at=timezone.now(),
         updated_at=timezone.now(),
     )
@@ -891,6 +897,21 @@ def _recompute_parent_rollup(parent_id, actor: Optional[str], *, deploying: bool
 
     baselines = [status_vocabulary.baseline_of(c.status, custom_statuses) for c in children]
 
+    # decision-status.md REQ-06: a `cancelled` decision that a later one puts
+    # again is left out, else the parent could never become `done` by itself.
+    # A decision that a person cancelled counts as before.
+    put_again_candidates = [c.id for c, b in zip(children, baselines) if c.type == DECISION_TYPE and b == 'cancelled']
+    if put_again_candidates:
+        from library import decision_state  # it imports this module
+
+        put_again = decision_state.re_presenters(put_again_candidates)
+        kept = [(c, b) for c, b in zip(children, baselines) if not (c.id in put_again and b == 'cancelled'
+                                                                     and c.type == DECISION_TYPE)]
+        if not kept:
+            return  # No other child is left, so nothing moves.
+        children = [c for c, _ in kept]
+        baselines = [b for _, b in kept]
+
     all_done = all(b == 'done' for b in baselines)
     any_terminal_not_done = any(b in ('cancelled', 'failed') for b in baselines)
 
@@ -906,6 +927,13 @@ def _recompute_parent_rollup(parent_id, actor: Optional[str], *, deploying: bool
     # verdict, is left open.
     if target == 'done' and audit_story.done_refusal(parent):
         target = None
+    # decision-status.md REQ-05: nor does it close a decision that the close
+    # check refuses; the decision keeps its status.
+    if target == 'done':
+        from library import decision_state  # it imports this module
+
+        if decision_state.done_refusal(parent, write_gate.Origins.ROLLUP):
+            target = None
 
     if target == 'done' and story_gate.is_gated(parent):
         if not deploying:
@@ -1186,14 +1214,15 @@ def transition_status(work_item_id, new_status: str, *, actor: Optional[str] = N
         # gate above included), with no row locked and nothing written, then
         # the Jira write. The change reaches this store only from Jira's own
         # webhook, so nothing is recorded here.
-        _validate_transition(item, new_status)
+        _validate_transition(item, new_status, origin=origin)
         return jira_writer.push_status(item, new_status, completion_key=completion_key)
 
     return _transition_status_core(work_item_id, new_status, actor=actor, origin=origin,
                                     expected_status=expected_status, deploying=deploying)
 
 
-def _validate_transition(item: WorkItem, new_status: str, *, accepting: bool = False) -> dict:
+def _validate_transition(item: WorkItem, new_status: str, *, origin: str = write_gate.Origins.DIRECT,
+                          accepting: bool = False) -> dict:
     """Every validation a status transition runs apart from the gate
     itself: the status vocabulary, a story's required fields, and the
     dependency gate. Shared by the recording path (inside its transaction,
@@ -1246,6 +1275,16 @@ def _validate_transition(item: WorkItem, new_status: str, *, accepting: bool = F
         if refusal:
             raise ValidationError(f'transitionStatus: {refusal}')
 
+    # decision-status.md REQ-05: a decision that went back never closes, and
+    # an unanswered or cancelled one closes only by the administration form.
+    # A repeated `done` stays "no change".
+    if validity['baseline'] == 'done' and new_status != item.status:
+        from library import decision_state  # it imports this module
+
+        refusal = decision_state.done_refusal(item, origin)
+        if refusal:
+            raise ValidationError(refusal)
+
     # Release in Vertair REQ-08: a release reaches `done` only by its
     # approval, and leaves it, or a recorded merge, by almost nothing.
     refusal = release_approval.transition_refusal(item, new_status, approving=accepting)
@@ -1280,7 +1319,7 @@ def _transition_status_core(work_item_id, new_status: str, *, actor: Optional[st
         raise ValidationError(f'transitionStatus: no work item {work_item_id}')
 
     _assert_expected_status(item, new_status, expected_status)
-    validity = _validate_transition(item, new_status, accepting=accepting)
+    validity = _validate_transition(item, new_status, origin=origin, accepting=accepting)
 
     changed = _apply_status_change(item, new_status, actor or 'system', origin)
     if changed and item.parent_id:
@@ -2010,6 +2049,20 @@ def _append_comment_core(work_item_id, author: str, body: str, *, reference_file
     if not item:
         raise ValidationError(f'appendComment: no work item {work_item_id}')
 
+    # decision-status.md REQ-03: a comment on a decision locks the decision's
+    # row and then its record tasks, in the one order every write takes them,
+    # before it looks for a redelivery and before it writes. Any other item
+    # takes no new lock.
+    was_open = False
+    if item.assignee_user_id is not None and WorkItemLink.objects.filter(
+            to_work_item_id=item.id, link_type=RECORDS_LINK_TYPE).exists():
+        from library import decision_state  # it imports this module
+
+        item, tasks = decision_state.lock_with_record_tasks(work_item_id)
+        if not item:
+            raise ValidationError(f'appendComment: no work item {work_item_id}')
+        was_open = decision_state.decision_state(item, tasks) == decision_state.OPEN
+
     if source_message_id:
         existing = WorkItemComment.objects.filter(source_message_id=source_message_id).first()
         if existing:
@@ -2025,8 +2078,41 @@ def _append_comment_core(work_item_id, author: str, body: str, *, reference_file
         project=item.project, event_type='work_item.comment_added', work_item_id=work_item_id,
         payload={'id': str(comment.id), 'workItemId': str(work_item_id), 'author': author, 'body': body},
     )
-    _ready_record_tasks_on_answer(item, author)
+    moved = _ready_record_tasks_on_answer(item, author)
+    if moved and was_open:
+        _send_back_on_answer(item, body, author)
     return _row_to_comment(comment)
+
+
+def _send_back_on_answer(item: WorkItem, body: str, author: str) -> None:
+    """decision-status.md REQ-03: the answer that this comment made the
+    decision's answer moves the open decision, in the comment's transaction.
+    An answer that names a marked option sends it back to
+    `needs-clarification`. A settling answer, an own answer or one that names
+    an option without a mark, moves a decision that stands at
+    `needs-clarification` to `ready`, so it does not count as one that went
+    back. An answer that names no option changes nothing: the record task
+    judges it (REQ-04). The caller holds the decision's row. The move is
+    Vertair's own, so a blocked item does not start."""
+    from library import decision_state  # it imports this module
+
+    if write_gate.route(item.project, write_gate.Origins.ROLLUP) != write_gate.RECORD:
+        return
+    marks = item.settles_nothing or []
+    own = body.startswith(decision_state.OWN_ANSWER_START)
+    option = decision_state.named_option(body)
+    baseline = work_item_baseline(item)
+    if option is not None and option in marks:
+        target = None if baseline == decision_state.SENT_BACK_STATUS else decision_state.SENT_BACK_STATUS
+    elif own or option is not None:
+        target = 'ready' if baseline == decision_state.SENT_BACK_STATUS else None
+    else:
+        target = None
+    if target is None:
+        return
+    changed = _apply_status_change(item, target, 'system:answer', write_gate.Origins.ROLLUP)
+    if changed and item.parent_id:
+        _recompute_parent_rollup(item.parent_id, author)
 
 
 # PM Agents REQ-17: the link type from a record task to the open decision it
@@ -2059,20 +2145,25 @@ def _type_decision(work_item_id, actor: str) -> None:
         _append_history(work_item_id, 'type', 'task', DECISION_TYPE, actor)
 
 
-def _ready_record_tasks_on_answer(item: WorkItem, author: str) -> None:
+def _ready_record_tasks_on_answer(item: WorkItem, author: str) -> bool:
     """PM Agents REQ-17: when the open decision's User Assignee comments,
     move each `proposed` record task linked to it by `records` (the link runs
     from the record task to the open decision) to `ready`, the way
     `_unblock_dependents` readies a dependent. Only the comment's author being
     the item's User Assignee's username counts; anyone else's comment, or no
     linked `proposed` task, moves nothing. The author is the one Core records,
-    so this is attribution, not authorization."""
+    so this is attribution, not authorization.
+
+    The tasks are read in order of id, the lock order of
+    `decision_state.lock_with_record_tasks`. Returns whether this call moved
+    at least one task from `proposed` to `ready` (decision-status.md REQ-03)."""
     assignee = _username(item.assignee_user)
     if not assignee or author != assignee:
-        return
+        return False
     task_ids = list(WorkItemLink.objects.filter(
         to_work_item_id=item.id, link_type=RECORDS_LINK_TYPE,
-    ).values_list('from_work_item_id', flat=True))
+    ).order_by('from_work_item_id').values_list('from_work_item_id', flat=True))
+    moved = False
     for task_id in task_ids:
         task = WorkItem.objects.filter(id=task_id).first()
         if not task:
@@ -2088,8 +2179,11 @@ def _ready_record_tasks_on_answer(item: WorkItem, author: str) -> None:
             jira_writer.register_derived_status_push(task, 'ready')
             continue
         changed = _apply_status_change(task, 'ready', 'system:answer', write_gate.Origins.ROLLUP)
+        if changed:
+            moved = True
         if changed and task.parent_id:
             _recompute_parent_rollup(task.parent_id, author)
+    return moved
 
 
 # ---------------------------------------------------------------------------
@@ -2121,7 +2215,11 @@ def create_link(from_work_item_id, to_work_item_id, link_type: str, *, actor: Op
 
 @transaction.atomic
 def _create_link_core(from_work_item_id, to_work_item_id, link_type: str, *,
-                       actor: Optional[str] = None) -> dict:
+                       actor: Optional[str] = None, origin: Optional[str] = None) -> dict:
+    """The link's write. `origin` goes into the event only when it is
+    `Origins.ROLLUP` (decision-status.md REQ-06), so every other event stays
+    as it was. A new `records` link runs REQ-06's step for a decision that is
+    put again (`_take_over_re_presented`)."""
     from_item = get_work_item(from_work_item_id)
     to_item = get_work_item(to_work_item_id)
     if not from_item or not to_item:
@@ -2152,10 +2250,16 @@ def _create_link_core(from_work_item_id, to_work_item_id, link_type: str, *,
         _number_decision(to_work_item_id)
         _type_decision(to_work_item_id, actor or 'system')
     _append_history(to_work_item_id, 'work_item_link', None, f'{link_type}:{from_work_item_id}', actor or 'system')
+    payload = {'id': str(link.id), 'fromWorkItemId': str(from_work_item_id), 'toWorkItemId': str(to_work_item_id),
+               'linkType': link_type}
+    if origin == write_gate.Origins.ROLLUP:
+        payload['origin'] = origin
     _write_outbox_event(
         project=from_item.project, event_type='work_item.link_created', work_item_id=to_work_item_id,
-        payload={'id': str(link.id), 'fromWorkItemId': str(from_work_item_id), 'toWorkItemId': str(to_work_item_id), 'linkType': link_type},
+        payload=payload,
     )
+    if link_type == RECORDS_LINK_TYPE and write_gate.route(to_item.project, write_gate.Origins.ROLLUP) == write_gate.RECORD:
+        _take_over_re_presented(to_work_item_id, actor or 'system')
     return {'id': str(link.id), 'fromWorkItemId': str(from_work_item_id), 'toWorkItemId': str(to_work_item_id),
             'linkType': link_type, 'deduped': False}
 
@@ -2186,11 +2290,69 @@ def remove_link(link_id, *, actor: Optional[str], origin: str) -> dict:
 
     result = {'id': str(link.id), 'fromWorkItemId': str(link.from_work_item_id),
               'toWorkItemId': str(link.to_work_item_id), 'linkType': link.link_type}
-    record_deletion(link, actor=actor or 'system')
+    record_deletion(link, actor=actor or 'system', origin=origin)
     _append_history(link.to_work_item_id, 'work_item_link', f'{link.link_type}:{link.from_work_item_id}', None,
                     actor or 'system')
     link.delete()
     return result
+
+
+def _take_over_re_presented(new_id, actor: str) -> None:
+    """decision-status.md REQ-06: when the new decision's description names
+    an earlier decision of the same project in its `Re-presents:` line, and
+    that one went back (or is of the older form: open, answered, without
+    marks, without a record and without an own answer), the new decision
+    takes over the earlier one's `blocks` links, and the earlier one is then
+    `cancelled`. It runs inside the transaction of the new `records` link,
+    which holds `DECISION_NUMBER_LOCK_KEY`, so the lock order is the one every
+    put takes: that lock, the earlier decision's row, its record tasks. Every
+    fact is read after the lock. The moves are Vertair's own, so their origin
+    is `ROLLUP`; their actor is the one who wrote the `records` link."""
+    from library import decision_state  # it imports this module
+    from library.decisions import _decision_body
+
+    new = WorkItem.objects.filter(id=new_id).first()
+    if new is None or new.assignee_user_id is None:
+        return
+    match = re.match(decision_state.RE_PRESENTS_MARKER, new.description or '')
+    if match is None:
+        return
+    earlier_id = uuid.UUID(match.group(1))
+    if earlier_id == new.id:
+        return
+    earlier = WorkItem.objects.filter(id=earlier_id).first()
+    if (earlier is None or earlier.project != new.project
+            or not decision_state.decisions().filter(id=earlier_id).exists()):
+        return
+
+    earlier, tasks = decision_state.lock_with_record_tasks(earlier_id)
+    state = None if earlier is None else decision_state.decision_state(earlier, tasks)
+    if state != decision_state.OPEN:
+        return  # Closed ones keep their status; a gone one has nothing to move.
+    if not decision_state.went_back(earlier, tasks):
+        # The older form: its asker says with the put that it is still open.
+        if earlier.settles_nothing is not None:
+            return
+        body = _decision_body(earlier_id)
+        if body is None or body['answer'] is None or body['record'] is not None:
+            return
+        if body['answer']['body'].startswith(decision_state.OWN_ANSWER_START):
+            return
+
+    rollup = write_gate.Origins.ROLLUP
+    # The new link comes before the removal, so the item always has a blocker.
+    links = list(WorkItemLink.objects.select_for_update(of=('self',)).filter(
+        from_work_item_id=earlier_id, link_type='blocks', to_work_item__deleted_at__isnull=True,
+    ).order_by('created_at', 'id'))
+    for link in links:
+        if link.to_work_item_id == new.id:
+            continue
+        _create_link_core(new.id, link.to_work_item_id, 'blocks', actor=actor, origin=rollup)
+        remove_link(link.id, actor=actor, origin=rollup)
+
+    _apply_status_change(earlier, 'cancelled', actor, rollup)
+    if earlier.parent_id:
+        _recompute_parent_rollup(earlier.parent_id, actor)
 
 
 # ---------------------------------------------------------------------------
@@ -3315,7 +3477,7 @@ def _changed_since(since: int):
     return Q(change_xid__gte=since)
 
 
-def record_deletion(obj, *, actor: str) -> None:
+def record_deletion(obj, *, actor: str, origin: Optional[str] = None) -> None:
     """REQ-07's Core half: an outbox row naming a work-item row the admin is
     deleting, written in the delete's own transaction (the caller holds the
     ``transaction.atomic`` block, ``GatedAdminMixin``). The row rides the
@@ -3349,6 +3511,9 @@ def record_deletion(obj, *, actor: str) -> None:
     data = {'recordClass': record_class, 'id': str(obj.pk), 'workItemId': str(work_item_id), 'deletedBy': actor}
     if isinstance(obj, WorkItemLink):
         data['toWorkItemId'] = str(obj.to_work_item_id)
+    if origin == write_gate.Origins.ROLLUP:
+        # decision-status.md REQ-06: only a move of Vertair's own says so.
+        data['origin'] = origin
     if isinstance(obj, WorkItemLink):
         survivors = [obj.from_work_item_id, obj.to_work_item_id]
     elif isinstance(obj, WorkItem):
@@ -3471,6 +3636,25 @@ def _nonblank(value: Any) -> bool:
 
 def _positive_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+# decision-status.md REQ-01: the most options that the marks name.
+SETTLES_NOTHING_LIMIT = 20
+
+
+def check_settles_nothing(value: Any) -> list[int]:
+    """decision-status.md REQ-01: the marks of a decision, the numbers of
+    its options that settle nothing. Returns ``value`` when it is a list of 1
+    to 20 different whole numbers above zero; raises ``ValidationError``
+    otherwise. ``true`` is not a number here, and an empty list is not the
+    same as no marks, so it is refused."""
+    if not isinstance(value, list) or not 1 <= len(value) <= SETTLES_NOTHING_LIMIT:
+        raise ValidationError(f'settlesNothing must be a list of 1 to {SETTLES_NOTHING_LIMIT} option numbers')
+    if not all(_positive_int(entry) for entry in value):
+        raise ValidationError('Each entry of settlesNothing must be a whole number above zero')
+    if len(set(value)) != len(value):
+        raise ValidationError('settlesNothing names an option twice')
+    return list(value)
 
 
 def _parse_uuid(value: Any) -> Optional[uuid.UUID]:

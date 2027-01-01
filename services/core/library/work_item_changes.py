@@ -338,7 +338,7 @@ def _change(request, caller, work_item_id) -> JsonResponse:
     if FEATURE in body and item.type != STORY:
         raise _malformed(f'The key {FEATURE} is for a story only.')
     status = body[STATUS] if STATUS in body and body[STATUS] != item.status else None
-    if status is not None and status not in work_item_choices(item.project, item.type)['statuses']:
+    if status is not None and status not in work_item_choices(item.project, item.type, item=item)['statuses']:
         raise Refused(409, 'STATUS_NOT_OFFERED', f'The status {status!r} cannot be set on this work item here.')
     feature = _feature_change(item, body)
 

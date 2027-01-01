@@ -1,17 +1,21 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useReportOpen } from '../chat/openThing';
+import { CHAT_SPACE } from '../chat/space';
 import { ApiError, GateError } from '../platform/api';
 import { readFeature, type FeatureCause, type FeatureDetail, type FeatureState, type FeatureStory } from '../platform/features';
 import { refusalText } from '../platform/library';
 import { onWorkItemChanged } from '../platform/workItems';
 import { formatRoute, type Route } from '../route';
 import { shippedText } from '../views/FeaturesView';
-import { StartFeature } from './StartFeature';
-import { button, FOCUSABLE, tokensText } from './WorkItemModal';
+import { button, tokensText } from './WorkItemModal';
 
 type FeaturesRoute = Extract<Route, { view: 'features' }>;
 
 /** What a key that Core does not know shows (Features View REQ-12). */
 export const NOT_LISTED_TEXT = 'This feature is not in the list now.';
+
+/** What a feature that no build brief covers shows in place of the links to its briefs (Reshape Features REQ-16). */
+export const NO_BRIEF_TEXT = 'No build brief covers this feature yet.';
 
 const STATE_LABELS: Record<FeatureState, string> = { planned: 'Planned', 'in-progress': 'In progress', delivered: 'Delivered' };
 
@@ -117,9 +121,11 @@ function FeatureLinks({ label, field, features, featureLink }: { label: string; 
 
 /**
  * The parts of REQ-12 in their order; a part without content does not show, except the specification and the stories. The
- * start (Reshape Features REQ-16) comes after the links and before the stories; `onReadAgain` reads the feature again.
+ * links to the build briefs (Reshape Features REQ-16) come after the links to other features and before the stories. Each
+ * opens the page of its brief in the documents view, where the start of the build is; the modal itself starts nothing. A
+ * replaced feature shows no briefs, as it names the feature that replaces it.
  */
-function Details({ feature, route, onReadAgain }: { feature: FeatureDetail; route: FeaturesRoute; onReadAgain: () => void }) {
+function Details({ feature, route }: { feature: FeatureDetail; route: FeaturesRoute }) {
   const itemLink = (id: string) => formatRoute({ ...route, item: id });
   const docLink = (id: string) => formatRoute({ ...route, doc: id });
   const featureLink = (key: string) => formatRoute({ ...route, open: key });
@@ -177,16 +183,25 @@ function Details({ feature, route, onReadAgain }: { feature: FeatureDetail; rout
       </p>
       <FeatureLinks label="Replaces" field="replaces" features={feature.replaces} featureLink={featureLink} />
       <FeatureLinks label="Replaced by" field="replaced-by" features={feature.replacedBy} featureLink={featureLink} />
-      {/* Keyed by the feature, so that a confirmation of one feature never shows in, or starts, another one. */}
-      <StartFeature
-        key={feature.key}
-        featureKey={feature.key}
-        state={feature.state}
-        start={feature.start}
-        itemLink={itemLink}
-        docLink={docLink}
-        onReadAgain={onReadAgain}
-      />
+      {!feature.replaced && (
+        <Part label="Build briefs">
+          {feature.briefs.length === 0 ? (
+            <p data-field="briefs" className="m-0 text-muted-foreground">
+              {NO_BRIEF_TEXT}
+            </p>
+          ) : (
+            <ul data-field="briefs" className="m-0 flex list-none flex-col gap-0.5 p-0">
+              {feature.briefs.map((b) => (
+                <li key={b.id}>
+                  <a href={formatRoute({ view: 'documents', ref: b.id })} className={`${link} break-all`}>
+                    {b.name}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Part>
+      )}
       <Part label="Stories">
         {feature.storyList.length === 0 ? (
           <p className="m-0 text-muted-foreground">No stories</p>
@@ -298,25 +313,10 @@ export function FeatureModal({ featureKey, route, covered, onClose }: { featureK
     return () => document.removeEventListener('keydown', onKey);
   }, [covered, onClose]);
 
-  // Tab stays inside the dialog, as the view behind is inert while it is open.
-  const trap = (e: KeyboardEvent) => {
-    if (e.key !== 'Tab' || dialog.current === null) return;
-    const items = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    if (items.length === 0) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    const at = document.activeElement;
-    if (e.shiftKey && (at === first || at === dialog.current)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && at === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
-
   const feature = read.state === 'ok' ? read.feature : null;
   const title = read.state === 'missing' ? NOT_LISTED_TEXT : (feature?.name ?? 'Feature');
+  // The chat's page reference (Chat on every page, REQ-07): the feature by its key once it is loaded; a missing, failed or loading one has no title.
+  useReportOpen('feature', feature === null ? null : { kind: 'feature', id: feature.key, title: feature.name });
 
   return (
     // The layers from below: the view, this modal (z-30), the document modal (z-35), the search panel (z-40), the work item modal (z-50).
@@ -324,11 +324,9 @@ export function FeatureModal({ featureKey, route, covered, onClose }: { featureK
       <div
         ref={dialog}
         role="dialog"
-        aria-modal="true"
         aria-labelledby="feature-title"
         tabIndex={-1}
-        onKeyDown={trap}
-        className="flex max-h-full w-full max-w-[760px] flex-col gap-4 overflow-y-auto rounded-container border border-border bg-surface p-4 outline-none [box-shadow:var(--shadow-dialog)] sm:p-5"
+        className={`flex max-h-full w-full max-w-[760px] flex-col gap-4 overflow-y-auto rounded-container border border-border bg-surface px-4 pt-4 outline-none [box-shadow:var(--shadow-dialog)] sm:px-5 sm:pt-5 ${CHAT_SPACE}`}
       >
         <div className="flex items-start justify-between gap-4">
           <h2 id="feature-title" className="score-title m-0 min-w-0 break-words">
@@ -349,7 +347,7 @@ export function FeatureModal({ featureKey, route, covered, onClose }: { featureK
             </button>
           </div>
         )}
-        {feature !== null && <Details feature={feature} route={route} onReadAgain={() => void load()} />}
+        {feature !== null && <Details feature={feature} route={route} />}
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { CHAT_SPACE } from '../chat/space';
 import { vi } from 'vitest';
 import { mockApi, renderApp, type MockApi, type MockOptions } from '../testing/mockApi';
 import type { DocumentResult, ItemResult, SearchAnswer } from '../platform/search';
@@ -77,7 +78,7 @@ describe('REQ-02: submit, not typing', () => {
     await screen.findByRole('link', { name: 'Backup story' });
     await user.click(headerButton());
     const d = await panel();
-    expect(d).toHaveAttribute('aria-modal', 'true');
+    expect(d).not.toHaveAttribute('aria-modal');
     expect(field()).toHaveFocus();
     await user.type(field(), 'backupvaul');
     expect(field()).toHaveValue('backupvaul');
@@ -155,18 +156,20 @@ describe('REQ-02: close', () => {
     expect(headerButton()).toHaveFocus();
   });
 
-  test('the view behind is inert while the panel is open, and Tab stays inside the panel', async () => {
+  test('the view behind is inert while the panel is open, and the panel does not stop Tab', async () => {
     const { user } = setup(TASKS);
     await user.click(await screen.findByRole('button', { name: 'Search' }));
     const d = await panel();
     expect(screen.getByRole('navigation', { name: 'Views', hidden: true }).closest('[inert]')).not.toBeNull();
     expect(d.closest('[inert]')).toBeNull();
-    for (let i = 0; i < 5; i++) {
-      await user.tab();
-      expect(d.contains(document.activeElement)).toBe(true);
-    }
-    await user.tab({ shift: true });
-    expect(d.contains(document.activeElement)).toBe(true);
+    const close = within(d).getByRole('button', { name: 'Close' });
+    close.focus();
+    expect(fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(close).toHaveFocus();
+    const submit = within(d).getByRole('button', { name: 'Search' });
+    submit.focus();
+    expect(fireEvent.keyDown(submit, { key: 'Tab' })).toBe(true);
+    expect(submit).toHaveFocus();
   });
 });
 
@@ -470,11 +473,15 @@ describe('REQ-07: the display', () => {
     expect(within(d).getByRole('button', { name: 'Search' })).toHaveAttribute('type', 'submit');
     expect(within(d).getByRole('button', { name: 'Close' })).toBeInTheDocument();
     expect(d).toHaveClass('h-full', 'w-full', 'overflow-hidden', 'md:max-w-[760px]');
-    expect(screen.getByTestId('search-results')).toHaveClass('overflow-y-auto', 'min-h-0', 'flex-1');
+    expect(screen.getByTestId('search-results')).toHaveClass('overflow-y-auto', 'min-h-0', 'flex-1', CHAT_SPACE);
+    expect(screen.getByRole('dialog', { name: 'Search' })).not.toHaveClass(CHAT_SPACE);
     // Above the view, below the modal at z-50, and outside the shell.
     expect(d.parentElement).toHaveClass('fixed', 'inset-0', 'z-40');
     expect(screen.getByRole('banner').contains(d)).toBe(false);
-    expect(d.parentElement!.parentElement).toBe(screen.getByRole('banner').closest('.isolate')!.parentElement);
+    // The layers stand in one element beside the shell, never inside it.
+    const shell = screen.getByRole('banner').closest('.isolate')!;
+    expect(shell.contains(d)).toBe(false);
+    expect(d.parentElement!.parentElement!.parentElement).toBe(shell.parentElement);
   });
 });
 

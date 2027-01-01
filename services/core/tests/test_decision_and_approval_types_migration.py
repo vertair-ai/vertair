@@ -22,7 +22,6 @@ from django.core.management import call_command
 from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.db.models import ProtectedError
-from django.test import Client
 
 from tests.test_work_item_references_store import make_artifact
 from workitems import approvals, assignment, store, write_gate
@@ -33,7 +32,6 @@ AGENT = 'backend-agent'
 MIGRATION = '0028_decision_and_approval_types'
 SHA256 = 'a' * 64
 COMMIT = '0123456789abcdef0123456789abcdef01234567'
-WORK_ITEMS = '/work-items/changes'
 
 
 # ---------------------------------------------------------------------------
@@ -74,7 +72,7 @@ def new_approval(**overrides) -> WorkItem:
 def give_answer(item_id, outcome, *, actor='alice', sentence=None) -> WorkItem:
     with transaction.atomic():
         row = WorkItemApproval.objects.select_for_update().get(pk=item_id)
-        return approvals.answer(row, outcome, actor=actor, origin=write_gate.Origins.DIRECT, sentence=sentence)
+        return approvals.answer(row, outcome, actor=actor, origin=write_gate.Origins.EXTERNAL_API, sentence=sentence)
 
 
 def row_values(item_id) -> dict:
@@ -87,25 +85,17 @@ def type_rows(item_id) -> list[tuple]:
 
 
 def kept(item_id) -> tuple:
-    item = WorkItem.all_objects.get(pk=item_id)
-    return item.updated_at, item.decision_number
+    # Named columns, because a later migration's column is absent at 0027.
+    return WorkItem.all_objects.values_list('updated_at', 'decision_number').get(pk=item_id)
+
+
+def change_xid(item_id) -> int:
+    return WorkItem.all_objects.values_list('change_xid', flat=True).get(pk=item_id)
 
 
 def tables() -> set[str]:
     with connection.cursor() as cursor:
         return set(connection.introspection.table_names(cursor))
-
-
-def changed_ids(cursor) -> set[str]:
-    ids, after = set(), cursor
-    while True:
-        response = Client().get(WORK_ITEMS, {'limit': 50, **({'cursor': after} if after else {})})
-        assert response.status_code == 200, response.content
-        body = response.json()
-        ids |= {record['id'] for record in body['workItems']}
-        after = body['nextCursor']
-        if not body['hasMore']:
-            return ids, after
 
 
 def type_decisions() -> str:
@@ -147,7 +137,7 @@ def test_req02_the_migration_types_every_records_target_that_is_a_task_and_nothi
         assert set(WorkItem._base_manager.filter(id__in=decisions).values_list('type', flat=True)) == {'task'}
         before = {item: kept(item) for item in [*decisions, *record_tasks, plain_task]}
         history_before = {item: type_rows(item) for item in [*decisions, *record_tasks, plain_task]}
-        _, cursor = changed_ids(None)
+        xids_before = {item: change_xid(item) for item in before}
     finally:
         migrate_to_leaf()
     assert 'work_item_approval' in tables()
@@ -161,11 +151,10 @@ def test_req02_the_migration_types_every_records_target_that_is_a_task_and_nothi
     assert {item: kept(item) for item in before} == before
     assert all(before[decision][1] is not None for decision in decisions)
 
-    # The trigger of migration 0010 renewed `change_xid`, so the enumeration
-    # returns the changed items again and leaves the others out.
-    changed, _ = changed_ids(cursor)
-    assert {open_decision, closed_decision, unassigned_decision} <= changed
-    assert plain_task not in changed
+    # The trigger of migration 0010 renewed `change_xid`, by which the
+    # enumeration returns the changed items again and leaves the others out.
+    assert all(change_xid(decision) > xids_before[decision] for decision in decisions)
+    assert change_xid(plain_task) == xids_before[plain_task]
 
     # A second run of the rule changes nothing and writes no row.
     rows = WorkItemHistory.objects.count()

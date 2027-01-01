@@ -4,6 +4,8 @@ Reshape Features REQ-14: what Core reads in the text of a build brief.
 - ``covered_paths(text, brief_path)``: the files that the column "Specs and
   REQ ranges" of the brief's tracks table links to.
 - ``approval(text)``: the value that makes the brief approved, or None.
+- ``header_statuses(text)``: every value of a row or a line ``Status`` or
+  ``Document status`` in the header (Documents by Status REQ-02).
 
 These are functions of text only: they read no file and no database, and
 import nothing from Django. The caller sorts out which covered path is a
@@ -18,7 +20,7 @@ import re
 
 from . import capability_table
 
-__all__ = ['COVERS_COLUMN', 'covered_paths', 'approval', 'header']
+__all__ = ['COVERS_COLUMN', 'covered_paths', 'approval', 'header', 'header_statuses']
 
 COVERS_COLUMN = 'Specs and REQ ranges'
 
@@ -83,6 +85,29 @@ def header(text: str) -> list[str]:
             break
         lines.append(line)
     return lines
+
+
+def header_statuses(text: str) -> list[str]:
+    """Documents by Status REQ-02: every value of the rows and the lines
+    ``Status`` and ``Document status`` of the header (``header``), the rows
+    first, each in the order of the text. The values are without marks for
+    bold text and code, as ``approval`` reads them; an empty value is kept,
+    and the caller decides what it means. Only text is read."""
+    lines = header(text)
+    values = []
+    for head, rows in capability_table._tables(list(enumerate(lines, start=1))):
+        for cells in [head] + [cells for _number, cells in rows]:
+            if len(cells) < 2:
+                continue
+            if _words(cells[0]) in _STATUS_NAMES:
+                values.append(capability_table._clean(cells[1]))
+    for line in lines:
+        if capability_table._split_row(line) is not None:
+            continue
+        match = _STATUS_LINE.match(capability_table._clean(line))
+        if match:
+            values.append(match.group(2))
+    return values
 
 
 def _approved_by(value: str) -> bool:

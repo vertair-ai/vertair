@@ -16,6 +16,10 @@
 //   - the `result` line ends the turn, as an `error` first when it reports
 //     one.
 //
+// The chat agent's instructions (REQ-10) are given at every turn, the first
+// and each later one, with --append-system-prompt: they are added to the
+// tool's own system prompt, which stays as it is.
+//
 // Permissions are skipped, as a PM Agent session's are
 // (setup/runtime/launch.ts): the session runs unattended as library-chat, whose
 // operating-system rights are the limit (REQ-03, REQ-08).
@@ -27,7 +31,8 @@ const COMMAND = 'claude';
 const BASE_ARGS = ['--print', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
   '--dangerously-skip-permissions'];
 
-function create(runner) {
+function create(runner, { instructions } = {}) {
+  if (typeof instructions !== 'string' || !instructions.trim()) throw new Error('the chat agent\'s instructions are required');
   let toolSession = null;
   let created = false;
 
@@ -88,7 +93,7 @@ function create(runner) {
         created = Boolean(resume);
       },
       args() {
-        return [...BASE_ARGS, ...(created ? ['--resume', toolSession] : ['--session-id', toolSession])];
+        return [...BASE_ARGS, '--append-system-prompt', instructions, ...(created ? ['--resume', toolSession] : ['--session-id', toolSession])];
       },
       parser,
     },

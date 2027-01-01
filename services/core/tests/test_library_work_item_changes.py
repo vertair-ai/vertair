@@ -20,6 +20,7 @@ lock.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import uuid
 
@@ -38,7 +39,7 @@ from tests.test_library_work_item import PROJECT, new_decision, new_item, person
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 from tests.test_library_work_item_record import STORY_FIELDS
 from tests.test_story_feature import document, feature_rows, linked, recorded_events, replaced
-from workitems import project_config, store, write_gate
+from workitems import moves, project_config, store, write_gate
 from workitems.models import OutboxEvent, WorkItem, WorkItemHistory, WorkItemStoryDetail
 
 __all__ = ['lib', 'committed_lib', 'permissive_jira']
@@ -399,6 +400,19 @@ def test_req03_a_status_left_out_by_choices_but_equal_to_the_present_one_is_not_
     response = change(alice, release, status='proposed')
     assert response.status_code == 200, response.content
     assert snapshot(release) == before
+
+
+def test_req03_a_status_no_row_of_a_person_leads_to_is_refused_status_not_offered(lib, monkeypatch):
+    """Work-item paths REQ-09: the route checks the same list the window
+    gives. With ``hand-task`` narrowed to ``ready``, a task at ``failed`` may
+    go to ``ready`` only, so ``assigned`` is refused."""
+    monkeypatch.setattr(moves, 'MOVES', tuple(dataclasses.replace(move, to='ready') if move.id == 'hand-task'
+                                              else move for move in moves.MOVES))
+    alice = changer()
+    item = new_item()
+    WorkItem.all_objects.filter(id=item).update(status='failed')
+    before = snapshot(item)
+    refused(change(alice, item, status='assigned'), before, item, 409, 'STATUS_NOT_OFFERED')
 
 
 def test_req03_an_old_updated_at_is_refused_item_changed_before_a_status_that_is_not_offered(lib):

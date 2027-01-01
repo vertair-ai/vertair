@@ -19,14 +19,25 @@ Approval Types REQ-11); the list does not, and it opens no document.
 
 Each is authenticated as every library API call is (``library.auth``): a
 person's session holding ``artifacts.change_artifact``, else 401 with
-``login``; an agent token is refused 403 because the views name no scope;
-any other method answers 405.
+``login``; an agent token is refused 403 because the views name no agent
+scope; any other method answers 405.
 
 The list's answer is the array ``GET /work-items`` returns for the same selection,
+without the record tasks (``decision_state.all_record_tasks``, BF-126), so a
+person sees one item for each decision; the single read still opens a record
+task by its id, as the decision's card does. Each entry has
 the same fields in the same order, then ``feature`` and ``prd`` (Work Item
 Modal REQ-06) and ``parked`` (Verdict Check and Rework REQ-09): the read
 store's ``list_work_items`` and the serializer are the same two functions ``workitems.views`` calls. Each read
-is logged as every work-item read is, with the person's username as actor.
+is logged as every work-item read is, with ``caller.actor()`` as actor: the
+person's username, or ``library-chat:<chat id>`` for a chat.
+
+**A chat's read** (Chat on Every Page REQ-09). The list and the single read
+name ``read_scope``, so a chat's token may ``GET`` them as the chat's person
+(``library.auth``). Whatever depends on the reader, ``assignee=me``,
+``mayApprove``, ``maySendBack`` and ``prdReview``, takes ``caller.reader_name``,
+which for a person is the session's username. No other route here names the
+scope.
 """
 
 from __future__ import annotations
@@ -38,7 +49,7 @@ from django.db.models import Q
 from django.http import JsonResponse
 from django.urls.converters import UUIDConverter
 
-from artifacts.models import FEATURE_TYPE, PRD_TYPE, SOURCE_GIT, Artifact
+from artifacts.models import FEATURE_TYPE, PRD_TYPE, SCOPE_READ, SOURCE_GIT, Artifact
 from artifacts.storage import GIT_DIR
 from workitems import parking, readstore, store, token_totals
 from workitems.models import (
@@ -130,7 +141,7 @@ def library_work_items(items) -> list[dict]:
             for item in items]
 
 
-@library_view(['GET'])
+@library_view(['GET'], read_scope=SCOPE_READ)
 def list_work_items(request, caller):
     unknown = sorted(set(request.GET) - set(FILTERS) - {'assignee'})
     if unknown:
@@ -147,18 +158,21 @@ def list_work_items(request, caller):
         return JsonResponse({'error': f'assignee takes only the value {ASSIGNEE_ME!r}'}, status=400)
     keywords = {FILTERS[name]: value for name, value in selection.items() if name in FILTERS}
     if 'assignee' in selection:
-        keywords['assignee_user'] = caller.username
-    rows = readstore.list_work_items(**keywords, actor=caller.username)
-    return JsonResponse(library_work_items(rows), safe=False)
+        keywords['assignee_user'] = caller.reader_name
+    rows = readstore.list_work_items(**keywords, actor=caller.actor())
+    # One query for any number of rows, and none for an empty list.
+    hidden = set(decision_state.all_record_tasks().filter(id__in=[row.id for row in rows])
+                 .values_list('id', flat=True)) if rows else set()
+    return JsonResponse(library_work_items([row for row in rows if row.id not in hidden]), safe=False)
 
 
 def _not_found() -> JsonResponse:
     return JsonResponse({'error': 'no such work item'}, status=404)
 
 
-@library_view(['GET'])
+@library_view(['GET'], read_scope=SCOPE_READ)
 def work_item(request, caller, work_item_id):
-    item = readstore.get_work_item(work_item_id, actor=caller.username)
+    item = readstore.get_work_item(work_item_id, actor=caller.actor())
     if item is None:
         return _not_found()
     return JsonResponse(work_item_body(item, caller))
@@ -207,7 +221,7 @@ def approval_body(item, caller) -> dict | None:
     else:
         state = APPROVAL_CHANGED if approvals.has_changed(record) else APPROVAL_OPEN
     assignee = item.assignee_user.get_username() if item.assignee_user_id is not None else None
-    is_assignee = assignee is not None and caller.username == assignee
+    is_assignee = assignee is not None and caller.reader_name == assignee
     return {
         'document': {'id': str(record.artifact_id), 'path': record.document_path},
         'documentExists': approvals.document_exists(record),
@@ -248,12 +262,12 @@ def work_item_body(item, caller) -> dict:
         'comments': [serialize_comment(comment) for comment in comments],
         'decision': decision,
         'commentable': decision_state.comment_refusal(item, tasks) is None,
-        'prdReview': prd_reviews.prd_review(item, caller.username),
+        'prdReview': prd_reviews.prd_review(item, caller.reader_name),
         'storyDetail': serialize_story_detail(story_detail),
         'links': _links(item),
         'history': [serialize_history(row) for row in history],
         'choices': (None if decision == decision_state.OPEN or item.type == store.APPROVAL_TYPE
-                    else work_item_choices(item.project, item.type)),
+                    else work_item_choices(item.project, item.type, item=item)),
         'tokens': token_totals.item_tokens(item),
         'approval': approval_body(item, caller),
     }

@@ -36,9 +36,11 @@ theirs, the open markers, the links of open decisions, those of
 **The single read** answers with the feature as the list gives it, built by
 the same code (``_features_of``), and adds ``stateReason``, ``causes``,
 ``storyList``, ``tokens``, ``replaces`` and ``replacedBy``
-(``feature_details``), and ``start``, whether this reader may start the
-feature (Reshape Features REQ-14, ``feature_start``); the list has no
-``start``. Its key is the one of the list: a Feature
+(``feature_details``), and ``briefs``, the build briefs on ``main`` that
+are not replaced and cover the feature, approved or not (Reshape Features
+REQ-14, ``feature_start.briefs_of``); the list has no ``briefs``. A feature
+is not started from its own read: a build starts from its brief
+(``feature_start``). Its key is the one of the list: a Feature
 Specification's id, or ``<PRD id>:<name>`` for a planned row. The document
 of the key names the project, by the repository of its record; a key that
 the list of that project does not hold answers 404. Its statements are a
@@ -47,11 +49,14 @@ of ``feature_details``: the linked stories, their subtasks, the open
 decisions that affect a story, the pull requests, those of
 ``acceptance.current_checks``, those of ``token_totals.stories_total``, which
 depend on the depth of the tree and not on its width, and one for the
-supersession links, and those of ``feature_start.start_of``, which are a
+supersession links, and those of ``feature_start.briefs_of``, which are a
 fixed number too.
 
 The access rule is that of every library read (``library_view``): a
 signed-in library account, else 401; any method but GET answers 405.
+Both reads name ``read_scope``, so a chat's token may ``GET`` them as the
+chat's person (Chat on Every Page REQ-09). Neither answer depends on the
+reader, and neither is logged.
 """
 
 from __future__ import annotations
@@ -64,7 +69,7 @@ from django.conf import settings
 from django.db.models import Q
 from django.http import JsonResponse
 
-from artifacts.models import FEATURE_TYPE, PRD_TYPE, STATUS_DELIVERED, Artifact, ArtifactSupersession
+from artifacts.models import FEATURE_TYPE, PRD_TYPE, SCOPE_READ, STATUS_DELIVERED, Artifact, ArtifactSupersession
 from workitems import acceptance, parking, registry, token_totals
 from workitems.models import (
     ProjectStatusConfig, WorkItem, WorkItemArtifact, WorkItemLink, WorkItemReleaseDetail,
@@ -81,8 +86,8 @@ from .prd_requests import project_repository
 from .views import library_view
 from .work_items import _document, _governing_documents
 
-__all__ = ['read_main', 'feature_state', 'story_counts', 'counted_stories', 'feature_causes', 'shipped_in',
-           'read_marks', 'list_features', 'feature_details', 'read_feature']
+__all__ = ['read_main', 'read_main_checked', 'started', 'feature_state', 'story_counts', 'counted_stories',
+           'feature_causes', 'shipped_in', 'read_marks', 'list_features', 'feature_details', 'read_feature']
 
 STATE_PLANNED = 'planned'
 STATE_IN_PROGRESS = 'in-progress'
@@ -101,14 +106,26 @@ def read_main(repo: gitrepo.Repo, paths) -> dict:
     """Each path's text on ``main``, or None for a file that cannot be read:
     one that is missing, is no file, or is not UTF-8. All of them are read
     with one run of ``git cat-file --batch`` through ``Repo.git``; the sizes
-    of its answer are counted in bytes."""
+    of its answer are counted in bytes. It ignores git's exit code: a run
+    that fails gives None for every file. ``read_main_checked`` tells the
+    two apart."""
+    return read_main_checked(repo, paths)[0]
+
+
+def read_main_checked(repo: gitrepo.Repo, paths) -> tuple[dict, bool]:
+    """``read_main``'s texts, and whether the run of git ended without an
+    error (Documents by Status REQ-14). A file that is only missing from
+    ``main`` is no error: ``cat-file --batch`` names it missing and exits 0.
+    No paths run no git, and that counts as a good run."""
     paths = list(dict.fromkeys(paths))
     out = {path: None for path in paths}
     asked = [path for path in paths if '\n' not in path and '\r' not in path]
     if not asked:
-        return out
+        return out, True
     request = b''.join(f'{gitrepo.MAIN_BRANCH}:{path}\n'.encode('utf-8') for path in asked)
     result = repo.git('cat-file', '--batch', stdin=request, check=False)
+    if result.returncode != 0:
+        return out, False
     data = result.stdout or b''
     position = 0
     for path in asked:
@@ -128,7 +145,7 @@ def read_main(repo: gitrepo.Repo, paths) -> dict:
             out[path] = content.decode('utf-8')
         except UnicodeDecodeError:
             pass
-    return out
+    return out, True
 
 
 def _first_heading(text: str | None) -> str | None:
@@ -188,6 +205,13 @@ def story_counts(stories) -> dict:
     ``feature_state``: ``total`` counts the counted stories."""
     counted = _counted(stories)
     return {'done': sum(1 for baseline in counted if baseline == 'done'), 'total': len(counted)}
+
+
+def started(stories) -> bool:
+    """Whether one of ``stories`` (the members that ``feature_state`` takes)
+    is a started story: its baseline is neither ``proposed`` nor
+    ``cancelled``. A story whose baseline Core no longer knows has started."""
+    return any(baseline not in ('proposed', 'cancelled') for baseline in stories)
 
 
 def _stories_word(count: int) -> str:
@@ -457,7 +481,15 @@ def features_of(project: str) -> dict:
 def _features_of(project: str) -> tuple[dict, dict]:
     """``features_of``'s body, and what the single read adds to one of its
     features, by key: ``reasons``, each feature's ``stateReason``, and
-    ``causes``, each Feature Specification's causes (``feature_causes``)."""
+    ``causes``, each Feature Specification's causes (``feature_causes``).
+
+    For the read of Documents by Status (``documents_by_status``) the second
+    value also holds ``documents``, each PRD and Feature Specification record
+    of the repository by id, replaced ones included: ``record``, ``title``
+    (as the list names it), ``status``, ``state`` (``feature_state``'s, None
+    for a PRD), ``started`` (whether it has a started story) and
+    ``replaced``; and ``gitFailed``, whether the run of git that read the
+    files ended with an error. The body does not change with them."""
     repo = project_repository(project)
     records = list(Artifact.objects.filter(file__startswith=repo.record_path(''),
                                            document_type_id__in=(PRD_TYPE, FEATURE_TYPE))
@@ -469,7 +501,7 @@ def _features_of(project: str) -> tuple[dict, dict]:
     prds = [r for r in records if r.document_type_id == PRD_TYPE]
     specifications = [r for r in records if r.document_type_id == FEATURE_TYPE]
 
-    texts = read_main(repo, [relative[r.id] for r in records])
+    texts, git_ok = read_main_checked(repo, [relative[r.id] for r in records])
 
     known_prds = {r.id: r for r in prds}
     outside = {s.governing_prd_id for s in specifications
@@ -485,9 +517,19 @@ def _features_of(project: str) -> tuple[dict, dict]:
     marks = read_marks([s.id for s in specifications])
     features = []
     reasons = {}
+    documents = {}
+    for prd in prds:
+        label = _document(prd)['name']
+        documents[str(prd.id)] = {'record': prd, 'title': _prd_title(texts.get(relative[prd.id]), label),
+                                  'status': prd.status, 'state': None, 'started': False,
+                                  'replaced': prd.id in replaced}
     for spec in specifications:
         stories = baselines.get(spec.id, [])
         state, reasons[str(spec.id)] = feature_state(stories, spec.status, True)
+        documents[str(spec.id)] = {'record': spec, 'title': _feature_name(texts.get(relative[spec.id]),
+                                                                          relative[spec.id]),
+                                   'status': spec.status, 'state': state, 'started': started(stories),
+                                   'replaced': spec.id in replaced}
         feature = {
             'key': str(spec.id),
             'name': _feature_name(texts.get(relative[spec.id]), relative[spec.id]),
@@ -534,10 +576,10 @@ def _features_of(project: str) -> tuple[dict, dict]:
 
     body = {'prds': prd_entries, 'features': features, 'unreadable': unreadable,
             'storiesWithoutFeature': _stories_without_feature(project)}
-    return body, {'reasons': reasons, 'causes': marks['causes']}
+    return body, {'reasons': reasons, 'causes': marks['causes'], 'documents': documents, 'gitFailed': not git_ok}
 
 
-@library_view(['GET'])
+@library_view(['GET'], read_scope=SCOPE_READ)
 def list_features(request, caller):
     projects = library_projects()
     asked = request.GET.get('project')
@@ -665,7 +707,7 @@ def _project_of(key: str) -> str | None:
     return parts[0]
 
 
-@library_view(['GET'])
+@library_view(['GET'], read_scope=SCOPE_READ)
 def read_feature(request, caller, key: str):
     project = _project_of(key)
     if project is not None:
@@ -673,6 +715,6 @@ def read_feature(request, caller, key: str):
         listed = {feature['key']: feature for feature in body['features']}
         feature = listed.get(key)
         if feature is not None:
-            start = feature_start.for_reader(feature_start.start_of(feature), request.user)
-            return JsonResponse({**feature, **feature_details(feature, listed, extra), 'start': start})
+            return JsonResponse({**feature, **feature_details(feature, listed, extra),
+                                 'briefs': feature_start.briefs_of(feature)})
     return JsonResponse({'error': f'no feature {key!r}'}, status=404)

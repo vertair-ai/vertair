@@ -543,6 +543,63 @@ def test_a_repository_whose_main_has_no_commit_fails_nothing_and_counts_no_docum
     assert '3 document(s) checked, 0 announced' in reconcile()
 
 
+def _lose_main_beside_a_changed_acme(env, ref: str) -> str:
+    """The library's merged documents, and ``acme`` with a host edit that its
+    record has not seen; then the library's ``refs/heads/main`` is written
+    with ``ref`` (a loose ref, which wins over a packed one). Returns
+    ``acme``'s ``main``."""
+    _three(env)
+    assert record_for('strategy/a.md').latest_commit
+    _import_into(env, 'acme', {'d.md': b'# D\n'})
+    acme = env.root / 'git' / 'acme'
+    (acme / 'strategy' / 'd.md').write_bytes(b'# D\n\nhost\n')
+    git(acme, 'commit', '-q', '-am', 'host edit')
+    acme_head = git(acme, 'rev-parse', 'main')
+    assert Artifact.objects.get(file='git/acme/strategy/d.md').latest_commit != acme_head
+    (env.main / '.git' / 'refs' / 'heads' / 'main').write_text(ref)
+    return acme_head
+
+
+def test_a_main_emptied_after_a_merge_fails_the_pass_and_the_others_are_still_read(lib):
+    acme_head = _lose_main_beside_a_changed_acme(lib, '')
+    seen = {}
+    with pytest.raises(gitrepo.GitError) as raised:
+        library_reconcile.reconcile_pass(seen)
+    assert raised.value.returncode == 1
+    assert Artifact.objects.get(file='git/acme/strategy/d.md').latest_commit == acme_head
+    assert seen == {'acme': acme_head}
+    assert REPO not in seen
+    with pytest.raises(gitrepo.GitError):
+        reconcile()
+
+
+def test_a_main_that_names_a_missing_commit_fails_the_pass_and_the_others_are_still_read(lib):
+    acme_head = _lose_main_beside_a_changed_acme(lib, '0123456789abcdef0123456789abcdef01234567\n')
+    seen = {}
+    with pytest.raises(gitrepo.GitError):
+        library_reconcile.reconcile_pass(seen)
+    assert Artifact.objects.get(file='git/acme/strategy/d.md').latest_commit == acme_head
+    assert seen == {'acme': acme_head}
+    assert REPO not in seen
+    with pytest.raises(gitrepo.GitError):
+        reconcile()
+
+
+@pytest.mark.parametrize('empty', ['acme', 'acme_b'])
+def test_a_repository_without_a_commit_is_not_judged_by_a_repository_whose_name_starts_alike(lib, empty):
+    """``acme`` is a prefix of ``acme-b``; unescaped, ``acme_b`` would match
+    ``acme-b`` as a LIKE pattern. A repository name cannot hold ``%``."""
+    _import_into(lib, 'acme-b', {'d.md': b'# D\n'})
+    acme_b = git(lib.root / 'git' / 'acme-b', 'rev-parse', 'main')
+    assert Artifact.objects.get(file='git/acme-b/strategy/d.md').latest_commit == acme_b
+    gitrepo.Repo(empty).create()
+    Artifact.objects.create(file=f'git/{empty}/strategy/x.md', original_filename='x.md', source='git')
+    seen = {}
+    assert library_reconcile.reconcile_pass(seen) == (1, 0)
+    assert seen == {'acme-b': acme_b}
+    assert '1 document(s) checked, 0 announced' in reconcile()
+
+
 # --------------------------------------------------------------- the lock
 
 def test_a_save_waits_for_the_lock_another_thread_holds(committed_lib):
