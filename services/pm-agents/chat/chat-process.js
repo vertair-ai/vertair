@@ -203,14 +203,20 @@ async function main() {
       .catch((err) => log(`session ${session.id}: an event was not written: ${err.message}`));
   }
 
+  // Starts the turn of the next waiting message. A send that throws is that
+  // message's turn: its error, then its turn_end, as a turn that fails inside
+  // the tool gives them. Then the next message is tried. Each is tried once,
+  // so a tool that refuses every message empties the queue.
   function pump(session) {
-    if (session.ended || session.busy || !session.queue.length) return;
-    session.busy = true;
-    try {
-      session.tool.send(session.queue.shift());
-    } catch (err) {
-      session.busy = false;
-      write(session, { type: 'error', message: err.message });
+    while (!session.ended && !session.busy && session.queue.length) {
+      session.busy = true;
+      try {
+        session.tool.send(session.queue.shift());
+      } catch (err) {
+        session.busy = false;
+        write(session, { type: 'error', message: err.message });
+        write(session, { type: 'turn_end' });
+      }
     }
   }
 
@@ -296,6 +302,7 @@ async function main() {
             // the turn does not start, and the log holds no part of the message.
             log(`command ${entryId} ignored: its reference is not JSON`);
             write(session, { type: 'error', message: 'the message named its page in a form the chat cannot read' });
+            write(session, { type: 'turn_end' });
             break;
           }
           session.queue.push(turn);

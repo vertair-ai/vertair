@@ -606,6 +606,130 @@ test('each session gets its own token, home and temporary directory', async (t) 
   assert.ok(!JSON.stringify(second.env).includes(one.token));
 });
 
+// ------------------------------------- a message whose turn does not start
+
+// The chat process's environment for a stub tool whose send throws, as a
+// tool's send does when it cannot start the turn: a file it loads first
+// (NODE_OPTIONS=--require) wraps the stub adapter's sessions. With `refuse`
+// 'marked', the send throws for a message whose words begin with '/refuse';
+// with 'all', for every message except '/hold', the turn that lets the others
+// wait. The session's tool gets none of it: its environment is its own.
+function refusingTool(ws, refuse) {
+  const file = path.join(ws.root, 'refusing-tool.js');
+  fs.writeFileSync(file, `'use strict';
+const stub = require(${JSON.stringify(path.join(CHAT, 'adapters', 'stub.js'))});
+const create = stub.create;
+stub.create = (...args) => {
+  const session = create(...args);
+  const send = session.send;
+  session.send = (text) => {
+    const words = text.split('\\n')[0];
+    const refused = ${JSON.stringify(refuse)} === 'all' ? words !== '/hold' : words.startsWith('/refuse');
+    if (refused) throw new Error('the tool refused ' + words);
+    return send(text);
+  };
+  return session;
+};
+`);
+  return { NODE_OPTIONS: `--require ${file}` };
+}
+
+// A turn that runs until it is interrupted, so that the messages after it
+// wait in the queue. Resolves once its reply has streamed.
+async function holdTurn(ws, id) {
+  await message(ws, id, '/hold');
+  await until(async () => (await events(id)).some((entry) => entry.message.text === 'You wrote: /hold. '),
+    10000, 'the held reply');
+  return probe(ws, id);
+}
+
+// The events after the interrupted turn's turn_end.
+async function afterInterrupt(id) {
+  const all = await events(id);
+  const at = all.findIndex((entry) => entry.message.reason === 'interrupted');
+  return at < 0 ? [] : all.slice(at + 1).map((entry) => entry.message);
+}
+
+test('a send that throws gives its message an error and then a turn_end, and the message that waited gets its turn', async (t) => {
+  const ws = workspace(t);
+  await chatProcess(t, ws, refusingTool(ws, 'marked'));
+  const session = await startSession();
+  t.after(() => cleanup([session.id]));
+
+  const held = await holdTurn(ws, session.id);
+  await message(ws, session.id, '/refuse one');
+  const secondId = await message(ws, session.id, 'second');
+  // Both wait behind the held turn; its end starts the next.
+  await sleep(500);
+  await command({ type: 'interrupt', sessionId: session.id });
+  await until(() => allGone(held), 10000, 'the interrupted turn to end');
+
+  await until(async () => (await afterInterrupt(session.id)).filter((event) => event.type === 'turn_end').length === 2,
+    10000, 'the refused message\'s turn_end and the second message\'s turn');
+  const after = await afterInterrupt(session.id);
+  assert.deepEqual(after.map((event) => event.type), ['error', 'turn_end', 'text', 'tool_use', 'text', 'turn_end']);
+  assert.deepEqual(after[0], { type: 'error', message: 'the tool refused /refuse one' });
+  assert.deepEqual(after[1], { type: 'turn_end' });
+  assert.equal(after[2].text, 'You wrote: second. ');
+  const turn = await probe(ws, session.id);
+  assert.equal(turn.input, `second\n\n${VERTAIR_LINE}${JSON.stringify({ messageId: secondId })}`);
+});
+
+test('a tool that refuses every message: each waiting message gets one error and one turn_end, and the chat process goes on', async (t) => {
+  const ws = workspace(t);
+  const proc = await chatProcess(t, ws, refusingTool(ws, 'all'));
+  const session = await startSession();
+  t.after(() => cleanup([session.id]));
+
+  const held = await holdTurn(ws, session.id);
+  await message(ws, session.id, 'one');
+  await message(ws, session.id, 'two');
+  await sleep(500);
+  await command({ type: 'interrupt', sessionId: session.id });
+  await until(() => allGone(held), 10000, 'the interrupted turn to end');
+
+  const pairs = [
+    { type: 'error', message: 'the tool refused one' }, { type: 'turn_end' },
+    { type: 'error', message: 'the tool refused two' }, { type: 'turn_end' },
+  ];
+  await until(async () => (await afterInterrupt(session.id)).length >= 4, 10000, 'two pairs of error and turn_end');
+  // Each message is tried once: nothing more comes.
+  await sleep(1000);
+  assert.deepEqual(await afterInterrupt(session.id), pairs);
+
+  // The chat process goes on: a later message gets its own pair.
+  await message(ws, session.id, 'three');
+  await until(async () => (await afterInterrupt(session.id)).length >= 6, 10000, 'the third message\'s pair');
+  await sleep(500);
+  assert.deepEqual(await afterInterrupt(session.id),
+    [...pairs, { type: 'error', message: 'the tool refused three' }, { type: 'turn_end' }]);
+  assert.equal(proc.exited, null);
+});
+
+test('a message whose reference is not JSON: an error and then a turn_end, and the next message gets its turn', async (t) => {
+  const ws = workspace(t);
+  const proc = await chatProcess(t, ws);
+  const session = await startSession();
+  t.after(() => cleanup([session.id]));
+  await until(async () => (await (await client()).exists(liveKey(session.id))) === 1, 5000, 'the live key');
+
+  const words = `private words ${randomUUID()}`;
+  const bad = await command({ type: 'message', sessionId: session.id, text: words, id: randomUUID(), reference: '{"page":' });
+  await until(async () => (await eventTypes(session.id)).includes('turn_end'), 10000, 'the turn_end of the unread message');
+  assert.deepEqual((await events(session.id)).map((entry) => entry.message), [
+    { type: 'error', message: 'the message named its page in a form the chat cannot read' },
+    { type: 'turn_end' },
+  ]);
+  assert.match(proc.output, new RegExp(`command ${bad} ignored: its reference is not JSON`));
+  assert.ok(!proc.output.includes(words), 'the log holds the text of the message');
+
+  await message(ws, session.id, 'hello');
+  await until(async () => (await eventTypes(session.id)).filter((type) => type === 'turn_end').length === 2,
+    10000, 'the next message\'s turn');
+  assert.deepEqual(await eventTypes(session.id), ['error', 'turn_end', 'text', 'tool_use', 'text', 'turn_end']);
+  assert.equal((await events(session.id))[2].message.text, 'You wrote: hello. ');
+});
+
 // ------------------------------------------------------------ the ends (REQ-06)
 
 test('a session whose attached key expires ends, and its live key is deleted', async (t) => {
