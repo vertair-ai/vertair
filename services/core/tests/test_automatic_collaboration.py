@@ -256,6 +256,7 @@ def test_the_merged_repository_names_the_project(lib):
     assert WorkItem.objects.count() == 0
 
     acme = Repo(lib, PROJECT)
+    gitrepo.Repo(PROJECT).create()  # the import creates only the first repository
     acme.import_files({'a.md': PLAIN})
     turn_on()
     acme.write('docs/a.md', WAITING)

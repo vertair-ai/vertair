@@ -384,6 +384,7 @@ def test_req05_no_such_document_or_not_a_file_in_a_library_repository_answers_40
 
 def test_req05_a_document_in_another_projects_repository_answers_400(lib):
     _, session, _ = setup(lib)
+    gitrepo.Repo('library').create()  # the import creates only the first repository
     other = import_into(lib, {'x.md': A}, repo='library')['strategy/x.md']
     before = counts()
     message = refused(ask(session, ask_body(other)), 400, 'DOCUMENT_IN_ANOTHER_PROJECT')
