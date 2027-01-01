@@ -935,7 +935,7 @@ def test_disconnect_local_cancel_connect_shows_abandoned_and_a_resynced_done_pub
     assert project_config.get_mode(PROJECT)['mode'] == 'local'
 
     # Cancelled in core while the project is local.
-    store.transition_status(abandoned, 'cancelled', actor='an-operator')
+    store.transition_status(abandoned, 'cancelled', actor='an-operator', origin=write_gate.Origins.EXTERNAL_API)
     assert store.get_work_item(abandoned).status == 'cancelled'
     assert jira_instance.status_of('TP-80') == 'In Review', 'a local cancel writes nothing to Jira'
     events_before = kinds()

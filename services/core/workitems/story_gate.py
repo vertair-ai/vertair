@@ -273,7 +273,10 @@ def after_done(item: WorkItem) -> None:
     verdict = _verdict(item.id)
     if verdict is None or verdict.value != 'pass':
         return
-    store._apply_status_change(story, 'in-review', MOVE_ACTOR, write_gate.Origins.ROLLUP)
+    # Work-item paths REQ-08: a move that the table refuses leaves the story
+    # as it is, with the refusal's own comment, and no comment of a pass.
+    if store._apply_follow_on_move(story, 'in-review', MOVE_ACTOR, write_gate.Origins.ROLLUP) is None:
+        return
     store.append_comment(story.id, COMMENT_AUTHOR, _pass_comment(item, verdict),
                          source_message_id=f'story-gate:{item.id}:pass', origin=write_gate.Origins.ROLLUP)
 
