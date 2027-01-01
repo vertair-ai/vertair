@@ -36,9 +36,11 @@ theirs, the open markers, the links of open decisions, those of
 **The single read** answers with the feature as the list gives it, built by
 the same code (``_features_of``), and adds ``stateReason``, ``causes``,
 ``storyList``, ``tokens``, ``replaces`` and ``replacedBy``
-(``feature_details``), and ``start``, whether this reader may start the
-feature (Reshape Features REQ-14, ``feature_start``); the list has no
-``start``. Its key is the one of the list: a Feature
+(``feature_details``), and ``briefs``, the build briefs on ``main`` that
+are not replaced and cover the feature, approved or not (Reshape Features
+REQ-14, ``feature_start.briefs_of``); the list has no ``briefs``. A feature
+is not started from its own read: a build starts from its brief
+(``feature_start``). Its key is the one of the list: a Feature
 Specification's id, or ``<PRD id>:<name>`` for a planned row. The document
 of the key names the project, by the repository of its record; a key that
 the list of that project does not hold answers 404. Its statements are a
@@ -47,7 +49,7 @@ of ``feature_details``: the linked stories, their subtasks, the open
 decisions that affect a story, the pull requests, those of
 ``acceptance.current_checks``, those of ``token_totals.stories_total``, which
 depend on the depth of the tree and not on its width, and one for the
-supersession links, and those of ``feature_start.start_of``, which are a
+supersession links, and those of ``feature_start.briefs_of``, which are a
 fixed number too.
 
 The access rule is that of every library read (``library_view``): a
@@ -710,6 +712,6 @@ def read_feature(request, caller, key: str):
         listed = {feature['key']: feature for feature in body['features']}
         feature = listed.get(key)
         if feature is not None:
-            start = feature_start.for_reader(feature_start.start_of(feature), request.user)
-            return JsonResponse({**feature, **feature_details(feature, listed, extra), 'start': start})
+            return JsonResponse({**feature, **feature_details(feature, listed, extra),
+                                 'briefs': feature_start.briefs_of(feature)})
     return JsonResponse({'error': f'no feature {key!r}'}, status=404)
