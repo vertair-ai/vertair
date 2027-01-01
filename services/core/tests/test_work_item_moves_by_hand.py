@@ -193,8 +193,7 @@ def test_a_person_sets_each_status_of_an_open_decision_through_the_outside_inter
 # The approval is left out. The store refuses every move of an approval's
 # status that is not its assignee's answer, whatever the origin
 # (`store._validate_transition`, `APPROVAL_STATUS_TEXT`), so no call of the
-# webhook moves one. The row `outside-tool` names the approval all the same;
-# that is reported, and the table is not changed here.
+# webhook moves one, and the row `outside-tool` does not name the approval.
 
 @shows('outside-tool', 'task')
 @pytest.mark.parametrize('target', TEN)
