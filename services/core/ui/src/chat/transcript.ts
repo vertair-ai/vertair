@@ -1,8 +1,9 @@
 import type { ChatEvent } from './api';
+import type { Reference } from './reference';
 
 /** One line of the conversation the panel shows. */
 export type Entry =
-  | { kind: 'user'; id: string; text: string }
+  | { kind: 'user'; id: string; text: string; reference?: Reference }
   | { kind: 'assistant'; text: string }
   | { kind: 'tool'; name: string; input: string }
   | { kind: 'error'; message: string }
@@ -12,6 +13,42 @@ export interface Transcript {
   entries: Entry[];
   /** True from the person's message, or any agent output, until the turn ends or fails. */
   running: boolean;
+}
+
+const KINDS = ['work-item', 'document', 'feature'];
+const isText = (v: unknown): v is string => typeof v === 'string';
+
+/**
+ * The reference of a `user` event, from its JSON text: only its known fields, and only an address inside Vertair. Text that is
+ * not a reference gives none, so the message still shows.
+ */
+export function parseReference(json: string | undefined): Reference | undefined {
+  if (json === undefined || json === '') return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { page, address, open, unsaved } = value as Record<string, unknown>;
+  if (!isText(page) || !isText(address) || !address.startsWith('#/')) return undefined;
+  const reference: Reference = { page, address };
+  if (typeof open === 'object' && open !== null) {
+    const { kind, id, title, type } = open as Record<string, unknown>;
+    if (isText(kind) && KINDS.includes(kind) && isText(id) && isText(title)) {
+      reference.open = { kind: kind as NonNullable<Reference['open']>['kind'], id, title, ...(isText(type) ? { type } : {}) };
+    }
+  }
+  if (typeof unsaved === 'boolean') reference.unsaved = unsaved;
+  return reference;
+}
+
+/** The person's message from its `user` event, with the reference it carried when it had one. */
+function userEntry(event: ChatEvent): Entry {
+  const reference = parseReference(event.reference);
+  const entry = { kind: 'user' as const, id: event.id ?? '', text: event.text ?? '' };
+  return reference === undefined ? entry : { ...entry, reference };
 }
 
 export const emptyTranscript: Transcript = { entries: [], running: false };
@@ -24,7 +61,7 @@ export function applyEvent(t: Transcript, event: ChatEvent): Transcript {
   const last = t.entries[t.entries.length - 1];
   switch (event.type) {
     case 'user':
-      return { entries: [...t.entries, { kind: 'user', id: event.id ?? '', text: event.text ?? '' }], running: true };
+      return { entries: [...t.entries, userEntry(event)], running: true };
     case 'text': {
       const chunk = event.text ?? '';
       if (last?.kind === 'assistant') return { entries: [...t.entries.slice(0, -1), { kind: 'assistant', text: last.text + chunk }], running: true };

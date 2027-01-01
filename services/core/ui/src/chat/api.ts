@@ -1,6 +1,7 @@
 // The Chat panel's calls (Chat Panel REQ-01, REQ-02): only Core's chat routes under /api/chat/. The browser never
 // reaches the agent session itself; Core relays it.
 import { call, getJson, postJson } from './../platform/api';
+import type { Reference } from './reference';
 
 /** One live session in GET /api/chat/sessions. */
 export interface ChatSession {
@@ -19,6 +20,8 @@ export interface ChatEvent {
   input?: string;
   message?: string;
   reason?: string;
+  /** A `user` event's page reference, as JSON text; absent when the message carried none. */
+  reference?: string;
 }
 
 const base = (id: string) => `/api/chat/sessions/${encodeURIComponent(id)}`;
@@ -37,14 +40,17 @@ export async function startSession(repo: string | null): Promise<{ sessionId: st
 export interface OutgoingMessage {
   id: string;
   text: string;
+  /** The page the message is about, made at the press of "Send"; absent after "Remove". */
+  reference?: Reference;
 }
 
 /**
- * Sends one message. Core answers 202 once it has written the message's `user` event, and again with 202, starting no
+ * Sends one message, with the key `reference` only when the message has one. Core answers 202 once it has written the message's `user` event, and again with 202, starting no
  * second turn, for an id it already holds.
  */
 export async function sendMessage(sessionId: string, message: OutgoingMessage): Promise<void> {
-  await postJson(`${base(sessionId)}/messages`, { id: message.id, text: message.text });
+  const body = message.reference === undefined ? { id: message.id, text: message.text } : { id: message.id, text: message.text, reference: message.reference };
+  await postJson(`${base(sessionId)}/messages`, body);
 }
 
 /** Ends the current turn; the session still takes a prompt. */

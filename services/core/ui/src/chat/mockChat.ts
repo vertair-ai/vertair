@@ -208,8 +208,9 @@ export function mockChat(api: MockApi, options: MockChatOptions = {}) {
       const r = take('message');
       if (r) return r;
       const b = body();
-      if (Object.keys(b).some((k) => k !== 'text' && k !== 'id') || typeof b.text !== 'string' || b.text === '') return { status: 400, body: { error: 'text must be a non-empty string' } };
+      if (Object.keys(b).some((k) => k !== 'text' && k !== 'id' && k !== 'reference') || typeof b.text !== 'string' || b.text === '') return { status: 400, body: { error: 'text must be a non-empty string' } };
       if (b.id !== undefined && (typeof b.id !== 'string' || !UUID_FORM.test(b.id))) return { status: 400, body: { error: 'id must be a UUID' } };
+      if (b.reference !== undefined && (typeof b.reference !== 'object' || b.reference === null || Array.isArray(b.reference))) return { status: 400, body: { error: 'reference must be an object' } };
       const s = mine(id);
       if (!s) return { status: 404, body: { error: 'no such session' } };
       const messageId = typeof b.id === 'string' ? b.id.toLowerCase() : crypto.randomUUID();
@@ -219,7 +220,9 @@ export function mockChat(api: MockApi, options: MockChatOptions = {}) {
         chat.messages.push(b.text);
         chat.messageIds.push(messageId);
         // The event comes before the command: the person's message stands in the stream before any reply.
-        chat.emit(id, { type: 'user', id: messageId, text: b.text });
+        // Core writes the reference into the event as JSON text, and leaves the field out when the message has none.
+        const reference = b.reference === undefined ? {} : { reference: JSON.stringify(b.reference) };
+        chat.emit(id, { type: 'user', id: messageId, text: b.text, ...reference });
       }
       return lost('message', { status: 202, body: { sessionId: id, result: 'sent', id: messageId } });
     }
