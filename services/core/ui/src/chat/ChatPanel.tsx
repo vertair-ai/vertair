@@ -1,19 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { GateError } from '../platform/api';
-import { refusalText } from '../platform/library';
-import { endSession, eventsUrl, interruptSession, listSessions, sendMessage, startSession, type ChatEvent, type ChatSession } from './api';
-import { applyEvent, emptyTranscript, withPrompt, type Entry, type Transcript } from './transcript';
+import type { Entry } from './transcript';
+import { useChat } from './useChat';
 import { useSendFocus } from '../components/useSendFocus';
 import { MarkdownView } from '../components/MarkdownView';
-
-/**
- * `EventSource.CLOSED`: the browser has given up. It does so for any answer but a stream: a 404 (the session is gone),
- * and also a 503 (Core cannot reach its event store) or a 400, so CLOSED alone does not say the session ended.
- */
-const CLOSED = 2;
-
-/** Shown when a live session's stream was refused: the session stays listed, and opening it again retries. */
-const STREAM_LOST = "The session's events could not be read. Open it again to retry.";
 
 const button = 'score-ui cursor-pointer rounded-control border border-border bg-transparent px-2 py-0.5 text-foreground disabled:cursor-default disabled:opacity-50';
 
@@ -74,107 +63,27 @@ function EntryLine({ entry, onDrawn }: { entry: Entry; onDrawn: () => void }) {
 }
 
 /**
- * The Chat panel (Chat Panel REQ-01), in the document view's left panel below the tree. It shows the conversation with
- * one agent session and streams the session's events as they arrive. It offers four controls: start a session, send,
- * interrupt (which ends the current turn) and end session (which stops the session). It lists the person's live
- * sessions, from which the person reopens or ends each one, and shows Core's reason when a start is refused.
+ * The Chat panel (Chat Panel REQ-01, REQ-05), in the document view's left panel below the tree. It draws the state that
+ * `useChat` holds: the person's live chats, from which each is opened or ended, the open chat's conversation as its
+ * stream gives it, and the message box. With no chat open, "Send" starts a chat and sends the message to it. A message
+ * Core did not accept stays in the box, with Core's reason beside it. "Interrupt" ends the current turn.
  */
 export function ChatPanel({ repos }: { repos: string[] }) {
-  const [sessions, setSessions] = useState<ChatSession[] | null>(null);
-  const [listNote, setListNote] = useState<string | null>(null);
-  const [endedNote, setEndedNote] = useState<string | null>(null);
-  const [open, setOpen] = useState<ChatSession | null>(null);
-  const [transcript, setTranscript] = useState<Transcript>(emptyTranscript);
-  const [reconnecting, setReconnecting] = useState(false);
-  const [text, setText] = useState('');
-  const [repo, setRepo] = useState<string>('');
-  const [starting, setStarting] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const openRef = useRef(open);
-  openRef.current = open;
+  const chat = useChat(repos);
+  const { open, transcript, sending, sendOutcome } = chat;
+  const openId = open?.sessionId ?? null;
   const log = useRef<HTMLDivElement>(null);
   // A pressed button is disabled while its request runs, so a browser gives the focus to the page's body. Each value is null
   // until the person presses the control, so the panel never takes the focus by itself.
-  const startButton = useRef<HTMLButtonElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const [startPressed, setStartPressed] = useState<true | null>(null);
-  const [sendOutcome, setSendOutcome] = useState<'sent' | 'refused' | null>(null);
   // The session whose "Interrupt" the person pressed, until its turn ends.
   const [interruptPressed, setInterruptPressed] = useState<string | null>(null);
 
-  const fail = useCallback((e: unknown, set: (text: string) => void) => {
-    // A gate replaces the whole page; every other refusal is shown in Core's words.
-    if (!(e instanceof GateError)) set(refusalText(e));
-  }, []);
-
-  const refresh = useCallback(async (): Promise<ChatSession[] | null> => {
-    try {
-      const list = await listSessions();
-      setSessions(list);
-      setListNote(null);
-      return list;
-    } catch (e) {
-      setSessions((s) => s ?? []);
-      fail(e, setListNote);
-      return null;
-    }
-  }, [fail]);
-
-  // The person's live sessions: after a reload the panel lists whatever is still live.
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  // The chosen repository: the first one, until the person picks another.
-  const repoChoice = repos.includes(repo) ? repo : (repos[0] ?? '');
-
-  // The open session's events. A new connection starts at the session's first event, so reopening shows them all;
-  // the browser's own reconnect sends Last-Event-ID, so none repeats.
-  const openId = open?.sessionId ?? null;
-  useEffect(() => {
-    if (openId === null) return;
-    setTranscript(emptyTranscript);
-    setReconnecting(false);
-    const source = new EventSource(eventsUrl(openId));
-    let lastId: string | null = null;
-    source.onopen = () => setReconnecting(false);
-    source.onmessage = (message: MessageEvent<string>) => {
-      if (message.lastEventId !== '' && message.lastEventId === lastId) return;
-      lastId = message.lastEventId;
-      let event: ChatEvent;
-      try {
-        event = JSON.parse(message.data) as ChatEvent;
-      } catch {
-        return;
-      }
-      setReconnecting(false);
-      setTranscript((t) => applyEvent(t, event));
-    };
-    source.onerror = () => {
-      if (source.readyState !== CLOSED) {
-        setReconnecting(true);
-        return;
-      }
-      // Whether the session ended is Core's answer, not the closed stream's: re-read the list. Only a list that was
-      // read and lacks the session means it ended; a failed read keeps the session listed, with the list's error.
-      setReconnecting(false);
-      void refresh().then((live) => {
-        if (openRef.current?.sessionId !== openId) return;
-        setOpen(null);
-        if (live !== null && !live.some((s) => s.sessionId === openId)) setEndedNote('The session has ended.');
-        else setRefusal(STREAM_LOST);
-      });
-    };
-    return () => source.close();
-  }, [openId, refresh]);
-
-  // After "Start session" the focus goes back to it. After a refused send the text is still there, so it goes back to
-  // "Send"; after a sent message the field is empty and "Send" is disabled, so it goes to the field.
-  useSendFocus(startPressed, starting, startButton);
-  useSendFocus(sendOutcome === 'refused' ? sendOutcome : null, busy, sendButton);
-  useSendFocus(sendOutcome === 'sent' ? sendOutcome : null, busy, field);
+  // After a refused send the text is still there, so the focus goes back to "Send"; after a sent message the field is
+  // empty and "Send" is disabled, so it goes to the field.
+  useSendFocus(sendOutcome === 'refused' ? sendOutcome : null, sending, sendButton);
+  useSendFocus(sendOutcome === 'sent' ? sendOutcome : null, sending, field);
   // "Interrupt" is disabled once the turn has ended; when the person had pressed it, the focus goes to the field.
   const interrupting = interruptPressed !== null && interruptPressed === openId ? interruptPressed : null;
   useSendFocus(interrupting, transcript.running, field);
@@ -189,119 +98,63 @@ export function ChatPanel({ repos }: { repos: string[] }) {
   }, []);
   useEffect(() => scrollToEnd(), [transcript, scrollToEnd]);
 
-  async function start() {
-    setStarting(true);
-    setStartPressed(true);
-    setRefusal(null);
-    try {
-      const made = await startSession(repos.length > 1 ? repoChoice : null);
-      const session: ChatSession = { sessionId: made.sessionId, repo: made.repo, startedAt: new Date().toISOString() };
-      setSessions((list) => [...(list ?? []).filter((s) => s.sessionId !== session.sessionId), session]);
-      setEndedNote(null);
-      setOpen(session);
-    } catch (e) {
-      fail(e, setRefusal);
-    } finally {
-      setStarting(false);
-    }
-  }
-
-  async function send(e: FormEvent) {
+  function send(e: FormEvent) {
     e.preventDefault();
-    const message = text.trim();
-    if (open === null || message === '' || busy) return;
-    const id = open.sessionId;
-    setBusy(true);
-    setSendOutcome(null);
-    setRefusal(null);
-    try {
-      await sendMessage(id, message);
-      setText('');
-      setTranscript((t) => withPrompt(t, message));
-      setSendOutcome('sent');
-    } catch (err) {
-      setSendOutcome('refused');
-      fail(err, setRefusal);
-      void refresh();
-    } finally {
-      setBusy(false);
-    }
+    void chat.send();
   }
 
   async function interrupt() {
-    if (open === null) return;
-    const id = open.sessionId;
-    setRefusal(null);
+    if (openId === null) return;
+    const id = openId;
     setInterruptPressed(id);
-    try {
-      await interruptSession(id);
-    } catch (err) {
-      // A refused interrupt did not end the turn, and the button keeps the focus.
-      setInterruptPressed((p) => (p === id ? null : p));
-      fail(err, setRefusal);
-    }
+    // A refused interrupt did not end the turn, and the button keeps the focus.
+    if (!(await chat.interrupt())) setInterruptPressed((p) => (p === id ? null : p));
   }
 
-  async function end(session: ChatSession) {
-    setRefusal(null);
-    try {
-      await endSession(session.sessionId);
-    } catch (err) {
-      fail(err, setRefusal);
-      // A 404 means the session is already gone; any other refusal leaves it where it is.
-      const live = await refresh();
-      if (live !== null && !live.some((s) => s.sessionId === session.sessionId)) setOpen((o) => (o?.sessionId === session.sessionId ? null : o));
-      return;
-    }
-    setSessions((list) => (list === null ? list : list.filter((s) => s.sessionId !== session.sessionId)));
-    if (openRef.current?.sessionId === session.sessionId) setOpen(null);
-  }
-
+  const note = chat.listNote ?? chat.endedNote;
   return (
     <section aria-label="Chat" className="flex max-h-[55%] min-h-[220px] shrink-0 flex-col gap-2 border-t border-border bg-background p-3">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="score-subheading m-0 flex-1">Chat</h2>
-        {repos.length > 1 && (
+        {open === null && chat.repos.length > 1 && (
           <label className="flex items-center gap-1">
             <span className="sr-only">Repository</span>
-            <select value={repoChoice} onChange={(e) => setRepo(e.target.value)} className="score-ui rounded-control border border-border bg-surface-sunken px-1 py-0.5">
-              {repos.map((r) => (
+            <select value={chat.repo} onChange={(e) => chat.setRepo(e.target.value)} className="score-ui rounded-control border border-border bg-surface-sunken px-1 py-0.5">
+              {chat.repos.map((r) => (
                 <option key={r}>{r}</option>
               ))}
             </select>
           </label>
         )}
-        <button ref={startButton} type="button" className={button} disabled={starting} onClick={() => void start()}>
-          {starting ? 'Starting…' : 'Start session'}
-        </button>
+        {open !== null && (
+          <button type="button" className={button} onClick={chat.closeChat}>
+            All chats
+          </button>
+        )}
       </div>
-      {refusal !== null && (
+      {chat.refusal !== null && (
         <p role="alert" className="m-0 text-destructive">
-          {refusal}
+          {chat.refusal}
         </p>
       )}
-      {(listNote ?? endedNote) !== null && (
+      {note !== null && (
         <p data-chat-note aria-live="polite" className="score-ui m-0 text-muted-foreground">
-          {listNote ?? endedNote}
+          {note}
         </p>
       )}
-      {sessions !== null && sessions.length > 0 && (
+      {chat.sessions !== null && chat.sessions.length > 0 && (
         <ol aria-label="Chat sessions" className="m-0 flex list-none flex-col gap-1 p-0">
-          {sessions.map((s) => {
+          {chat.sessions.map((s) => {
             const current = s.sessionId === openId;
             return (
               <li key={s.sessionId} data-session={s.sessionId} className="score-ui flex items-center gap-2">
                 <span className={`min-w-0 flex-1 truncate ${current ? 'font-semibold' : ''}`} title={s.startedAt}>
                   {s.repo} · {new Date(s.startedAt).toLocaleTimeString()}
                 </span>
-                <button type="button" className={button} aria-label={`Open session in ${s.repo} started ${s.startedAt}`} aria-pressed={current} disabled={current} onClick={() => {
-                    setEndedNote(null);
-                    setRefusal(null);
-                    setOpen(s);
-                  }}>
+                <button type="button" className={button} aria-label={`Open session in ${s.repo} started ${s.startedAt}`} aria-pressed={current} disabled={current} onClick={() => chat.openChat(s)}>
                   Open
                 </button>
-                <button type="button" className={button} aria-label={`End session in ${s.repo} started ${s.startedAt}`} onClick={() => void end(s)}>
+                <button type="button" className={button} aria-label={`End session in ${s.repo} started ${s.startedAt}`} onClick={() => void chat.end(s)}>
                   End session
                 </button>
               </li>
@@ -310,38 +163,39 @@ export function ChatPanel({ repos }: { repos: string[] }) {
         </ol>
       )}
       {open !== null && (
-        <>
-          <div ref={log} role="log" aria-label="Conversation" aria-live="polite" className="score-ui min-h-[80px] flex-1 overflow-auto rounded-control border border-border">
-            {transcript.entries.map((entry, i) => (
-              <EntryLine key={i} entry={entry} onDrawn={scrollToEnd} />
-            ))}
-            {reconnecting && <p className="m-0 px-2 text-[12px] text-muted-foreground">Reconnecting…</p>}
-          </div>
-          <form onSubmit={(e) => void send(e)} className="flex flex-col gap-1">
-            <label className="flex flex-col gap-1">
-              <span className="sr-only">Message</span>
-              <textarea
-                ref={field}
-                value={text}
-                rows={2}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void send(e);
-                }}
-                className="score-ui resize-none rounded-control border border-border bg-surface-sunken p-1 text-foreground"
-              />
-            </label>
-            <div className="flex gap-2">
-              <button ref={sendButton} type="submit" className={button} disabled={busy || text.trim() === ''}>
-                Send
-              </button>
-              <button type="button" className={button} disabled={!transcript.running} onClick={() => void interrupt()}>
-                Interrupt
-              </button>
-            </div>
-          </form>
-        </>
+        <div ref={log} role="log" aria-label="Conversation" aria-live="polite" className="score-ui min-h-[80px] flex-1 overflow-auto rounded-control border border-border">
+          {transcript.entries.map((entry, i) => (
+            <EntryLine key={i} entry={entry} onDrawn={scrollToEnd} />
+          ))}
+          {chat.reconnecting && <p className="m-0 px-2 text-[12px] text-muted-foreground">Reconnecting…</p>}
+        </div>
       )}
+      <form onSubmit={send} className="flex flex-col gap-1">
+        <label className="flex flex-col gap-1">
+          <span className="sr-only">Message</span>
+          <textarea
+            ref={field}
+            value={chat.text}
+            rows={2}
+            placeholder={open === null ? 'A message starts a new chat' : undefined}
+            onChange={(e) => chat.setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e);
+            }}
+            className="score-ui resize-none rounded-control border border-border bg-surface-sunken p-1 text-foreground"
+          />
+        </label>
+        <div className="flex gap-2">
+          <button ref={sendButton} type="submit" className={button} disabled={sending || chat.text.trim() === ''}>
+            {sending && open === null ? 'Starting…' : 'Send'}
+          </button>
+          {open !== null && (
+            <button type="button" className={button} disabled={!transcript.running} onClick={() => void interrupt()}>
+              Interrupt
+            </button>
+          )}
+        </div>
+      </form>
     </section>
   );
 }

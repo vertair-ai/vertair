@@ -2,7 +2,7 @@ import type { ChatEvent } from './api';
 
 /** One line of the conversation the panel shows. */
 export type Entry =
-  | { kind: 'user'; text: string }
+  | { kind: 'user'; id: string; text: string }
   | { kind: 'assistant'; text: string }
   | { kind: 'tool'; name: string; input: string }
   | { kind: 'error'; message: string }
@@ -10,21 +10,21 @@ export type Entry =
 
 export interface Transcript {
   entries: Entry[];
-  /** True from the person's prompt, or any agent output, until the turn ends or fails. */
+  /** True from the person's message, or any agent output, until the turn ends or fails. */
   running: boolean;
 }
 
 export const emptyTranscript: Transcript = { entries: [], running: false };
 
-/** The person's own prompt, shown at once (the session's stream carries only the agent's events). */
-export function withPrompt(t: Transcript, text: string): Transcript {
-  return { entries: [...t.entries, { kind: 'user', text }], running: true };
-}
-
-/** Folds one event into the conversation: consecutive text chunks become one reply. An unknown type is ignored. */
+/**
+ * Folds one event into the conversation: the person's message (`user`, which Core writes when it accepts one),
+ * and the agent's output, where consecutive text chunks become one reply. An unknown type is ignored.
+ */
 export function applyEvent(t: Transcript, event: ChatEvent): Transcript {
   const last = t.entries[t.entries.length - 1];
   switch (event.type) {
+    case 'user':
+      return { entries: [...t.entries, { kind: 'user', id: event.id ?? '', text: event.text ?? '' }], running: true };
     case 'text': {
       const chunk = event.text ?? '';
       if (last?.kind === 'assistant') return { entries: [...t.entries.slice(0, -1), { kind: 'assistant', text: last.text + chunk }], running: true };

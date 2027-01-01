@@ -1,0 +1,248 @@
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { setCsrfToken } from '../platform/api';
+import { mockApi } from '../testing/mockApi';
+import { ChatPanel } from './ChatPanel';
+import { mockChat } from './mockChat';
+import { MESSAGE_LOST, START_LOST, useChat } from './useChat';
+
+const UUID_FORM = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The hook against a mock of Core's chat routes, with the CSRF token that the page's start would have set. */
+function setup(options: { repos?: string[]; limit?: number } = {}) {
+  const api = mockApi({ repos: options.repos });
+  const chat = mockChat(api, options);
+  setCsrfToken('tok');
+  return { api, chat };
+}
+
+/** The bodies of the message posts, in order. */
+const messageBodies = (api: ReturnType<typeof mockApi>) =>
+  api.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/messages')).map((r) => JSON.parse(String(r.body)) as { id: string; text: string });
+
+async function mounted() {
+  const hook = renderHook(() => useChat());
+  await waitFor(() => expect(hook.result.current.sessions).not.toBeNull());
+  return hook;
+}
+
+async function type(hook: Awaited<ReturnType<typeof mounted>>, text: string) {
+  act(() => hook.result.current.setText(text));
+}
+
+async function send(hook: Awaited<ReturnType<typeof mounted>>) {
+  await act(() => hook.result.current.send());
+}
+
+describe('the first "Send" starts the chat (REQ-05)', () => {
+  it('starts a chat and then sends the message to it, and the box empties once Core answered 202', async () => {
+    const { api, chat } = setup();
+    const hook = await mounted();
+    expect(chat.calls).toEqual(['GET /api/chat/sessions']);
+    await type(hook, '  Summarise the doc ');
+    await send(hook);
+    const id = [...chat.sessions.keys()][0];
+    expect(chat.calls).toEqual(['GET /api/chat/sessions', 'POST /api/chat/sessions', `POST /api/chat/sessions/${id}/messages`]);
+    expect(messageBodies(api)).toEqual([{ id: expect.stringMatching(UUID_FORM), text: 'Summarise the doc' }]);
+    expect(hook.result.current.open?.sessionId).toBe(id);
+    expect(hook.result.current.text).toBe('');
+    expect(hook.result.current.refusal).toBeNull();
+    expect(chat.messages).toEqual(['Summarise the doc']);
+  });
+
+  it('starts nothing on opening, or on a send with an empty box', async () => {
+    const { chat } = setup();
+    const hook = await mounted();
+    await type(hook, '   ');
+    await send(hook);
+    expect(chat.calls).toEqual(['GET /api/chat/sessions']);
+  });
+
+  it.each([
+    ['409', 409, 'You already have 2 chat sessions; end one first.'],
+    ['503', 503, 'The chat service did not answer in time.'],
+  ])('keeps the text and shows the reason when the start is refused with %s', async (_n, status, reason) => {
+    const { chat } = setup();
+    const hook = await mounted();
+    chat.refuseNext('start', status, { error: reason });
+    await type(hook, 'Hello');
+    await send(hook);
+    expect(hook.result.current.refusal).toBe(reason);
+    expect(hook.result.current.text).toBe('Hello');
+    expect(hook.result.current.open).toBeNull();
+    expect(chat.messages).toEqual([]);
+  });
+
+  it('reads the list again and keeps the text when the answer to the start is lost', async () => {
+    const { chat } = setup();
+    const hook = await mounted();
+    chat.loseNext('start');
+    await type(hook, 'Hello');
+    await send(hook);
+    expect(hook.result.current.refusal).toBe(START_LOST);
+    expect(hook.result.current.text).toBe('Hello');
+    expect(hook.result.current.open).toBeNull();
+    await waitFor(() => expect(chat.calls.filter((c) => c === 'GET /api/chat/sessions')).toHaveLength(2));
+    // The chat did start, and the list that was read again holds it; no message was sent.
+    await waitFor(() => expect(hook.result.current.sessions?.map((s) => s.sessionId)).toEqual([...chat.sessions.keys()]));
+    expect(chat.messages).toEqual([]);
+  });
+});
+
+describe('the message\'s id (REQ-05)', () => {
+  it('sends the same id again when it repeats a send after a lost answer, and Core starts one turn', async () => {
+    const { api, chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'first');
+    await send(hook);
+    chat.loseNext('message');
+    await type(hook, 'Hello');
+    await send(hook);
+    expect(hook.result.current.refusal).toBe(MESSAGE_LOST);
+    expect(hook.result.current.text).toBe('Hello');
+    await send(hook);
+    const [, lost, repeat] = messageBodies(api);
+    expect(repeat).toEqual(lost);
+    expect(repeat.id).toMatch(UUID_FORM);
+    // Core accepted the first post; the repeat started no second turn and wrote no second event.
+    expect(chat.messages).toEqual(['first', 'Hello']);
+    expect(hook.result.current.text).toBe('');
+    expect(hook.result.current.refusal).toBeNull();
+    await waitFor(() => expect(hook.result.current.transcript.entries.filter((e) => e.kind === 'user')).toHaveLength(2));
+  });
+
+  it('makes a new id once Core answered 202, and when the person changes the text', async () => {
+    const { api, chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'one');
+    await send(hook);
+    chat.refuseNext('message', 503, { error: 'Chat is unavailable.' });
+    await type(hook, 'two');
+    await send(hook);
+    await type(hook, 'two, changed');
+    await send(hook);
+    const ids = messageBodies(api).map((b) => b.id);
+    expect(new Set(ids).size).toBe(3);
+  });
+});
+
+describe('what the panel shows (REQ-05)', () => {
+  it('shows the person\'s message when its user event arrives in the stream, with the id it was sent with', async () => {
+    const { api, chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'Hello');
+    await send(hook);
+    const [{ id }] = messageBodies(api);
+    await waitFor(() => expect(hook.result.current.transcript.entries).toEqual([{ kind: 'user', id, text: 'Hello' }]));
+    expect(hook.result.current.transcript.running).toBe(true);
+    // The stream holds it, so a reopened chat shows it too.
+    const session = [...chat.sessions.values()][0];
+    expect(session.events.map((e) => e.fields)).toEqual([{ type: 'user', id, text: 'Hello' }]);
+  });
+
+  it.each([
+    ['409', (chat: ReturnType<typeof mockChat>) => chat.refuseNext('message', 409, { error: 'the session is busy' }), 'the session is busy'],
+    ['503', (chat: ReturnType<typeof mockChat>) => chat.refuseNext('message', 503, { error: 'Chat is unavailable.' }), 'Chat is unavailable.'],
+    ['404', (chat: ReturnType<typeof mockChat>) => chat.sessions.clear(), 'no such session'],
+    // The request never reached Core.
+    ['a lost connection', () => void vi.mocked(fetch).mockRejectedValueOnce(new TypeError('Failed to fetch')), MESSAGE_LOST],
+  ])('keeps a failed message in the box with the reason, for %s, and shows no message for it', async (_n, fail, reason) => {
+    const { chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'first');
+    await send(hook);
+    await waitFor(() => expect(hook.result.current.transcript.entries).toHaveLength(1));
+    fail(chat);
+    await type(hook, 'Hello');
+    await send(hook);
+    expect(hook.result.current.refusal).toBe(reason);
+    expect(hook.result.current.text).toBe('Hello');
+    expect(hook.result.current.sendOutcome).toBe('refused');
+    expect(chat.messages).toEqual(['first']);
+    expect(hook.result.current.transcript.entries.filter((e) => e.kind === 'user')).toHaveLength(1);
+  });
+
+  it('shows the same order in two hooks on one chat', async () => {
+    const { chat } = setup();
+    const a = await mounted();
+    const b = await mounted();
+    await type(a, 'from a');
+    await send(a);
+    const session = [...chat.sessions.values()][0];
+    act(() => b.result.current.openChat({ sessionId: session.sessionId, repo: session.repo, startedAt: session.startedAt }));
+    chat.emit(session.sessionId, { type: 'text', text: 'reply one' });
+    await type(b, 'from b');
+    await send(b);
+    await type(a, 'again from a');
+    await send(a);
+    chat.emit(session.sessionId, { type: 'turn_end' });
+    const kinds = ['user', 'assistant', 'user', 'user', 'turn-end'];
+    await waitFor(() => expect(a.result.current.transcript.entries.map((e) => e.kind)).toEqual(kinds));
+    await waitFor(() => expect(b.result.current.transcript.entries).toEqual(a.result.current.transcript.entries));
+    expect(a.result.current.transcript.entries.filter((e) => e.kind === 'user').map((e) => (e.kind === 'user' ? e.text : ''))).toEqual(['from a', 'from b', 'again from a']);
+  });
+
+  it('opens a failed stream again after its last event, and repeats none', async () => {
+    const { chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'Hello');
+    await send(hook);
+    const session = [...chat.sessions.values()][0];
+    chat.emit(session.sessionId, { type: 'text', text: 'one ' });
+    await waitFor(() => expect(hook.result.current.transcript.entries).toHaveLength(2));
+    const stream = chat.streams(session.sessionId)[0];
+    act(() => stream.drop());
+    expect(hook.result.current.reconnecting).toBe(true);
+    session.events.push({ id: String(session.events.length + 1), fields: { type: 'text', text: 'two' } });
+    chat.reconnect();
+    await waitFor(() => expect(hook.result.current.transcript.entries).toEqual([
+      { kind: 'user', id: expect.stringMatching(UUID_FORM), text: 'Hello' },
+      { kind: 'assistant', text: 'one two' },
+    ]));
+    expect(stream.connections).toEqual([null, '2']);
+    expect(hook.result.current.reconnecting).toBe(false);
+  });
+});
+
+describe('waiting messages and the keyboard (REQ-05)', () => {
+  it('sends while a turn runs, and each message gets its turn in order', async () => {
+    const { chat } = setup();
+    const hook = await mounted();
+    await type(hook, 'first');
+    await send(hook);
+    const session = [...chat.sessions.values()][0];
+    chat.emit(session.sessionId, { type: 'text', text: 'working' });
+    await waitFor(() => expect(hook.result.current.transcript.running).toBe(true));
+    await type(hook, 'second');
+    await send(hook);
+    await type(hook, 'third');
+    await send(hook);
+    expect(chat.messages).toEqual(['first', 'second', 'third']);
+    expect(hook.result.current.refusal).toBeNull();
+  });
+
+  it.each([
+    ['Ctrl+Enter', '{Control>}{Enter}{/Control}'],
+    ['Cmd+Enter', '{Meta>}{Enter}{/Meta}'],
+  ])('%s sends', async (_n, keys) => {
+    const { chat } = setup();
+    const user = userEvent.setup();
+    render(<ChatPanel repos={['library']} />);
+    const box = await screen.findByRole('textbox', { name: 'Message' });
+    await user.type(box, 'By keyboard');
+    await user.type(box, keys);
+    await waitFor(() => expect(chat.messages).toEqual(['By keyboard']));
+    await waitFor(() => expect(box).toHaveValue(''));
+    expect(await screen.findByText('By keyboard')).toBeInTheDocument();
+  });
+
+  it('Enter alone sends nothing', async () => {
+    const { chat } = setup();
+    const user = userEvent.setup();
+    render(<ChatPanel repos={['library']} />);
+    const box = await screen.findByRole('textbox', { name: 'Message' });
+    await user.type(box, 'Line{Enter}');
+    expect(box).toHaveValue('Line\n');
+    expect(chat.calls).toEqual(['GET /api/chat/sessions']);
+  });
+});
