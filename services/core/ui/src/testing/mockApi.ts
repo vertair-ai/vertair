@@ -6,6 +6,7 @@ import App from '../App';
 import type { Acceptance, AcceptanceRecord, AcceptanceWrite } from '../platform/acceptance';
 import type { Release, ReleaseApprovalWrite } from '../platform/releases';
 import type { Feature, FeatureDetail, Features, FeatureStart, ReshapeRequest } from '../platform/features';
+import type { BuildStart } from '../platform/buildBriefs';
 import type { PrdRequestProject } from '../platform/prdRequests';
 import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
 import type { DocumentsByStatusList } from '../platform/documentsByStatus';
@@ -80,6 +81,18 @@ export interface MockOptions {
    */
   start?: (key: string, body: { brief: string }) => Answer | undefined;
   /**
+   * What `GET /api/build-briefs/<id>/start` answers (Reshape Features REQ-14), as a function of the brief's id, called at each
+   * read so that a test can change it between reads; a `BuildStart` answers 200, an `Answer` answers as it says, and undefined
+   * passes to the default, which answers `BUILD_START_NOT_APPROVED` for any id.
+   */
+  buildStart?: (id: string) => BuildStart | Answer | undefined;
+  /**
+   * What `POST /api/build-briefs/<id>/start` answers (Reshape Features REQ-15), as a function of the id and the body; undefined
+   * passes to the default, which answers 201 with a new task the first time for a brief, and 200 with the same task afterwards.
+   * The task's id is `task-<brief>`.
+   */
+  startBuild?: (id: string, body: { features: string[] }) => Answer | undefined;
+  /**
    * What `POST /api/work-items/<id>/approval` answers (Decision and Approval Types REQ-08) before the default, as a function of
    * the id and the body; undefined passes to the default. A test gives a refusal with it, such as a 409 the default would not give.
    * The default refuses in the order of REQ-08's table and otherwise records the answer as Core does.
@@ -108,6 +121,15 @@ export const START_NOT_OFFERED: FeatureStart = {
   missing: 'This feature has no approved build brief.',
   links: [],
   brief: null,
+  approval: null,
+  covers: [],
+  task: null,
+};
+
+/** The read of the start of a brief whose test gives none: not offered, with Core's sentence for a brief not approved (REQ-14). */
+export const BUILD_START_NOT_APPROVED: BuildStart = {
+  offered: false,
+  missing: 'This build brief is not approved yet, or its approval is not merged.',
   approval: null,
   covers: [],
   task: null,
@@ -294,6 +316,10 @@ export function mockApi(options: MockOptions = {}) {
   const startRequests: { key: string; body: { brief: string } }[] = [];
   /** The tasks that the default answer of a start made, by brief. */
   const starts = new Map<string, string>();
+  /** Every body sent to `POST /api/build-briefs/<id>/start`, in order, with its id, whatever the answer. */
+  const buildStartRequests: { id: string; body: { features: string[] } }[] = [];
+  /** The tasks that the default answer of a build's start made, by brief. */
+  const buildStarts = new Map<string, string>();
 
   function tree(repo: string): TreeEntry[] {
     const root: TreeEntry[] = [];
@@ -381,6 +407,24 @@ export function mockApi(options: MockOptions = {}) {
       if (before !== undefined) return { status: 200, body: { task: before } };
       const task = `task-${body.brief}`;
       starts.set(body.brief, task);
+      return { status: 201, body: { task } };
+    }
+    const buildStart = /^\/api\/build-briefs\/([^/?]+)\/start$/.exec(path);
+    if (buildStart && method === 'GET') {
+      const given = options.buildStart?.(decodeURIComponent(buildStart[1]));
+      if (given === undefined) return { status: 200, body: BUILD_START_NOT_APPROVED };
+      return 'offered' in given ? { status: 200, body: given } : given;
+    }
+    if (buildStart && method === 'POST') {
+      const id = decodeURIComponent(buildStart[1]);
+      const body = JSON.parse(req.body as string) as { features: string[] };
+      buildStartRequests.push({ id, body });
+      const given = options.startBuild?.(id, body);
+      if (given !== undefined) return given;
+      const before = buildStarts.get(id);
+      if (before !== undefined) return { status: 200, body: { task: before } };
+      const task = `task-${id}`;
+      buildStarts.set(id, task);
       return { status: 201, body: { task } };
     }
     const single = /^\/api\/features\/([^/?]+)$/.exec(path);
@@ -737,6 +781,7 @@ export function mockApi(options: MockOptions = {}) {
     reviewWrites,
     reshapeRequests,
     startRequests,
+    buildStartRequests,
     /** Replaces a review task's `prdReview`, as Core's would change behind the page: the next read gives it. */
     setReview(id: string, r: PrdReview) {
       reviews[id] = r;

@@ -9,6 +9,7 @@ import { ConflictDialog, type ConflictChoice } from '../components/ConflictDialo
 import { ChatPanel } from '../chat/ChatPanel';
 import { FolderSidebar } from '../components/FolderSidebar';
 import { StatusPanel } from '../components/StatusPanel';
+import { StartBuild } from '../components/StartBuild';
 import { LibraryTray, type TrayClose } from '../components/LibraryTray';
 import { MergePanel, type RepoMergeState } from '../components/MergePanel';
 import { DocumentsByStatus } from '../components/DocumentsByStatus';
@@ -37,7 +38,7 @@ import {
   type Listing,
   type TreeEntry,
 } from '../platform/library';
-import { parseHash, type Route } from '../route';
+import { formatRoute, itemHref, parseHash, type Route } from '../route';
 
 /** The open document's place in the library: its ref, its record's id (null when it has none) and its repository. */
 interface Opened {
@@ -101,6 +102,9 @@ function download(name: string, data: BlobPart, type: string) {
   URL.revokeObjectURL(url);
 }
 
+/** The document type whose page shows the start of a build (Reshape Features REQ-16). */
+const BUILD_BRIEF = 'Build Brief';
+
 /**
  * The document view (UI Core Views REQ-09 to REQ-13, REQ-15): Gonq's editor, comment threads, folder sidebar
  * and conflict dialog on Core's library API, with the status control, the content hint and Merge to main.
@@ -150,6 +154,11 @@ export function DocumentView({
   const [status, setStatus] = useState<DocumentStatus | null>(null);
   const [statusRefusal, setStatusRefusal] = useState<string | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
+  // The id of the open document when its last read status says it is a Build Brief (Reshape Features REQ-16). It is kept while
+  // a status is read again, so that the start stays on the page, and an open confirmation with it.
+  const [briefId, setBriefId] = useState<string | null>(null);
+  // Each new value makes the start of the brief read again: the view became active again, a status was set, a merge ran.
+  const [startReads, setStartReads] = useState(0);
   const [merges, setMerges] = useState<Record<string, RepoMergeState | undefined>>({});
   const [error, setError] = useState<string | null>(null);
   const [commentsOpen, setCommentsOpen] = useState(false);
@@ -190,9 +199,14 @@ export function DocumentView({
   /** Reads the status afresh; a failed read leaves no earlier hint on screen (REQ-11). */
   const refreshStatus = useCallback(async (id: string | null) => {
     setStatus(null);
-    if (id === null) return;
+    if (id === null) {
+      setBriefId(null);
+      return;
+    }
     try {
-      setStatus(await readStatus(id));
+      const read = await readStatus(id);
+      setStatus(read);
+      setBriefId(read.documentType === BUILD_BRIEF ? id : null);
     } catch (e) {
       failed(e);
     }
@@ -358,6 +372,7 @@ export function DocumentView({
         setStatusBusy(false);
       }
       reloadByStatus();
+      setStartReads((n) => n + 1);
       await refreshListing();
       await refreshStatus(opened.id);
     },
@@ -377,11 +392,19 @@ export function DocumentView({
       }
       setMerges((m) => ({ ...m, [repo]: { busy: false, outcome } }));
       reloadByStatus();
+      setStartReads((n) => n + 1);
       await refreshListing();
       if (opened !== null) await refreshStatus(opened.id);
     },
     [opened, refreshListing, refreshStatus, reloadByStatus],
   );
+
+  // The view becomes active again, with no modal over it: the start of the brief reads again (REQ-16).
+  const startShown = useRef(shown);
+  useEffect(() => {
+    if (shown && !startShown.current) setStartReads((n) => n + 1);
+    startShown.current = shown;
+  }, [shown]);
 
   // Switching documents: the comments sidebar goes back to All threads.
   useEffect(() => {
@@ -588,6 +611,15 @@ export function DocumentView({
           )}
         </div>
         {opened !== null && opened.id !== null && <StatusPanel status={status} refusal={statusRefusal} busy={statusBusy} onSet={(s) => void setDocStatus(s)} />}
+        {opened !== null && opened.id !== null && opened.id === briefId && (
+          <StartBuild
+            key={opened.id}
+            briefId={opened.id}
+            reads={startReads}
+            itemLink={itemHref}
+            featureLink={(key) => formatRoute({ view: 'features', open: key })}
+          />
+        )}
         {meta !== null && <EditToolbar canUndo={session.canUndo} canRedo={session.canRedo} onUndo={undo} onRedo={redo} onFormat={(f, url) => editor.current?.format(f, url)} />}
         {meta !== null && tableTarget !== null && (
           <TableToolbar target={tableTarget} onAction={(op) => editor.current?.tableAction(op)} onReturn={() => editor.current?.focusTableCell()} onLeave={() => editor.current?.releaseTable()} />
