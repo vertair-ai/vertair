@@ -24,7 +24,7 @@ from tests.test_library_app_support import (  # noqa: F401 - lib and committed_l
     REPO, committed_lib, csrf, import_folder, lib, person,
 )
 
-IDLE = 30
+IDLE = 15  # a stream notices a closed connection within a third of this
 LIVE = 30
 
 
@@ -67,8 +67,8 @@ def alice():
     return client, csrf(client)
 
 
-def started(client, token) -> str:
-    response = start(client, token)
+def started(client, token, body=None) -> str:
+    response = start(client, token, body)
     assert response.status_code == 201, response.content
     return response.json()['sessionId']
 
@@ -317,7 +317,7 @@ def test_the_list_returns_the_repositories_in_their_order(env):
         (env.root / 'git' / name / '.git').mkdir(parents=True)
     env.stub()
     client, token = alice()
-    session_id = started(client, token)
+    session_id = started(client, token, {'repo': REPO})
 
     response = client.get(URL)
 
