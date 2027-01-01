@@ -529,6 +529,53 @@ It gives the type to a decision that the earlier release completed while the upg
 - The earlier release rejects a request for an approval that waits in the queue, and creates nothing. The agent asks again after the next upgrade.
 - Do not connect a project to the external tracker while the earlier release runs. Its command would send a decision with the issue type "Decision".
 
+### Upgrading to the table of moves
+
+This release gives Core one table of every move that a work item can make, and Core refuses any other move; see [A refused move](#a-refused-move). It adds no column and changes no row. Before you install it, compare the table with the moves that your installation has made. A move that your work needs and the table lacks would be refused after the upgrade. Take these steps once, in this order:
+
+1. Back up, as [Upgrading](#upgrading) says. Leave the earlier version running.
+2. Check out the new version, and build Core's image without starting it. In `services/core`, run `docker compose build migrate`.
+3. In `services/core`, run the comparison from the new image on the database of the earlier version:
+
+   ```bash
+   docker compose run --rm --no-deps migrate python manage.py compare_moves --project <name> --person <actor>
+   ```
+
+   It is a one-time command, in the form of the service `migrate`: it starts a container from the new image, runs the command in place of `migrate`, and removes the container. `--no-deps` leaves the running database as it is. The command only reads, and it reads only columns that the earlier version has.
+
+   - `--project <name>` compares only the moves of that project's items. Without it, every project counts.
+   - `--person <actor>` counts the moves of that actor as a person's, whatever the record says. Give it for a script or an account that moved items for a person. You can give it more than once.
+4. Read the lines. When `Without a row` is 0, install the new version, as [Upgrading](#upgrading) says: run `docker compose up --exit-code-from vertair` in the root of the checkout.
+
+Each line is one group of moves with the same kind of item, the same two statuses, the same maker and the same actor, the largest group first:
+
+```text
+<count>  <kind>  <old> -> <new>  <maker>  <actor>  <newest date>  <rows>
+```
+
+For example:
+
+```text
+2  task  ready -> in-progress  vertair  backend-agent  2026-12-01T10:08:00+00:00  work-started, work-started-again
+1  task  in-review -> qa  vertair  backend-agent  2026-12-01T10:07:00+00:00  same standard status
+1  task  ready -> assigned  vertair  dispatcher  2026-12-01T10:02:00+00:00  no row
+1  task  ready -> proposed  unknown  operator-script  2026-12-01T10:06:00+00:00  person: hand-task; outside-tool: outside-tool
+Moves: 5
+Without a row: 1
+Maker unknown: 1
+```
+
+- The kind is `story`, `part`, `task`, `release`, `decision` or `approval`, by the item's present type and its parent's. The statuses stand as they are stored.
+- The maker is `person`, `vertair` or `outside-tool`, from the origin that Core recorded for the move. It is `unknown` when no origin was recorded.
+- `<rows>` names the moves of the table that fit. `no row` means that none fits, so the new version would refuse such a move. For an `unknown` maker, it names each maker that has a fitting move, with its moves. `same standard status` means that the two statuses stand for the same standard status, and such a move needs no row.
+- The last three lines count the moves, the moves without a row, and the moves with an unknown maker.
+
+The command ends normally also when moves have no row.
+
+**A line without a row.** Report each line that says `no row` before you install the new version, with the whole line. Do not install it until the report is answered: after the upgrade, Core refuses that move. A line with an `unknown` maker and a person among its makers can be a script that worked for a person; run the command again with `--person <actor>` for it.
+
+**The way back.** Core's database needs no step, because the release changes no table. Check out the earlier version and run `docker compose up --exit-code-from vertair`. The earlier version refuses no move by the table. An item keeps the status that it had when you went back.
+
 ### Upgrading to decision status
 
 This release lets an answer send a decision back to its asker; see [Answering decisions](#answering-decisions). Its migration adds one empty column and changes no row. Take these steps in this order:
@@ -889,6 +936,82 @@ overrides the check.
 
 ---
 
+## The Workflow page
+
+Click **Workflow** in the menu. The page has two tabs, **Statuses** and **Lifecycle**. The **Statuses** tab shows the statuses of the project that you choose. Its sentence "The Lifecycle tab shows how items move from one status to the next." links to the **Lifecycle** tab with the same project.
+
+### What the Lifecycle tab shows
+
+The tab is read-only. It has two parts, one below the other:
+
+- **Define**: the steps of the lifecycle that ships with Vertair, in their order. Click a step to see what it produces, its required sections, its work, its checks and its model.
+- **Build and release**: the paths of a work item, from its first status to its last. Vertair allows exactly the moves in this part. You can read them here, but not change them. The drawing describes projects in which Vertair records the status.
+
+The tab is the same whichever project is chosen. Each part is read on its own. When one cannot be read, it shows its error with **Try again**, and the other part still shows.
+
+**Build and release** has six paths, in this order:
+
+| Path | For | How it ends |
+|---|---|---|
+| **Story** | Stories | A person accepts it |
+| **Part of a story** | Parts of a story | It closes itself when it runs on Beta |
+| **Task or bug** | Tasks and bugs | It waits at "in-review" until a person closes it |
+| **Release** | Releases | A person approves it, and production follows |
+| **Decision** | Decisions | The person marks it done, or Vertair closes it once the answer is recorded |
+| **Approval** | Approvals | The person approves it or sends it back |
+
+An item of a type without a path of its own moves as a task does. The path **Task or bug** says so.
+
+Below the paths stand two more parts:
+
+- **What can happen on the way**: five groups that can interrupt a story, a part of a story, a task or a bug: **Waiting for another item**, **A question to a person**, **A usage limit**, **A failure** and **A cancellation**. Each group lists its moves and, under **The way back**, how the work goes on. A release and a decision can also wait for another item.
+- **All moves**: closed at first. Click it to list the full sentence of every move, grouped by the kind of item. It also lists the moves that no path shows.
+
+### Reading a path
+
+Click the name of a path to open it, and again to close it. A path reads from top to bottom:
+
+- A **status** stands in a box, such as `ready`. Two statuses in one box, joined by "or", are both places where the path can be at that step.
+- The **moves** between two statuses stand beside a line. Each reads "From `<status>` to `<status>`", with the sentence that says what causes it below.
+- An **Event** is a box with a dashed edge and the mark **Event**, such as **Development** or **Beta**. It is something that happens between two statuses, not a move. Some events change no status, such as **The merge**.
+- **Waits for a person** on a status means that the item stays at that status until a person acts. On a group of **What can happen on the way**, it means that the way back needs a person.
+- Below the steps, a path can list its exceptions: the moves and events off its main line, such as a story that a person rejects.
+
+Click a move to open its text directly below it:
+
+- **Who**: who makes the move: a person, Vertair itself or the outside tool.
+- **Why**: the sentence that says what causes it.
+- **What can stop it**: the conditions that Core still checks before it makes the move, or "Nothing else is checked."
+
+Click an event to open what happens in it, and the full sentences of the moves that belong to it. Clicking the same move or event again closes its text, and clicking another replaces it.
+
+### A refused move
+
+Core makes only the moves in the table. Who makes a move comes from where the change comes from, never from the name that the change gives as its actor:
+
+| Where the change comes from | Who makes the move |
+|---|---|
+| The modal of the **Tasks** view and the other pages of Vertair, the administration form, and the outside interface | A person |
+| An agent's command, and the moves that Core makes itself | Vertair itself |
+| The outside tool | The outside tool |
+
+When the table has no move for that kind of item, from that status to that status, by that maker, Core refuses the move. It writes nothing, and the item keeps its status. The reason names who tried what, for example:
+
+> This move is not allowed: a person cannot move a release from "in-progress" to "done".
+
+The statuses in the reason stand as the project stores them, a project's own statuses included. Core's log holds one warning for each refused move.
+
+The reason stands where the change was sent:
+
+- In the modal of the **Tasks** view, beside **Save**, and on the other pages of Vertair, where they show a refusal.
+- In the administration form, as the error of the form.
+- For the outside interface, in the answer: status 400, the error `VALIDATION_ERROR`, and the reason as its message.
+- For an agent's command, in the one comment that a refused command leaves on the item.
+
+Some moves follow from another move, such as the move of a parent when its last item is done. When the table refuses such a move, the first move stays and the item keeps its status. The item then gets one comment: the reason, and "A person can set the status by hand."
+
+A change that goes to an outside tool, in a project whose status that tool records, is never refused by the table.
+
 ## Changing a work item
 
 Click a work item in the **Tasks** view to open it in its modal. For every item that is not an open decision, the modal shows the item's record and the controls that change its status, its agent, its person and its links. An open decision shows its card instead; see [Answering decisions](#answering-decisions). A closed decision is treated as any other item.
@@ -918,6 +1041,8 @@ Core gives each list, so the modal offers only what Core accepts for the item:
 **Save** sends only the values you changed. It stays disabled until you change one, and while a save runs. The assignees are written first and the status after them, in one step. If Core refuses any part, nothing is saved. So you can choose an agent and `ready` and save once, and the move to `ready` sees the new agent.
 
 Core still applies its own rules to the status. It refuses `ready` for a story with a blank story field, and for an item that waits for an item that is not `done`, cancelled and failed ones included.
+
+A status set here is a move by hand, and the table of moves decides it; see [A refused move](#a-refused-move). The administration form and the outside interface count as moves by hand too. The outside interface is Core's HTTP interface under `/admin/work-items/`, such as `POST /admin/work-items/<id>/transition`. A script that works for a person calls it, and Core records its moves with the origin `external-api`. The actor that a script names does not matter: a move through the outside interface is always a person's.
 
 While the chosen values would start or keep back an agent, one sentence shows above **Save**. It is information only, and the modal asks for no confirmation.
 
