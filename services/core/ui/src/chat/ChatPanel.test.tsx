@@ -9,7 +9,7 @@ async function setup(options: { repos?: string[]; limit?: number; before?: (api:
   // A hook on the requests that runs before the chat mock answers them.
   options.before?.(api);
   const chat = mockChat(api, { repos, limit: options.limit });
-  const user = renderApp('#/documents');
+  const user = renderApp('#/documents?list=folders');
   const panel = await screen.findByRole('region', { name: 'Chat' });
   return { api, chat, user, panel };
 }
