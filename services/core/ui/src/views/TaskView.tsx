@@ -3,9 +3,11 @@ import { FilterPanel } from '../components/FilterPanel';
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { createRelease } from '../platform/releases';
+import { readStatuses, type CustomStatus } from '../platform/statuses';
 import { onWorkItemChanged, parkedOf, readWorkItems, type GoverningDocument, type WorkItem } from '../platform/workItems';
 import { formatRoute, itemHref, type Route } from '../route';
 import { projectsOf, statusOrder } from './counts';
+import { StatusStrip, type StripStatus } from './StatusStrip';
 import { sidewaysScroll } from '../components/ui/sidewaysScroll';
 import { button } from '../components/WorkItemModal';
 import { useSendFocus } from '../components/useSendFocus';
@@ -201,6 +203,11 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
   const [projectItems, setProjectItems] = useState<WorkItem[] | null>(null);
   const [board, setBoard] = useState<WorkItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The project whose board read failed, so that the strip knows that read has ended.
+  const [boardFailed, setBoardFailed] = useState<string | null>(null);
+  // The chosen project's own statuses (R1), or the sentence of a failed read (R6). An answer names its project, so that one for a
+  // project that is no longer chosen counts for nothing.
+  const [own, setOwn] = useState<{ project: string; custom: CustomStatus[]; error: string | null } | null>(null);
   // Counts the reads asked for by a create, so that the board and the types are read again.
   const [reads, setReads] = useState(0);
   const project = route.project ?? projects?.[0];
@@ -237,14 +244,31 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
     if (project === undefined) return;
     let live = true;
     setBoard(null);
+    setBoardFailed(null);
     readWorkItems({ project, type: route.type, assignee: route.mine ? 'me' : undefined }).then(
       (rows) => live && setBoard(rows),
-      (e) => live && !(e instanceof GateError) && setError(refusalText(e)),
+      (e) => {
+        if (!live) return;
+        setBoardFailed(project);
+        if (!(e instanceof GateError)) setError(refusalText(e));
+      },
     );
     return () => {
       live = false;
     };
   }, [project, route.type, route.mine, reads]);
+
+  useEffect(() => {
+    if (project === undefined) return;
+    let live = true;
+    readStatuses(project).then(
+      (s) => live && setOwn({ project, custom: s.custom, error: null }),
+      (e) => live && setOwn({ project, custom: [], error: e instanceof GateError ? null : refusalText(e) }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [project]);
 
   // An item that a control in the page changed, such as Resume in the modal, shows changed without a new read.
   useEffect(
@@ -266,7 +290,13 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
   const feature = featureChoices.some((c) => c.value === route.feature) ? route.feature : undefined;
   const parkedOnly = route.parked === true;
   const visible = useMemo(() => underPrd.filter((i) => matches(i, 'feature', feature) && (!parkedOnly || parkedOf(i) !== null)), [underPrd, feature, parkedOnly]);
-  const columns = useMemo(() => statusOrder(board ?? []), [board]);
+  const ownStatuses = own !== null && own.project === project ? own : null;
+  // One list for the strip and the columns (R1): the statuses of the loaded items and the project's own statuses, so that an own
+  // status without items has a column too.
+  const columns = useMemo(
+    () => statusOrder([...(board ?? []), ...(ownStatuses?.custom ?? []).map((c) => ({ status: c.status }))]),
+    [board, ownStatuses],
+  );
   // The Parked filter shows parked items at any status, so it shows every column, those the Status filter hides included.
   const shown = route.status === undefined || parkedOnly ? columns : columns.filter((s) => route.status!.includes(s));
   const parkedCount = projectItems === null ? null : projectItems.filter((i) => parkedOf(i) !== null).length;
@@ -283,9 +313,20 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
     const next = current.includes(status) ? current.filter((s) => s !== status) : columns.filter((s) => s === status || current.includes(s));
     set({ status: next.length === columns.length && columns.every((s) => next.includes(s)) ? undefined : next });
   };
-  // The filters set (BF-094). Project always has a value and does not count; Status counts once, when it hides a column.
-  const setCount = [route.type !== undefined, prd !== undefined, feature !== undefined, route.mine, parkedOnly, shown.length !== columns.length].filter(Boolean).length;
+  // The filters set (BF-094). Project always has a value and does not count; Status is on the strip, not in the form.
+  const setCount = [route.type !== undefined, prd !== undefined, feature !== undefined, route.mine, parkedOnly].filter(Boolean).length;
   const ready = projects !== null && project !== undefined;
+  // The strip (R1-R4), once the read of the items and the read of the own statuses have each answered or failed: a press before
+  // that would write an address that leaves the own statuses out. Each number is that of the column's cards (R2).
+  const refines = new Map((ownStatuses?.custom ?? []).map((c) => [c.status, c.baseline]));
+  const answered = ownStatuses !== null && (board !== null || boardFailed === project);
+  const current: StripStatus[] | null = answered
+    ? columns.map((name) => ({ name, count: visible.filter((i) => i.status === name).length, shown: shown.includes(name), refines: refines.get(name) }))
+    : null;
+  // While the board loads again for the same project, the last strip stays, disabled.
+  const lastStrip = useRef<{ project: string; statuses: StripStatus[] } | null>(null);
+  if (current !== null && project !== undefined) lastStrip.current = { project, statuses: current };
+  const strip = current ?? (lastStrip.current !== null && lastStrip.current.project === project ? lastStrip.current.statuses : null);
 
   return (
     <div className="flex h-full min-h-0 flex-col px-6 py-6">
@@ -356,16 +397,6 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
                 Parked{parkedCount !== null && <span className="tabular-nums"> ({parkedCount})</span>}
               </span>
             </label>
-            <fieldset disabled={parkedOnly} className="m-0 flex flex-wrap gap-x-3 gap-y-1 border-0 p-0">
-              <legend className="mb-1 p-0">Status</legend>
-              {parkedOnly && <p className="m-0 w-full text-[12px] text-muted-foreground">Parked shows every status.</p>}
-              {columns.map((s) => (
-                <label key={s} className="flex items-center gap-1 text-[13px]">
-                  <input type="checkbox" checked={shown.includes(s)} onChange={() => toggleStatus(s)} />
-                  {s}
-                </label>
-              ))}
-            </fieldset>
           </>
         )}
       </FilterPanel>
@@ -391,6 +422,17 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
             }}
             onLost={() => setReads((n) => n + 1)}
           />
+          {/* The strip wraps (R11); the board below keeps its own sideways scroll. */}
+          {(strip !== null || ownStatuses?.error) && (
+            <div className="mb-3 min-w-0 max-w-full">
+              {strip !== null && <StatusStrip statuses={strip} parked={parkedOnly} disabled={current === null} onToggle={toggleStatus} />}
+              {ownStatuses?.error && (
+                <p role="alert" className="m-0 mt-1 break-words text-[13px] text-destructive">
+                  The project's own statuses could not be read: {ownStatuses.error}
+                </p>
+              )}
+            </div>
+          )}
           {board === null ? (
             <p className="text-muted-foreground">Loading…</p>
           ) : (

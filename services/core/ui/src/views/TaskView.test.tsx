@@ -12,6 +12,20 @@ const ITEMS: WorkItem[] = [
 const board = () => screen.getByRole('list', { name: 'Board' });
 const columns = () => within(board()).getAllByRole('listitem').filter((el) => el.tagName === 'SECTION').map((el) => el.getAttribute('aria-label')!.replace('Column ', ''));
 const cards = () => within(board()).queryAllByRole('link').map((a) => a.getAttribute('aria-label'));
+/** The strip of statuses above the board (Workflow moves into Tasks and Ontology, R1), once it shows. */
+const strip = () => screen.findByRole('group', { name: 'Status' });
+/** A status's button on the strip; its name is the status, its number and, for an own status, what it refines. */
+const statusButton = async (name: string) => within(await strip()).getByRole('button', { name: new RegExp(`^${name} \\d+`) });
+/** What the strip shows, in its order: each status with its number, whether its column shows, and what it refines. */
+const stripRows = async () =>
+  [...(await strip()).querySelectorAll('button')].map((b) => ({
+    name: b.getAttribute('data-status'),
+    count: Number(b.querySelector('[data-field="count"]')!.textContent),
+    shown: b.getAttribute('aria-pressed') === 'true',
+    refines: b.querySelector('[data-field="refines"]')?.textContent ?? null,
+  }));
+/** The number of cards in each column shown, by status. */
+const columnCounts = () => Object.fromEntries(columns().map((c) => [c, within(screen.getByRole('listitem', { name: `Column ${c}` })).queryAllByRole('link').length]));
 
 async function open(hash = '#/tasks') {
   const api = mockApi({ username: 'alice', workItems: ITEMS });
@@ -74,7 +88,7 @@ test('"Assigned to me" reads only the person\'s items', async () => {
 test('the status filter hides columns without a new read', async () => {
   const { api, user } = await open();
   const before = api.requests.length;
-  await user.click(within(screen.getByRole('group', { name: 'Status' })).getByRole('checkbox', { name: 'ready' }));
+  await user.click(await statusButton('ready'));
   expect(columns()).not.toContain('ready');
   expect(columns()).toContain('in-progress');
   expect(api.requests.length).toBe(before);
@@ -142,7 +156,7 @@ test('setting all the filters through the controls narrows the board to exactly 
   await vi.waitFor(() => expect(cards().sort()).toEqual(['Card m1', 'Card m2', 'Card m4', 'Card m6']));
   await user.click(screen.getByRole('checkbox', { name: 'Assigned to me' }));
   await vi.waitFor(() => expect(cards().sort()).toEqual(['Card m1', 'Card m4', 'Card m6']));
-  await user.click(within(screen.getByRole('group', { name: 'Status' })).getByRole('checkbox', { name: 'done' }));
+  await user.click(await statusButton('done'));
   expect(cards().sort()).toEqual(['Card m1', 'Card m4']);
   expect(window.location.hash).toMatch(/^#\/tasks\?project=alpha&type=story&mine=1&status=/);
   // Changing the type keeps "assigned to me" and the status filter.
@@ -281,7 +295,7 @@ test('a fragment with both parameters restores both filters; an id no loaded ite
 test.each([
   ['the type', (user: User) => user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), 'story'), '&type=story'],
   ['"Assigned to me"', (user: User) => user.click(screen.getByRole('checkbox', { name: 'Assigned to me' })), '&mine=1'],
-  ['a status', (user: User) => user.click(screen.getByRole('checkbox', { name: 'parked' })), '&status=proposed&status=ready&status=waiting-on-dependency&status=assigned&status=in-progress&status=needs-clarification&status=in-review&status=done&status=cancelled&status=failed'],
+  ['a status', async (user: User) => user.click(await statusButton('parked')), '&status=proposed&status=ready&status=waiting-on-dependency&status=assigned&status=in-progress&status=needs-clarification&status=in-review&status=done&status=cancelled&status=failed'],
   ['the feature', (user: User) => user.selectOptions(screen.getByRole('combobox', { name: 'Feature' }), 'p1/a.md'), '&feature=fa'],
   ['the PRD', (user: User) => user.selectOptions(screen.getByRole('combobox', { name: 'PRD' }), 'p1/PRD.md'), '&prd=prd1'],
 ])('changing %s drops from the fragment a PRD and a feature that no loaded item has', async (_name, change, added) => {
@@ -311,13 +325,15 @@ test('a filter change while the board loads keeps a PRD and a feature that are n
   await vi.waitFor(() => expect(names()).toEqual(['Gov sA', 'Gov tA']));
 });
 
-test('the status boxes stay those of the loaded items and each count is the number of cards shown', async () => {
+test('the statuses of the strip stay those of the loaded items and each count is the number of cards shown', async () => {
   const items = [...GOVERNED, { ...governed('dA', 'story', FEAT_A, PRD1), status: 'done' }];
   const { user } = await openGoverned('#/tasks?project=alpha', items);
   await user.selectOptions(screen.getByRole('combobox', { name: 'Feature' }), 'p2/b.md');
-  expect(within(screen.getByRole('group', { name: 'Status' })).getByRole('checkbox', { name: 'done' })).toBeInTheDocument();
+  expect(await statusButton('done')).toBeInTheDocument();
+  expect((await statusButton('done')).querySelector('[data-field="count"]')).toHaveTextContent(/^0$/);
   expect(within(screen.getByRole('listitem', { name: 'Column done' })).queryAllByRole('link')).toHaveLength(0);
   expect(screen.getByRole('listitem', { name: 'Column ready' })).toHaveTextContent('ready2');
+  expect((await statusButton('ready')).querySelector('[data-field="count"]')).toHaveTextContent(/^2$/);
 });
 
 test('changing the project clears both filters', async () => {
@@ -373,7 +389,7 @@ describe('BF-094: the filters can be hidden', () => {
     expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('alpha');
   });
 
-  test('the button counts Type, PRD, Feature, "Assigned to me" and Status, Status once; never Project', async () => {
+  test('the button counts Type, PRD, Feature and "Assigned to me"; never Project, and not Status, which is on the strip', async () => {
     mockApi({ username: 'alice', workItems: ITEMS });
     renderApp('#/tasks?project=beta');
     await screen.findByRole('link', { name: 'Beta bug' });
@@ -382,7 +398,7 @@ describe('BF-094: the filters can be hidden', () => {
     mockApi({ username: 'alice', workItems: ITEMS });
     renderApp('#/tasks?project=alpha&type=story&mine=1&status=ready&status=done');
     await screen.findByRole('link', { name: 'Alpha story' });
-    expect(filtersButton()).toHaveTextContent(/^Filters \(3\)$/);
+    expect(filtersButton()).toHaveTextContent(/^Filters \(2\)$/);
   });
 
   test('a PRD and a feature count when the view uses them, and not when it treats them as "All"', async () => {
@@ -397,8 +413,9 @@ describe('BF-094: the filters can be hidden', () => {
     const { user } = await open();
     await user.click(screen.getByRole('checkbox', { name: 'Assigned to me' }));
     await vi.waitFor(() => expect(filtersButton()).toHaveTextContent(/^Filters \(1\)$/));
-    await user.click(within(screen.getByRole('group', { name: 'Status' })).getByRole('checkbox', { name: 'ready' }));
-    expect(filtersButton()).toHaveTextContent(/^Filters \(2\)$/);
+    await user.click(await statusButton('ready'));
+    expect(columns()).not.toContain('ready');
+    expect(filtersButton()).toHaveTextContent(/^Filters \(1\)$/);
   });
 });
 
@@ -458,7 +475,11 @@ describe('REQ-09: the Parked filter', () => {
     expect(cards()).toEqual(['Parked ready', 'Parked done']);
     expect(columns()).toContain('done');
     expect(columns()).toContain('parked');
-    expect(within(screen.getByRole('group', { name: 'Status' })).getByRole('checkbox', { name: 'ready' })).toBeDisabled();
+    // The strip's buttons are disabled, and the strip, not the filter form, says why.
+    expect(await statusButton('ready')).toBeDisabled();
+    expect(within(await strip()).getByText('Parked shows every status.')).toBeInTheDocument();
+    expect(within(screen.getByRole('form', { name: 'Filters' })).queryByText('Parked shows every status.')).toBeNull();
+    expect(within(screen.getByRole('form', { name: 'Filters' })).queryByRole('group', { name: 'Status' })).toBeNull();
     expect(api.requests.slice(reads).filter((r) => r.path.startsWith('/api/work-items'))).toEqual([]);
     await user.click(parkedBox());
     expect(window.location.hash).toBe('#/tasks?project=alpha&status=ready');
@@ -481,6 +502,122 @@ describe('REQ-09: the Parked filter', () => {
   test('the other filters still narrow the parked items', async () => {
     await openParked('#/tasks?project=alpha&type=story&parked=1', 'Parked done');
     expect(cards()).toEqual(['Parked done']);
+  });
+});
+
+// Workflow moves into Tasks and Ontology, T5a (R1-R4, R6; A1): a strip of statuses above the board replaces the Status checkboxes.
+describe('the status strip', () => {
+  const TEN = ['proposed', 'ready', 'waiting-on-dependency', 'assigned', 'in-progress', 'needs-clarification', 'in-review', 'done', 'cancelled', 'failed'];
+  const statusesOf = (project: string) => `/api/projects/${project}/statuses`;
+  /** Each status's number on the strip, by status, for the columns that show. */
+  const shownCounts = async () => Object.fromEntries((await stripRows()).filter((r) => r.shown).map((r) => [r.name, r.count]));
+
+  test.each([
+    ['no filter', '#/tasks?project=alpha', 'Card m1'],
+    ['a type filter', '#/tasks?project=alpha&type=story', 'Card m1'],
+    ['a type filter and "Assigned to me"', '#/tasks?project=alpha&type=task&mine=1', 'Card m3'],
+  ])('with %s, the strip has a status for each column, in its order, and each number equals the cards of its column', async (_name, hash, first) => {
+    mockApi({ username: 'alice', workItems: MIXED });
+    renderApp(hash);
+    await screen.findByRole('link', { name: first });
+    const rows = await stripRows();
+    expect(rows.map((r) => r.name)).toEqual(columns());
+    expect(rows.every((r) => r.shown && r.refines === null)).toBe(true);
+    expect(await shownCounts()).toEqual(columnCounts());
+    expect(rows.reduce((n, r) => n + r.count, 0)).toBe(cards().length);
+    // One control for one thing: the filter form holds no status.
+    expect(within(screen.getByRole('form', { name: 'Filters' })).queryByRole('group', { name: 'Status' })).toBeNull();
+  });
+
+  test('a press hides a column, and a second press shows it again; the choice stands in the address', async () => {
+    const { api, user } = await open('#/tasks?project=alpha');
+    const reads = api.requests.length;
+    await user.click(await statusButton('in-progress'));
+    expect(columns()).not.toContain('in-progress');
+    expect(cards().sort()).toEqual(['Alpha loose', 'Alpha story']);
+    expect(await statusButton('in-progress')).toHaveAttribute('aria-pressed', 'false');
+    expect(window.location.hash).toContain('status=ready');
+    expect(window.location.hash).not.toContain('status=in-progress');
+    expect(await shownCounts()).toEqual(columnCounts());
+    await user.click(await statusButton('in-progress'));
+    expect(columns()).toContain('in-progress');
+    expect(await statusButton('in-progress')).toHaveAttribute('aria-pressed', 'true');
+    // All statuses on again: the address holds no status.
+    expect(window.location.hash).toBe('#/tasks?project=alpha');
+    expect(api.requests.slice(reads)).toEqual([]);
+  });
+
+  test('an own status without items shows on the strip with the status it refines, and has a column', async () => {
+    const api = mockApi({ username: 'alice', workItems: ITEMS });
+    api.on((req) => (req.path === statusesOf('alpha') ? { status: 200, body: { minimum: TEN, custom: [{ status: 'blocked', baseline: 'waiting-on-dependency' }] } } : undefined));
+    const user = renderApp('#/tasks?project=alpha');
+    await screen.findByRole('link', { name: 'Alpha story' });
+    await vi.waitFor(async () => expect((await stripRows()).map((r) => r.name)).toContain('blocked'));
+    const rows = await stripRows();
+    expect(rows.map((r) => r.name)).toEqual([...TEN, 'blocked', 'parked']);
+    expect(rows.map((r) => r.name)).toEqual(columns());
+    expect(rows.find((r) => r.name === 'blocked')).toEqual({ name: 'blocked', count: 0, shown: true, refines: 'refines waiting-on-dependency' });
+    expect(within(screen.getByRole('listitem', { name: 'Column blocked' })).queryAllByRole('link')).toHaveLength(0);
+    // Turning a status off keeps the own status on in the address.
+    await user.click(await statusButton('ready'));
+    expect(window.location.hash).toContain('status=blocked');
+    expect(columns()).toContain('blocked');
+  });
+
+  test('a failed read of the own statuses shows the statuses of the items and the error, and the board still shows', async () => {
+    const api = mockApi({ username: 'alice', workItems: ITEMS });
+    api.on((req) => (req.path === statusesOf('alpha') ? { status: 500, body: { error: 'server-error', message: 'Core could not read the statuses.' } } : undefined));
+    const user = renderApp('#/tasks?project=alpha');
+    await screen.findByRole('link', { name: 'Alpha story' });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent("The project's own statuses could not be read");
+    expect(cards().sort()).toEqual(['Alpha loose', 'Alpha story', 'Alpha task']);
+    const rows = await stripRows();
+    expect(rows.map((r) => r.name)).toEqual([...TEN, 'parked']);
+    expect(await shownCounts()).toEqual(columnCounts());
+    // The strip still works.
+    await user.click(await statusButton('parked'));
+    expect(columns()).not.toContain('parked');
+  });
+
+  test('the strip waits for the read of the own statuses, and an answer for a project no longer chosen counts for nothing', async () => {
+    const api = mockApi({ username: 'alice', workItems: ITEMS });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    api.on(async (req) => {
+      if (req.path !== statusesOf('alpha')) return undefined;
+      await held;
+      return { status: 200, body: { minimum: TEN, custom: [{ status: 'alpha-only', baseline: 'ready' }] } };
+    });
+    const user = renderApp('#/tasks?project=alpha');
+    await screen.findByRole('link', { name: 'Alpha story' });
+    // No strip before both reads have answered: a press would write an address that leaves the own statuses out.
+    expect(screen.queryByRole('group', { name: 'Status' })).toBeNull();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'beta');
+    await screen.findByRole('link', { name: 'Beta bug' });
+    release();
+    await vi.waitFor(async () => expect((await stripRows()).map((r) => r.name)).toEqual(TEN));
+    expect(columns()).not.toContain('alpha-only');
+  });
+
+  test('while the board loads again for the same project, the last strip stays, disabled', async () => {
+    const api = mockApi({ username: 'alice', workItems: ITEMS });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    api.on(async (req) => {
+      if (req.path === '/api/work-items?project=alpha&type=task') await held;
+      return undefined;
+    });
+    const user = renderApp('#/tasks?project=alpha');
+    await screen.findByRole('link', { name: 'Alpha story' });
+    expect(await statusButton('ready')).toBeEnabled();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), 'task');
+    expect(await statusButton('ready')).toBeDisabled();
+    expect((await statusButton('ready')).querySelector('[data-field="count"]')).toHaveTextContent(/^1$/);
+    expect(within(await strip()).queryByText('Parked shows every status.')).toBeNull();
+    release();
+    await vi.waitFor(async () => expect(await statusButton('ready')).toBeEnabled());
+    expect((await statusButton('ready')).querySelector('[data-field="count"]')).toHaveTextContent(/^0$/);
   });
 });
 

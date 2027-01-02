@@ -251,6 +251,9 @@ export const RESHAPE_MERGE: ReshapeReview = {
   problem: null,
 };
 
+/** Core's ten minimum statuses, in Core's order: the default answer of `GET /api/projects/<project>/statuses`. */
+const MINIMUM_STATUSES = ['proposed', 'ready', 'waiting-on-dependency', 'assigned', 'in-progress', 'needs-clarification', 'in-review', 'done', 'cancelled', 'failed'];
+
 export function mockApi(options: MockOptions = {}) {
   const username = options.username ?? 'alice';
   const repos = options.repos ?? ['library'];
@@ -668,6 +671,9 @@ export function mockApi(options: MockOptions = {}) {
       extra.push(comment);
       return { status: 201, body: comment };
     }
+    // A project's statuses: the ten minimum statuses and no own status. A test that needs own statuses answers through `on`
+    // (mockWorkflow does), which comes first.
+    if (/^\/api\/projects\/[^/]+\/statuses$/.test(path) && method === 'GET') return { status: 200, body: { minimum: [...MINIMUM_STATUSES], custom: [] } };
     if (path.split('?')[0] === '/api/work-items') {
       const q = new URL(path, 'http://x').searchParams;
       let items = workItems;
