@@ -269,6 +269,7 @@ def _record_specification_link(item: WorkItem, artifact_id, requirement_id: str)
     ).first()
     if existing:
         return existing
+    _refuse_specification_of_another_project(item, artifact_id)
 
     link, _created = WorkItemSpecificationLink.objects.update_or_create(
         work_item=item, defaults={'artifact_id': artifact_id, 'requirement_id': requirement_id, 'updated_at': timezone.now()},
@@ -278,6 +279,40 @@ def _record_specification_link(item: WorkItem, artifact_id, requirement_id: str)
         payload={'workItemId': str(item.id), 'artifactId': str(artifact_id), 'requirementId': requirement_id},
     )
     return link
+
+
+def _refuse_specification_of_another_project(item: WorkItem, artifact_id) -> None:
+    """Shared Library REQ-11: a new link from a story to a Feature
+    Specification of another project is a `ValidationError`, which the
+    command consumer does not try again. The rule is the library's
+    (`library.work_item_changes.project_refusal`), imported here because
+    the `library` app imports this module. The check is made only for a
+    story (a subtask may repeat its story's link), only for a specification
+    in a library repository, and only when more than one project is
+    registered. The document the story already links, with another
+    requirement, is not a new link and is not checked: a link that exists
+    stays."""
+    if item.type != 'story':
+        return
+    from artifacts.models import FEATURE_TYPE
+    from library import gitrepo
+    from library.work_item_changes import project_refusal
+
+    from . import registry
+
+    if len(registry.get_project_names()) <= 1:
+        return
+    if WorkItemSpecificationLink.objects.filter(work_item=item, artifact_id=artifact_id).exists():
+        return
+    document = Artifact.objects.select_related('governing_prd').filter(id=artifact_id).first()
+    if document is None or document.document_type_id != FEATURE_TYPE:
+        return
+    location = gitrepo.split_record_path(document.path or '')
+    if location is None or location[0] not in gitrepo.list_repos():
+        return
+    refusal = project_refusal(item.project, document)
+    if refusal is not None:
+        raise ValidationError(f'specificationLink: {refusal}')
 
 
 def _add_artifact_link(item: WorkItem, artifact_id) -> tuple[WorkItemArtifactLink, bool]:

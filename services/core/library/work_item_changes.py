@@ -76,7 +76,7 @@ from workitems.models import WorkItem, WorkItemLink, WorkItemSpecificationLink
 from workitems.serializers import serialize_work_item
 from workitems.write_gate import Origins, WriteGateRejectedError
 
-from . import decision_state, gitrepo
+from . import decision_state, document_projects
 from .decisions import AFFECTS_LINKS, Refused, _malformed
 from .views import _is_storable, _json_object, library_view
 from .work_item_choices import STORY, work_item_choices
@@ -165,23 +165,46 @@ def _feature(body: dict) -> str | None:
 def feature_refusal(project: str, document_id) -> str | None:
     """Features View REQ-01: why a story of ``project`` may not take this
     document as its feature, in words, or None when it may. A document is
-    refused when it does not exist, is not a Feature Specification, is not a
-    file of the library repository of the project's name, or is replaced.
+    refused when it does not exist, is not a Feature Specification, does not
+    belong to the story's project (Shared Library REQ-11,
+    ``project_refusal``), or is replaced.
     The change route, the create route and the fill share it. The document
     the story already links is never refused: the caller decides that before
     it calls this function."""
-    document = Artifact.objects.filter(id=document_id).first()
+    document = Artifact.objects.select_related('governing_prd').filter(id=document_id).first()
     if document is None:
         return f'There is no document {document_id}.'
     if document.document_type_id != FEATURE_TYPE:
         kind = document.document_type_id or 'untyped'
         return f'The document {document_id} is not a {FEATURE_TYPE}; it is {kind}.'
-    location = gitrepo.split_record_path(document.path or '')
-    if location is None or location[0] != project:
-        return f'The document {document_id} is not in the library repository of the project {project}.'
+    refusal = project_refusal(project, document)
+    if refusal is not None:
+        return refusal
     if ArtifactSupersession.objects.filter(superseded_id=document.id).exists():
         return f'The document {document_id} is replaced by another document.'
     return None
+
+
+def project_refusal(project: str, document: Artifact) -> str | None:
+    """Shared Library REQ-11: why a story of ``project`` may not take the
+    Feature Specification ``document`` by its project, in words, or None
+    when the story's project is one of the document's answer
+    (``document_projects.of``). The sentence names both projects; for a
+    specification whose project is missing it says so and names the
+    projects of its PRD. This is a check by project, never by the name of
+    the library repository. ``feature_refusal`` and the store's
+    ``_record_specification_link`` share it."""
+    answer = document_projects.of(document)
+    if project in answer.names:
+        return None
+    story = f'The story belongs to the project {project}'
+    if answer.missing:
+        return (f'{story}, and the project of the specification {document.id} is missing; '
+                f'its PRD belongs to the projects {", ".join(answer.choices)}.')
+    if not answer.names:
+        return f'{story}, and the specification {document.id} belongs to no project.'
+    return (f'{story}, and the specification {document.id} belongs to the project '
+            f'{", ".join(answer.names)}.')
 
 
 def _text(body: dict, key: str, *, blank: bool = True) -> str:
