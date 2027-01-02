@@ -23,15 +23,15 @@ from artifacts.definition_steps import DRAFTS_LINK_TYPE, PRD_STEP_IRI, PRD_STEP_
 from artifacts.models import SOURCE_GIT, Artifact
 from library.prd_reviews import send_back_comment
 from tests.jira_fixture import permissive_jira
-from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
-from tests.test_library_decision_put import pm_agents  # noqa: F401 - a pytest fixture, used by name
+from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, import_folder, issue, lib
+from tests.test_library_decision_put import SECOND_PROJECT, manager, pm_agents, two_projects  # noqa: F401
 from tests.test_library_work_item import PROJECT, new_item, person, read_item
 from tests.test_library_work_item_comment import WAIT_S, finish, in_thread
 from tests.test_v82_audit_story_support import DRAFTING
 from workitems import project_config, store, write_gate
 from workitems.models import OutboxEvent, WorkItem, WorkItemComment, WorkItemHistory, WorkItemLink
 
-__all__ = ['lib', 'committed_lib', 'permissive_jira', 'pm_agents']
+__all__ = ['lib', 'committed_lib', 'permissive_jira', 'pm_agents', 'two_projects']
 
 REQUESTER = 'ada'
 TITLE = 'Billing'
@@ -111,6 +111,29 @@ def refused(response, before: tuple, status: int, error: str | None = None) -> d
 
 SEND_BACK = {'action': 'send-back', 'text': 'Cover refunds too.\n  Keep the rest. '}
 FINISH = {'action': 'finish'}
+
+
+# ------------------------------------------- Shared Library REQ-07: owner
+
+def test_req07_a_request_whose_first_project_is_the_second_registered_gives_its_tasks_to_that_project(
+        lib, two_projects):
+    """Through the real route: the library ``library`` has a name of its
+    own, so both registered projects are connected to it."""
+    import_folder(lib, {'README.md': b'# Strategy\n'})
+    session = manager()
+    body = {'id': str(uuid.uuid4()), 'projects': [SECOND_PROJECT, PROJECT], 'title': TITLE,
+            'folder': 'library/strategy/billing', 'brief': 'Customers pay by card.\n'}
+    response = session.post('/api/prd-requests', data=json.dumps(body), content_type='application/json',
+                            headers={'X-CSRFToken': csrf(session)})
+    assert response.status_code == 201, response.content
+    task_id = response.json()['draftingTask']
+    step = WorkItem.objects.get(pk=body['id'])
+    task = WorkItem.objects.get(pk=task_id)
+    assert (step.project, task.project) == (SECOND_PROJECT, SECOND_PROJECT)
+    assert f'\nProjects: {SECOND_PROJECT}, {PROJECT}\n' in task.description
+    move(task_id, 'in-progress', 'done')
+    (review,) = reviews(task_id)
+    assert review.project == SECOND_PROJECT
 
 
 # ------------------------------------------------------------ REQ-05: read
