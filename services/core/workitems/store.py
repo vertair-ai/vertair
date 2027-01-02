@@ -1520,7 +1520,8 @@ def record_release_candidate_step(item: WorkItem, *, candidate_sha: str, build_i
 
 
 def record_release_candidate(work_item_id, *, candidate_sha: str, build_identifier: Optional[str] = None,
-                              preview_url: Optional[str] = None, actor: Optional[str] = None) -> WorkItem:
+                              preview_url: Optional[str] = None, actor: Optional[str] = None,
+                              test_run_url: Optional[str] = None) -> WorkItem:
     """Local mode's record of a candidate the release-candidate job reports
     (REQ-13, "In local mode the endpoint records directly"): the build and
     the preview, then the recording step, in one transaction. The candidate
@@ -1529,11 +1530,15 @@ def record_release_candidate(work_item_id, *, candidate_sha: str, build_identifi
 
     In Jira mode the report records nothing (`report_release_candidate`
     pushes the fields to Jira) and the same recording step runs from the
-    Release's webhook instead."""
+    Release's webhook instead.
+
+    `test_run_url`, the address of the release commit's full test run
+    (Pipeline Test Suites REQ-14), is stored beside the preview only when the
+    report carries it; a report without it leaves the stored value as it is."""
     with transaction.atomic():
         item = _record_release_candidate_fields(
             work_item_id, candidate_sha=candidate_sha, build_identifier=build_identifier,
-            preview_url=preview_url,
+            preview_url=preview_url, test_run_url=test_run_url,
         )
         record_release_candidate_step(
             item, candidate_sha=candidate_sha, build_identifier=build_identifier,
@@ -1551,7 +1556,8 @@ def _get_release(work_item_id, what: str) -> WorkItem:
 
 def _record_release_candidate_fields(work_item_id, *, candidate_sha: str,
                                       build_identifier: Optional[str] = None,
-                                      preview_url: Optional[str] = None) -> WorkItem:
+                                      preview_url: Optional[str] = None,
+                                      test_run_url: Optional[str] = None) -> WorkItem:
     item = _get_release(work_item_id, 'recordReleaseCandidate')
 
     detail = WorkItemReleaseDetail.objects.filter(work_item_id=item.id).first()
@@ -1563,6 +1569,8 @@ def _record_release_candidate_fields(work_item_id, *, candidate_sha: str,
                               f'{detail.candidate_sha}, so the report of {candidate_sha} is refused')
     detail.build_identifier = build_identifier
     detail.preview_url = preview_url
+    if test_run_url:
+        detail.test_run_url = test_run_url
     detail.save()
     return item
 
@@ -1579,7 +1587,7 @@ def native_build_comment_text(native_build_url: Optional[str], native_build_stat
 def report_release_candidate(work_item_id, *, candidate_sha: str, build_identifier: Optional[str] = None,
                               preview_url: Optional[str] = None, native_build_url: Optional[str] = None,
                               native_build_status: Optional[str] = None, actor: Optional[str] = None,
-                              origin: str = write_gate.Origins.EXTERNAL_API):
+                              origin: str = write_gate.Origins.EXTERNAL_API, test_run_url: Optional[str] = None):
     """The release-candidate job's report (`/admin/work-items/<id>/release-candidate`),
     routed like every other machine write (release-mode-parity.md REQ-13,
     "The report"; v5.2 REQ-09's `write_gate.route`). Called with no
@@ -1653,7 +1661,7 @@ def report_release_candidate(work_item_id, *, candidate_sha: str, build_identifi
         post_native_build_comment()
         record_release_candidate(
             work_item_id, candidate_sha=candidate_sha, build_identifier=build_identifier,
-            preview_url=preview_url, actor=author,
+            preview_url=preview_url, actor=author, test_run_url=test_run_url,
         )
         # The atomic core, not `transition_status`: `in-progress` ->
         # `in-review` runs no release gate, and this branch is already routed RECORD, so

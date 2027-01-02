@@ -228,6 +228,7 @@ def read_release(release: WorkItem, user) -> dict:
         'candidateSha': shown['candidate_sha'],
         'buildIdentifier': shown['build_identifier'],
         'previewUrl': shown['preview_url'],
+        'testRunUrl': shown['test_run_url'],
         **{key: shown[key] for key in ('baseSha', 'contents', 'lastVersionTag', 'proposedVersion', 'proposalRule',
                                        'version', 'mergeSha', 'deployedAt', 'tag')},
         'check': {

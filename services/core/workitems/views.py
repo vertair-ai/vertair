@@ -592,7 +592,7 @@ def admin_record_release_candidate(request, work_item_id):
         result = store.report_release_candidate(
             work_item_id, candidate_sha=body['candidateSha'], build_identifier=body.get('buildIdentifier'),
             preview_url=body.get('previewUrl'), native_build_url=body.get('nativeBuildUrl'),
-            native_build_status=body.get('nativeBuildStatus'), actor=actor,
+            native_build_status=body.get('nativeBuildStatus'), test_run_url=body.get('testRunUrl'), actor=actor,
             origin=write_gate.Origins.EXTERNAL_API,
         )
         if isinstance(result, dict):
