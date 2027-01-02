@@ -45,6 +45,9 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # The client certificate of the pipeline's test engine (`test-engine`
+      # below), read-only.
+      - test-engine-certs:/test-engine-certs:ro
     environment:
       - CASC_JENKINS_CONFIG=/var/jenkins_home/casc_configs
       # Credentials injected from the host .env at startup
@@ -70,12 +73,107 @@ services:
         limits:
           cpus: '${JENKINS_CPUS:-2.0}'
           memory: ${JENKINS_MEMORY:-3g}
+    # `test-engine` reaches the pipeline's own container engine (below), and
+    # only this container joins it. The engine's client certificate is read
+    # at /test-engine-certs/client, by the test-suite runner's own command
+    # line only (Pipeline Test Suites REQ-06). Jenkins does not depend on the
+    # engine: it starts without it, and a declared run then ends as an
+    # infrastructure failure.
     networks:
       - vertair
+      - test-engine
+
+  test-engine-disk:
+    # Attaches the disk file of the pipeline's test engine and ends, at each
+    # `docker compose up`, as a project's engine-disk does (Docker
+    # Templates/docker-compose.template). scripts/start-test-engine.sh sets
+    # TEST_ENGINE_LOOP_DEVICE to a loop device that no project names. After a
+    # restart of the host, run scripts/start-test-engine.sh again: until then
+    # the engine does not start. The disk is TEST_ENGINE_DISK_BYTES large when
+    # the file is first made; an existing file keeps its size.
+    build: { context: "../Docker Templates", dockerfile: Dockerfile-engine }
+    entrypoint: ["/usr/local/bin/engine-disk.sh", "${TEST_ENGINE_LOOP_DEVICE:-/dev/loop6}"]
+    environment:
+      ENGINE_DISK_BYTES: ${TEST_ENGINE_DISK_BYTES:-6442450944}
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN, DAC_OVERRIDE]
+    devices: ["/dev/loop-control:/dev/loop-control", "${TEST_ENGINE_LOOP_DEVICE:-/dev/loop6}:${TEST_ENGINE_LOOP_DEVICE:-/dev/loop6}"]
+    read_only: true
+    # The base image declares volumes at these two places.
+    tmpfs:
+      - /var/lib/docker:size=1m,mode=0555
+      - /home/rootless/.local/share/docker:size=1m,mode=0555
+    volumes:
+      - test-engine-disk:/disk
+    restart: "no"
+
+  test-engine:
+    # The pipeline's own rootless container engine, in which the test-suite
+    # runner runs a project's declared suites and their services (Pipeline
+    # Test Suites REQ-06), built as a project's verifier engine is. It is not
+    # privileged, mounts no engine socket, publishes no port and is not on
+    # the install's network `vertair`: only vertair-jenkins reaches it, at
+    # tcp://test-engine:2376. Its limits are for everything that runs in it.
+    build: { context: "../Docker Templates", dockerfile: Dockerfile-engine }
+    container_name: vertair-test-engine
+    depends_on:
+      test-engine-disk:
+        condition: service_completed_successfully
+    environment:
+      DOCKER_TLS_CERTDIR: /certs
+      DOCKER_TLS_SAN: DNS:test-engine
+      # Containers in the engine reach no private or link-local address. A host
+      # with a PUBLIC address must name it here, or they can reach the host's
+      # open ports on it. Separate several with spaces: "203.0.113.7 198.51.100.0/24"
+      ENGINE_BLOCK_ALSO: "${TEST_ENGINE_BLOCK_ALSO:-}"
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, SETPCAP, NET_ADMIN]
+    security_opt:
+      - "seccomp=../Docker Templates/engine-seccomp.json"
+      - apparmor=unconfined
+      - systempaths=unconfined
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /run:size=64m,mode=1777
+      - /var/lib/docker:size=1m,mode=0555
+    # Public name servers: the rules also close the host's own.
+    dns: [1.1.1.1, 9.9.9.9]
+    # From the caller's environment, as the controller's own limits are. An
+    # install whose declared suites need more sets larger values.
+    cpus: '${TEST_ENGINE_CPUS:-2}'
+    mem_limit: ${TEST_ENGINE_MEMORY:-2g}
+    memswap_limit: ${TEST_ENGINE_MEMORY:-2g}
+    pids_limit: ${TEST_ENGINE_PIDS:-1024}
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "2"}}
+    volumes:
+      # `nocopy`: Docker would otherwise mount the disk before it is attached.
+      - test-engine-data:/home/rootless/.local/share/docker:nocopy
+      # The engine writes its CA, server and client certificates here; the
+      # client's are in client/.
+      - test-engine-certs:/certs
+    # `test-engine` is private to the engine and the controller;
+    # `test-engine-outgoing` is the engine's own way out, for downloads.
+    networks: [test-engine, test-engine-outgoing]
+    restart: unless-stopped
 
 volumes:
   jenkins-data:
+  # The folder of the test engine's disk file, which test-engine-disk makes.
+  test-engine-disk:
+  test-engine-data:
+    # The disk file that test-engine-disk attaches.
+    driver_opts: {type: ext4, device: "${TEST_ENGINE_LOOP_DEVICE:-/dev/loop6}", o: nodev}
+  test-engine-certs:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=300000,gid=300000,mode=0755"}
 
 networks:
   vertair:
     external: true
+  # No container but vertair-jenkins and vertair-test-engine joins it. It has
+  # no way out; the engine's downloads go through test-engine-outgoing.
+  test-engine:
+    internal: true
+  test-engine-outgoing: {}

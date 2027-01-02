@@ -47,6 +47,8 @@
 #      the `deploy-ssh-key` credential ("SSH Username with private key"),
 #      then recreates the Jenkins container if it is running, so the
 #      credential exists without a manual Jenkins UI step
+#   8. After that recreation, starts the pipeline's test engine with
+#      scripts/start-test-engine.sh. Jenkins does not depend on it.
 #
 # What this script deliberately does NOT do (still separate steps):
 #   - The read-only GitHub deploy key (beta-vm/README.md step 3) is
@@ -303,10 +305,12 @@ echo "Registering the deploy key with Jenkins..."
 set_env_var DEPLOY_SSH_KEY_FILE "$DEPLOY_KEY"
 set_env_var DEPLOY_KNOWN_HOSTS_FILE "$DEPLOY_KNOWN_HOSTS"
 echo "  DEPLOY_SSH_KEY_FILE and DEPLOY_KNOWN_HOSTS_FILE set in $HQ_ENV"
+
 if [[ "$(docker inspect -f '{{.State.Running}}' vertair-jenkins 2>/dev/null || true)" == "true" ]]; then
   (set -o allexport; source "$HQ_ENV"; set +o allexport
-   docker compose -f "$REPO_ROOT/jenkins/docker-compose.yml" up -d --force-recreate)
+   docker compose -f "$REPO_ROOT/jenkins/docker-compose.yml" up -d --force-recreate jenkins)
   echo "  Jenkins recreated; it now holds the deploy-ssh-key credential."
+  HQ_ENV="$HQ_ENV" "$REPO_ROOT/scripts/start-test-engine.sh"
 else
   echo "  Jenkins is not running; scripts/init-jenkins.sh creates the deploy-ssh-key credential when it starts it."
 fi
