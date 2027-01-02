@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, screen, within } from '@testing-library/react';
 import { mockApi, renderApp } from '../testing/mockApi';
 import type { WorkItem } from '../platform/workItems';
+import { setCsrfToken } from '../platform/api';
+import { mockWorkflow } from './workflow/mockWorkflow';
 
 const ITEMS: WorkItem[] = [
   { id: 'a1', project: 'alpha', type: 'story', display_name: 'Alpha story', status: 'ready', assignee_user: 'alice', assignee_agent_id: null, priority: 3 },
@@ -618,6 +620,107 @@ describe('the status strip', () => {
     release();
     await vi.waitFor(async () => expect(await statusButton('ready')).toBeEnabled());
     expect((await statusButton('ready')).querySelector('[data-field="count"]')).toHaveTextContent(/^0$/);
+  });
+});
+
+// Workflow moves into Tasks and Ontology, T5b (R5; A2): "Edit statuses" opens the editor of the project's own statuses in a modal.
+describe('R5: a person edits the project\'s statuses on Tasks', () => {
+  afterEach(() => setCsrfToken(''));
+
+  /** Tasks on alpha, with Core's status routes standing in: alpha declares `blocked`, and one item carries `in-qa`. */
+  async function openEditor() {
+    setCsrfToken('tok');
+    const items: WorkItem[] = [...ITEMS, { id: 'a4', project: 'alpha', type: 'task', display_name: 'Alpha in QA', status: 'in-qa', assignee_user: null, assignee_agent_id: null, priority: 1 }];
+    const api = mockApi({ username: 'alice', workItems: items });
+    const core = mockWorkflow(api, { custom: { alpha: [{ status: 'in-qa', baseline: 'in-review' }] }, items });
+    const user = renderApp('#/tasks?project=alpha');
+    await screen.findByRole('link', { name: 'Alpha story' });
+    await vi.waitFor(async () => expect((await stripRows()).map((r) => r.name)).toContain('in-qa'));
+    await user.click(screen.getByRole('button', { name: 'Edit statuses' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Statuses of alpha' });
+    await within(dialog).findByRole('heading', { name: 'Custom statuses' });
+    return { api, core, user, dialog };
+  }
+  /**
+   * What the strip says an own status refines, or null when the strip lacks it. It reads the strip by its test id, because an
+   * open modal hides the rest of the page from the queries by role; null as well while the strip is not drawn.
+   */
+  const refinesOf = (name: string) => {
+    const button = screen.queryByTestId('status-strip')?.querySelector(`button[data-status="${name}"]`);
+    return button ? (button.querySelector('[data-field="refines"]')?.textContent ?? 'none') : null;
+  };
+  const onStrip = () => [...(screen.queryByTestId('status-strip')?.querySelectorAll('button[data-status]') ?? [])].map((b) => b.getAttribute('data-status'));
+
+  test('A2: add, change and remove an own status from the modal, and the strip follows each without a reload', async () => {
+    const { core, user, dialog } = await openEditor();
+    // The sentence with its link to the Lifecycle tab stands in the modal.
+    expect(dialog).toHaveTextContent('The Lifecycle tab shows how items move from one status to the next.');
+    expect(within(dialog).getByRole('link', { name: 'The Lifecycle tab' })).toHaveAttribute('href', '#/graph?tab=lifecycle');
+
+    await user.type(within(dialog).getByRole('textbox', { name: 'New status' }), 'blocked');
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Baseline' }), 'waiting-on-dependency');
+    await user.click(within(dialog).getByRole('button', { name: 'Add status' }));
+    await within(dialog).findByRole('combobox', { name: 'Baseline of blocked' });
+    expect(core.customOf('alpha').map((c) => c.status)).toEqual(['blocked', 'in-qa']);
+    // The strip behind the modal follows the write.
+    await vi.waitFor(() => expect(refinesOf('blocked')).toBe('refines waiting-on-dependency'));
+
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Baseline of blocked' }), 'in-progress');
+    await vi.waitFor(() => expect(refinesOf('blocked')).toBe('refines in-progress'));
+
+    await user.click(within(dialog).getByRole('button', { name: 'Remove blocked' }));
+    await vi.waitFor(() => expect(onStrip()).not.toContain('blocked'));
+    expect(onStrip()).toContain('in-qa');
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+
+    // The modal hides the page from getByRole: close it before reading the cards.
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(columns()).not.toContain('blocked');
+    expect(columns()).toContain('in-qa');
+    expect(cards().sort()).toEqual(['Alpha in QA', 'Alpha loose', 'Alpha story', 'Alpha task']);
+  });
+
+  test("A2: the removal of a status in use shows Core's refusal in the modal, and the status stays on the strip", async () => {
+    const { core, user, dialog } = await openEditor();
+    await user.click(within(dialog).getByRole('button', { name: 'Remove in-qa' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('1 work item of alpha carry in-qa; move them first.');
+    expect(core.customOf('alpha').map((c) => c.status)).toEqual(['in-qa']);
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(refinesOf('in-qa')).toBe('refines in-review');
+    expect(within(screen.getByRole('listitem', { name: 'Column in-qa' })).getByRole('link', { name: 'Alpha in QA' })).toBeInTheDocument();
+  });
+
+  test('the modal edits the chosen project only; after a project change it opens on that project', async () => {
+    const { api, user, dialog } = await openEditor();
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'beta');
+    await screen.findByRole('link', { name: 'Beta bug' });
+    await user.click(screen.getByRole('button', { name: 'Edit statuses' }));
+    const beta = await screen.findByRole('dialog', { name: 'Statuses of beta' });
+    expect(await within(beta).findByText('This project declares no custom status.')).toBeInTheDocument();
+    await user.type(within(beta).getByRole('textbox', { name: 'New status' }), 'on-hold');
+    await user.click(within(beta).getByRole('button', { name: 'Add status' }));
+    await within(beta).findByRole('combobox', { name: 'Baseline of on-hold' });
+    const writes = api.requests.filter((r) => r.method !== 'GET' && r.path.startsWith('/api/projects'));
+    expect(writes.map((r) => r.path)).toEqual(['/api/projects/beta/statuses/on-hold']);
+  });
+
+  test('the button stands after a failed read of the own statuses, and is disabled while no project exists', async () => {
+    const api = mockApi({ username: 'alice', workItems: ITEMS });
+    api.on((req) => (req.path === '/api/projects/alpha/statuses' ? { status: 500, body: { error: 'server-error', message: 'Core could not read the statuses.' } } : undefined));
+    renderApp('#/tasks?project=alpha');
+    await screen.findByRole('link', { name: 'Alpha story' });
+    await screen.findByText(/The project's own statuses could not be read/);
+    expect(screen.getByRole('button', { name: 'Edit statuses' })).toBeEnabled();
+    cleanup();
+
+    mockApi({ username: 'alice', workItems: [] });
+    renderApp('#/tasks');
+    await screen.findByText('No work items.');
+    expect(screen.getByRole('button', { name: 'Edit statuses' })).toBeDisabled();
   });
 });
 
