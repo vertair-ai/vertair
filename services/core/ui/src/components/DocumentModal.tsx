@@ -21,9 +21,15 @@ type Read = { state: 'loading' } | { state: 'ok'; text: string } | { state: 'bin
  */
 let opener: HTMLElement | null = null;
 
-/** The document's first `#` heading, as the Features view names a PRD; null when it has none. */
+/** A comment's marker, open or resolved, with the spaces or tabs in front of it (REQ-13): no title shows it. */
+const MARKER = /[ \t]*\[(?:💬|✅)\]\(#md-thread-[^)\s]*\)/gu;
+
+/**
+ * The document's first `#` heading, as the Features view names a PRD; null when it has none. Each line drops its comment
+ * markers first and nothing else, so a title without a marker stays as it was.
+ */
 function firstHeading(text: string): string | null {
-  const m = /^# +(.+?)[ \t]*#*[ \t]*$/m.exec(text);
+  const m = /^# +(.+?)[ \t]*#*[ \t]*$/m.exec(text.split('\n').map((line) => line.replace(MARKER, '')).join('\n'));
   return m === null ? null : m[1];
 }
 
