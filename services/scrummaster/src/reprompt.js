@@ -43,28 +43,88 @@ async function isReportFor(dispatchId, envelope) {
   return await redis.getClient().get(admission.publishClaim(dispatchId)) === envelope.correlationId;
 }
 
+// Session Recovery REQ-01: the cause of a `failed` report whose reason asks
+// for a new attempt, `timeout` or `process`, or null. The list is closed, and
+// each reason matches whole: a whole number above 0 as an exit code, a
+// signal's name, no exit code at all, or a limit stop that was not recognised.
+// Any other reason is a fault that a second session would meet again.
+const PROCESS_FAILURE = /^(?:exit_code_(?:[1-9][0-9]*|SIG[A-Z0-9]+|unknown)|limit_unrecognised)$/;
+
+function recoveryCause(reason) {
+  if (typeof reason !== 'string') return null;
+  if (reason === 'timeout') return 'timeout';
+  return PROCESS_FAILURE.test(reason) ? 'process' : null;
+}
+
+// The paths of a dispatch's second session. Its failure gets no new attempt.
+const SECOND_SESSION_PATHS = ['re-prompt', 'recovery'];
+
+// Session Recovery REQ-02's fifth condition: the item still waits for `agent`.
+// It is assigned to that agent, is at no baseline that waits for nobody, and
+// has no status row after `dispatchTime` but the dispatch's own move to
+// `in-progress`. As isWanted sees it, that move is no dispatching one; it can
+// only be the first row after the dispatch, because the item then is in
+// progress, and a later move there follows another row. A time that cannot be
+// read waits for nothing.
+function itemStillWaits(item, agent, dispatchTime) {
+  if (!item || !agent || item.assignee_agent_id !== agent) return false;
+  if (NOT_WAITING_FOR_AN_AGENT.includes(admission.baselineStatus(item))) return false;
+  const since = typeof dispatchTime === 'number' ? dispatchTime : Date.parse(dispatchTime);
+  if (Number.isNaN(since)) return false;
+  const later = (item.history || [])
+    .filter(row => row.field === 'status' && Date.parse(row.occurred_at) > since);
+  if (later.length === 0) return true;
+  return later.length === 1 && later[0].new_value === 'in-progress';
+}
+
 // Judge a report of any outcome, once, and clear the mark. Returns the verdict
 // `silent`, and `repeated` when the report was judged before: it then keeps its
 // first verdict, and the mark is a later session's and stays.
-function judgeReport(project, envelope) {
+//
+// The same write judges a failed report (Session Recovery REQ-02), before the
+// mark is cleared: `ownPath` is the path of the latest dispatch when the report
+// is for it, and `recovery` the cause of REQ-01 when that dispatch's session
+// submitted nothing, was not itself a second session, and its item still waits
+// for the agent. `readItem`, when given, reads the item from Core inside the
+// section. When it throws, nothing is written and the promise rejects, so the
+// report is handled again. Without it, `recovery` is null.
+function judgeReport(project, envelope, readItem) {
   const id = String(envelope.taskId);
   return admission.inProjectQueue(project, async () => {
     const flights = await admission.readFlights(project);
     const flight = flights[id];
-    if (!flight) return { silent: false, repeated: false };
+    if (!flight) return { silent: false, repeated: false, recovery: null, ownPath: null };
     const reports = flight.reports || [];
     const known = reports.find(report => report.id === envelope.messageId);
-    if (known) return { silent: known.silent, repeated: true };
+    if (known) {
+      return { silent: known.silent, repeated: true, recovery: known.recovery ?? null, ownPath: known.ownPath ?? null };
+    }
 
+    const latest = flight.latestDispatch;
+    const forLatest = Boolean(latest) && await isReportFor(latest.dispatchId, envelope);
+    const ownPath = forLatest ? latest.path ?? null : null;
     const silent = envelope.payload?.status === 'completed'
       && !flight.submitted
-      && Boolean(flight.latestDispatch)
-      && await isReportFor(flight.latestDispatch.dispatchId, envelope);
+      && forLatest;
+    const recovery = await recoveryOf(envelope, flight, ownPath, readItem);
     delete flight.submitted;
-    flight.reports = [...reports, { id: envelope.messageId, silent }].slice(-REPORTS_KEPT);
+    flight.reports = [...reports, { id: envelope.messageId, silent, recovery, ownPath }].slice(-REPORTS_KEPT);
     await admission.writeFlights(project, flights);
-    return { silent, repeated: false };
+    return { silent, repeated: false, recovery, ownPath };
   });
+}
+
+// REQ-02's five conditions, read in judgeReport's section before the mark is
+// cleared. The item is read last, and only when the rest hold.
+async function recoveryOf(envelope, flight, ownPath, readItem) {
+  const { status, reason, agent_name: agent } = envelope.payload || {};
+  if (status !== 'failed') return null;
+  const cause = recoveryCause(reason);
+  if (!cause) return null;
+  if (ownPath === null || SECOND_SESSION_PATHS.includes(ownPath)) return null;
+  if (flight.submitted) return null;
+  if (typeof readItem !== 'function') return null;
+  return itemStillWaits(await readItem(), agent, flight.latestDispatch.at) ? cause : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -208,6 +268,8 @@ function askPerson(project, envelope, endedDispatchId) {
 
 module.exports = {
   markSubmitted,
+  recoveryCause,
+  itemStillWaits,
   judgeReport,
   isWanted,
   answerSilentSession,
