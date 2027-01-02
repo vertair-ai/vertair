@@ -49,12 +49,23 @@ test('the ontology view keeps its node in the fragment, and ignores the old key 
   expect(parseHash('#/graph?class=urn%3Avertair%3Aontology%3AWorkItem')).toEqual({ view: 'graph', node: undefined });
 });
 
-test('the workflow view keeps its project and its tab in the fragment', () => {
-  expect(parseHash('#/workflow?project=alpha&tab=statuses')).toEqual({ view: 'workflow', project: 'alpha', tab: 'statuses' });
-  expect(parseHash('#/workflow?tab=lifecycle')).toEqual({ view: 'workflow', project: undefined, tab: 'lifecycle' });
-  expect(parseHash('#/workflow?tab=other')).toEqual({ view: 'workflow', project: undefined, tab: undefined });
-  expect(formatRoute({ view: 'workflow', project: 'alpha', tab: 'statuses' })).toBe('#/workflow?project=alpha&tab=statuses');
-  expect(formatRoute({ view: 'workflow' })).toBe('#/workflow');
+test('A6: the old addresses of the Workflow page read as Tasks with the project, or as the Lifecycle tab of Ontology', () => {
+  const tasks = (project?: string) => ({ view: 'tasks', project, mine: false });
+  expect(parseHash('#/workflow')).toEqual(tasks());
+  expect(parseHash('#/workflow?project=alpha')).toEqual(tasks('alpha'));
+  expect(parseHash('#/workflow?project=alpha&tab=statuses')).toEqual(tasks('alpha'));
+  // Any tab other than lifecycle is the statuses.
+  expect(parseHash('#/workflow?project=alpha&tab=other')).toEqual(tasks('alpha'));
+  expect(parseHash('#/workflow?tab=')).toEqual(tasks());
+  // The lifecycle is the same for every project, so the project is dropped.
+  expect(parseHash('#/workflow?tab=lifecycle')).toEqual({ view: 'graph', tab: 'lifecycle' });
+  expect(parseHash('#/workflow?project=alpha&tab=lifecycle')).toEqual({ view: 'graph', tab: 'lifecycle' });
+  // An open item and a search stay.
+  expect(parseHash('#/workflow?project=alpha&tab=statuses&search=login&item=w1')).toEqual({ ...tasks('alpha'), search: 'login', item: 'w1' });
+  expect(parseHash('#/workflow?project=alpha&tab=lifecycle&search=login&item=w1')).toEqual({ view: 'graph', tab: 'lifecycle', search: 'login', item: 'w1' });
+  // Written again, they are the new addresses.
+  expect(formatRoute(parseHash('#/workflow?project=alpha&tab=statuses&item=w1'))).toBe('#/tasks?project=alpha&item=w1');
+  expect(formatRoute(parseHash('#/workflow?project=alpha&tab=lifecycle&search=x'))).toBe('#/graph?tab=lifecycle&search=x');
 });
 
 test('the prototype view keeps its project in the fragment', () => {
@@ -69,7 +80,7 @@ test('every view accepts item, which stands beside its own parameters and change
   expect(parseHash('#/overview?item=w1')).toEqual({ view: 'overview', item: 'w1' });
   expect(parseHash('#/documents?ref=git%2Fa&item=w1')).toEqual({ view: 'documents', ref: 'git/a', item: 'w1' });
   expect(parseHash('#/graph?node=n&item=w1')).toEqual({ view: 'graph', node: 'n', item: 'w1' });
-  expect(parseHash('#/workflow?tab=lifecycle&item=w1')).toEqual({ view: 'workflow', project: undefined, tab: 'lifecycle', item: 'w1' });
+  expect(parseHash('#/graph?tab=lifecycle&item=w1')).toEqual({ view: 'graph', node: undefined, q: undefined, tab: 'lifecycle', item: 'w1' });
   expect(parseHash('#/prototypes?project=p&item=w1')).toEqual({ view: 'prototypes', project: 'p', item: 'w1' });
   expect(parseHash('#/decisions?item=w1')).toEqual({ view: 'decisions', project: undefined, mine: true, closed: false, item: 'w1' });
   expect(formatRoute({ view: 'tasks', project: 'alpha', mine: false, item: 'w1' })).toBe('#/tasks?project=alpha&item=w1');
@@ -116,7 +127,7 @@ describe('search in the fragment (Universal Search REQ-03)', () => {
     // Both orders are read.
     expect(parseHash('#/documents?ref=git%2Fa&item=w1&search=x')).toEqual({ view: 'documents', ref: 'git/a', search: 'x', item: 'w1' });
     expect(parseHash('#/graph?search=x')).toEqual({ view: 'graph', node: undefined, search: 'x' });
-    expect(parseHash('#/workflow?search=x')).toEqual({ view: 'workflow', project: undefined, tab: undefined, search: 'x' });
+    expect(parseHash('#/workflow?search=x')).toEqual({ view: 'tasks', project: undefined, mine: false, search: 'x' });
     expect(parseHash('#/prototypes?search=x')).toEqual({ view: 'prototypes', project: undefined, search: 'x' });
     expect(parseHash('#/decisions?mine=0&search=x')).toEqual({ view: 'decisions', project: undefined, mine: false, closed: false, search: 'x' });
   });

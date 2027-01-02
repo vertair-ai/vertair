@@ -10,7 +10,6 @@ import { DocumentView } from './views/DocumentView';
 import { DecisionCard } from './views/decisions/DecisionCard';
 import { DecisionsView } from './views/decisions/DecisionsView';
 import { OntologyView } from './views/ontology/OntologyView';
-import { WorkflowView } from './views/workflow/WorkflowView';
 import { PrototypeView } from './views/prototypes/PrototypeView';
 import { NewPrdView } from './views/NewPrdView';
 import { NewWorkItemView } from './views/NewWorkItemView';
@@ -38,7 +37,6 @@ const VIEWS: { view: ViewName; label: string }[] = [
   { view: 'decisions', label: 'Decisions' },
   { view: 'documents', label: 'Documents' },
   { view: 'graph', label: 'Ontology' },
-  { view: 'workflow', label: 'Workflow' },
   { view: 'prototypes', label: 'Prototypes' },
 ];
 
@@ -307,7 +305,6 @@ export default function App() {
           {route.view === 'features' && <FeaturesView route={route} go={go} />}
           {route.view === 'decisions' && <DecisionsView route={route} go={go} answers={answers} username={username} onClosed={onAnswered} />}
           {route.view === 'graph' && <OntologyView route={route} go={go} />}
-          {route.view === 'workflow' && <WorkflowView route={route} go={go} />}
           {route.view === 'prototypes' && <PrototypeView route={route} go={go} />}
           {route.view === 'new-prd' && <NewPrdView route={route} go={go} />}
           {route.view === 'new-work-item' && <NewWorkItemView project={route.project} go={go} />}

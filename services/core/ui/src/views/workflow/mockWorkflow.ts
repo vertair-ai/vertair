@@ -4,7 +4,7 @@ import { LIFECYCLE_STEPS } from './lifecycleFixture';
 import { MOVES } from './movesFixture';
 
 /**
- * A stand-in for Core's workflow routes as Workflow View REQ-01 … REQ-03 state them: `GET /api/semantics/lifecycle`,
+ * A stand-in for Core's workflow routes, which Tasks' statuses and Ontology's Lifecycle tab read, as Workflow View REQ-01 … REQ-03 state them: `GET /api/semantics/lifecycle`,
  * `GET /api/projects/<project>/statuses`, the read of work-item paths REQ-12 `GET /api/work-item-moves` (movesFixture.ts), and `PUT` and `DELETE` on `.../statuses/<status>`, with their status codes,
  * bodies, refusals and the CSRF header on a write. Work item counts for a removal come from the work items the
  * mockApi was given. The view and its calls run for real; only Core is replaced.

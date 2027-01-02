@@ -51,7 +51,7 @@ function setup(hash: string) {
   return { api, chat, user };
 }
 
-const VIEWS = ['#/overview', '#/features', '#/tasks', '#/decisions', '#/documents', '#/graph', '#/workflow', '#/prototypes'];
+const VIEWS = ['#/overview', '#/features', '#/tasks', '#/decisions', '#/documents', '#/graph', '#/prototypes'];
 
 describe('the Chat button (REQ-01)', () => {
   it('shows on every view, outside the shell and after the layers', async () => {
