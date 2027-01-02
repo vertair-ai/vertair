@@ -32,7 +32,7 @@ from tests.acceptance_support import accept
 from tests.test_library_app_support import _library_env, import_folder, record_for
 from tests.test_library_work_item_comment import finish, in_thread
 from tests.test_v82_audit_story_support import (  # noqa: F401 - audit_env is a fixture
-    BARE_PROJECT, DRAFTING, FEATURE_PATH, HELLO_WORLD, PRD_PATH, audit_env, configure_pm_agents, item, make,
+    BARE_PROJECT, DRAFTING, FEATURE_PATH, HELLO_WORLD, PRD_PATH, audit_env, configure_pm_agents, item, make, own_project,
     move, shipped_project,
 )
 from workitems import registry, store
@@ -59,7 +59,15 @@ def story(env, name='Story one', *, project=None, spec=True, status='ready', par
         extra['specificationLink'] = {'artifactId': str(document.id), 'requirementId': requirement}
     if project:
         extra['project'] = project
+        own_project(env.prd, env.feature, project)
     return make('story', name, status=status, parent=parent, **extra)
+
+
+@pytest.fixture
+def older_link(monkeypatch):
+    """A link from before the shared library. A specification without a PRD belongs to the project that its library is named
+    after, and this library has no project's name, so the store refuses a new link to it (Shared Library REQ-11)."""
+    monkeypatch.setattr(store, '_refuse_specification_of_another_project', lambda item, artifact_id: None)
 
 
 def delivered_tasks(story_id) -> list[WorkItem]:
@@ -173,7 +181,7 @@ def moved_to_done(env, document) -> uuid.UUID:
     return story_id
 
 
-def test_req15_a_feature_in_progress_whose_other_items_are_done_and_no_prd_gets_one(audit_env):
+def test_req15_a_feature_in_progress_whose_other_items_are_done_and_no_prd_gets_one(audit_env, older_link):
     feature = shaped(audit_env.feature, FEATURE_TYPE, IN_PROGRESS)
     finished(audit_env, feature, 'Earlier')
     moved = moved_to_done(audit_env, feature)
@@ -265,7 +273,7 @@ def test_req15_a_delivered_feature_under_a_delivered_prd_gets_none(audit_env):
     assert delivered_tasks(moved) == []
 
 
-def test_req15_a_feature_without_a_status_and_without_a_prd_gets_none(audit_env):
+def test_req15_a_feature_without_a_status_and_without_a_prd_gets_none(audit_env, older_link):
     feature = shaped(audit_env.feature, FEATURE_TYPE, None)
     moved = moved_to_done(audit_env, feature)
     assert delivered_tasks(moved) == []
@@ -317,6 +325,7 @@ def committed_audit_env(transactional_db, settings, tmp_path, redis_client, monk
                         'stage/features/feature.md': b'# Feature\n\nThe feature.\n'})
     env.prd = record_for(PRD_PATH)
     env.feature = record_for(FEATURE_PATH)
+    own_project(env.prd, env.feature)
     yield env
     settings.PROJECTS_CONFIG_PATH = original
     registry.load(force=True)

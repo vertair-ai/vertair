@@ -26,11 +26,12 @@ from django.contrib.auth.models import Permission
 from django.test import Client
 from django.utils import timezone
 
-from artifacts.models import PRD_TYPE
+from artifacts.models import PRD_TYPE, Artifact
 from library.new_work_item import CREATE_PERMISSION, TYPES
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
 from tests.test_library_app_support import person as unassignable_person
+from tests.test_library_prd_projects import import_into
 from tests.test_library_work_item import PROJECT, person, read_item
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 from tests.test_story_feature import document, feature_rows, linked, recorded_events, replaced
@@ -68,6 +69,16 @@ def projects(settings, tmp_path):
     yield
     settings.PROJECTS_CONFIG_PATH = original
     registry.load(force=True)
+
+
+@pytest.fixture
+def libraries(lib, projects):
+    """The two projects and the one library of the install, which has the
+    name of the first, so that a document of ``document()`` belongs to that
+    project by its answer (Shared Library REQ-02) and a story of the project
+    may take it (REQ-11)."""
+    import_into(lib, PROJECT, {'README.md': b'# Library\n'})
+    return lib
 
 
 def creator(username: str = 'alice', **options) -> Client:
@@ -619,7 +630,7 @@ def feature_refused(response, before: tuple, status: int, error: str) -> dict:
     return body
 
 
-def test_fv_req03_a_story_created_with_a_feature_has_the_link_and_the_list_names_it(lib, projects):
+def test_fv_req03_a_story_created_with_a_feature_has_the_link_and_the_list_names_it(libraries):
     alice = creator()
     spec = document()
     body = story_body(feature=str(spec.id).upper())
@@ -670,7 +681,7 @@ def test_fv_req03_a_value_that_is_neither_null_nor_an_id_answers_400_invalid_req
 
 
 @pytest.mark.parametrize('reason', ['missing', 'prd', 'other project', 'replaced'])
-def test_fv_req03_a_refused_feature_answers_409_feature_not_offered_and_leaves_no_story(lib, projects, reason):
+def test_fv_req03_a_refused_feature_answers_409_feature_not_offered_and_leaves_no_story(libraries, reason):
     alice = creator()
     chosen = {
         'missing': lambda: str(uuid.uuid4()),
@@ -690,9 +701,12 @@ def test_fv_req03_the_feature_is_checked_after_the_status_not_offered(lib, proje
                     'STATUS_NOT_OFFERED')
 
 
-def test_fv_req03_a_feature_of_the_other_project_is_offered_there(lib, projects):
+def test_fv_req03_a_feature_of_the_other_project_is_offered_there(libraries):
     alice = creator()
-    spec = document(repository=SECOND_PROJECT)
+    prd = document('other/PRD.md', PRD_TYPE)
+    spec = document('other/features/one.md')
+    Artifact.objects.filter(pk=prd.pk).update(projects=[SECOND_PROJECT])
+    Artifact.objects.filter(pk=spec.pk).update(governing_prd=prd)
     body = story_body(project=SECOND_PROJECT, feature=str(spec.id))
 
     response = create(alice, body)
@@ -701,7 +715,7 @@ def test_fv_req03_a_feature_of_the_other_project_is_offered_there(lib, projects)
     assert linked(body['id']) == (str(spec.id), '')
 
 
-def test_fv_req03_a_repeat_answers_with_the_existing_story_and_does_not_compare_the_feature(lib, projects):
+def test_fv_req03_a_repeat_answers_with_the_existing_story_and_does_not_compare_the_feature(libraries):
     alice = creator()
     first, second = document('features/one.md'), document('features/two.md')
     body = story_body(feature=str(first.id))
@@ -716,7 +730,7 @@ def test_fv_req03_a_repeat_answers_with_the_existing_story_and_does_not_compare_
     assert linked(body['id']) == (str(first.id), '')
 
 
-def test_fv_req03_a_refusal_of_the_feature_write_leaves_no_story_and_no_link(lib, projects, monkeypatch):
+def test_fv_req03_a_refusal_of_the_feature_write_leaves_no_story_and_no_link(libraries, monkeypatch):
     alice = creator()
     spec = document()
     before = feature_counts()
