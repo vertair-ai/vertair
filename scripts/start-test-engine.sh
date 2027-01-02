@@ -14,7 +14,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HQ_ENV="${HQ_ENV:-$HOME/vertair/.env}"
-PROJECTS_DIR="${PROJECTS_DIR:-$REPO_ROOT/projects}"
+PROJECTS_DIR="${VERTAIR_PROJECTS_DIR:-$REPO_ROOT/projects}"
 
 if [[ -f "$HQ_ENV" ]]; then
   # shellcheck source=/dev/null
