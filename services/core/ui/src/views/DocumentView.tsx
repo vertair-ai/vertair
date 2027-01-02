@@ -896,6 +896,9 @@ export function DocumentView({
     [openThread],
   );
 
+  // The marker of the comment shown in the panel is marked (REQ-15); none while the panel is closed or shows the list.
+  const activeThreadKey = commentsOpen && selectedKey !== null && threads.some((t) => t.key === selectedKey) ? selectedKey : null;
+
   const undo = useCallback(() => editor.current?.undo(), []);
   const redo = useCallback(() => editor.current?.redo(), []);
   const clipboardOp = (op: 'cut' | 'copy' | 'paste') => () => {
@@ -1095,6 +1098,7 @@ export function DocumentView({
               setCaret(head);
             }}
             onLink={setLink}
+            activeThreadKey={activeThreadKey}
           />
         )}
         {meta !== null && touch && !rawAll && link !== null && <OpenLinkBar address={link} onOpen={() => void followLink(link)} />}

@@ -84,12 +84,17 @@
 .doc-editor .cm-table-wrap { overflow-x: auto; padding: 8px 0; }
 .doc-editor .cm-table { border-collapse: collapse; min-width: 50%; }
 .doc-editor .cm-table th, .doc-editor .cm-table td { border: 1px solid var(--border); padding: 6px 12px; min-width: 4em; }
+/* A cell brought into view gets the same space as a line of the text. */
+.doc-editor .cm-table th, .doc-editor .cm-table td { scroll-margin-block: 16px; }
 .doc-editor .cm-table th { background: var(--surface); font-weight: 600; text-align: left; }
 .doc-editor .cm-table [contenteditable]:focus { outline: 2px solid var(--primary); outline-offset: -2px; }
 
 /* Comment-thread markers: literal glyphs, clickable; the thread blocks themselves are hidden. */
 .doc-editor .cm-thread-marker { cursor: pointer; font-size: 0.85em; padding: 0 2px; vertical-align: baseline; user-select: none; text-indent: 0; }
 .doc-editor .cm-thread-marker:hover { filter: brightness(1.15); transform: scale(1.15); display: inline-block; }
+/* The thread open in the Comments panel: a static ring and tint (paint only, no layout change, no hover needed). */
+.doc-editor .cm-thread-marker.cm-thread-active { background: color-mix(in srgb, var(--primary) 22%, transparent); box-shadow: 0 0 0 2px var(--primary); border-radius: 6px; }
+@media (forced-colors: active) { .doc-editor .cm-thread-marker.cm-thread-active { outline: 2px solid Highlight; outline-offset: 0; } }
 .doc-editor .cm-thread-block { height: 0; overflow: hidden; }
 .doc-editor .cm-thread-block-only { height: 1.6em; }
 
