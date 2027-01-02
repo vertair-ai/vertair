@@ -234,7 +234,7 @@ Leave the other fields as they are: **Description**, **Person**, **Priority**, *
 
 The **Feature** field shows only when the type is `story`:
 
-- A *feature* is one capability of the project. Most features have a Feature Specification, a document in the project's library repository that describes the capability.
+- A *feature* is one capability of the project. Most features have a Feature Specification, a document in the library that describes the capability.
 - The first choice is **No feature**. Then come the project's features that have a specification, grouped under the title of the PRD that governs them. Features that no listed PRD governs come last, under **No PRD**.
 - A replaced feature is not offered. A change of project clears the field.
 - If the features cannot be read, the form says "The features could not be loaded, so only "No feature" is offered."
@@ -448,7 +448,9 @@ The fill looks at each story of the project that is not deleted and has no featu
 3. A Build Brief that the story links names exactly one specification in its text.
 4. None of these. The story gets no feature, and the report gives the reason.
 
-A story that is assigned to `quality-engineer-agent` is a check of another story. It is reported, and it gets no feature, unless rule 1 applies. The fill never changes a feature that a story has. It does not link a replaced specification or one of another project's repository. It changes no status, creates no work item and starts no agent.
+A story that is assigned to `quality-engineer-agent` is a check of another story. It is reported, and it gets no feature, unless rule 1 applies. The fill never changes a feature that a story has. It changes no status, creates no work item and starts no agent.
+
+The fill offers each project only its own specifications: those that belong to the project, as the open document shows them (see [The projects of a document](#the-projects-of-a-document)). It does not link a replaced specification or a specification of another project. For such a specification the report gives Core's reason, which names both projects: "The story belongs to the project `<project>`, and the specification `<id>` belongs to the project `<other>`." When the project of the specification is missing, the reason says so and names the projects of its PRD. Choose the specification's project on its document, and run the fill again.
 
 **The evidence list.** A feature that shipped before its stories were linked has no stories and no status, so it stands in no group. The evidence list proves that such a feature shipped, and the fill then sets its specification to Delivered. The list is JSON, with one entry for each proof:
 
@@ -464,7 +466,7 @@ A story that is assigned to `quality-engineer-agent` is a check of another story
 
 | Entry | What it means |
 |---|---|
-| `feature` | The path of the Feature Specification, from the root of the project's library repository. |
+| `feature` | The path of the Feature Specification, from the root of the library repository that the project is connected to. |
 | `record` | The path of the record that shows the feature shipped, from the root of the same repository. Its file name must match `RELEASE_NOTES*.md`, `*DOC_VS_CODE_AUDIT*.md` or `BUILD_AUDIT*.md`, and it must be on `main`. |
 | `line` | One whole line of the record, copied exactly. Spaces at its two ends do not matter. The line must name the feature by its path from `features/` on, by its whole title, or by its whole file name. |
 
@@ -474,10 +476,10 @@ The fill sets Delivered only for a specification that has no status, is not repl
 
 The report starts with `linked <number>` and one line for each story, and goes on with `delivered <number>` and one line for each specification. A dry run ends with "dry run: nothing was written; run again with --apply to write". A second run with `--apply` changes nothing.
 
-**The document statuses.** The list **By status** of the **Documents** view groups the specifications by their status; see [Documents by status](#documents-by-status). It adds no table and no column, so the database needs no migration. A specification that was written before the list often has an empty status, and it then stands in **No status**. A second fill, `fill_document_status`, gives it the status that its header names. Do these four steps for each project:
+**The document statuses.** The list **By status** of the **Documents** view groups the specifications by their status; see [Documents by status](#documents-by-status). It adds no table and no column, so the database needs no migration. A specification that was written before the list often has an empty status, and it then stands in **No status**. A second fill, `fill_document_status`, gives it the status that its header names. Do step 1 for each project. Do steps 2 to 4 once, with the name of any project, because one run covers the whole library:
 
 1. Run `fill_features` for the project, first without and then with `--apply`, as above.
-2. Run `fill_document_status` for the project without `--apply`, and read the list:
+2. Run `fill_document_status` without `--apply`, and read the list:
 
    ```bash
    docker exec core-api python manage.py fill_document_status --project <name>
@@ -492,7 +494,7 @@ The report starts with `linked <number>` and one line for each story, and goes o
 
 Run step 4 only when the install has **Start this build**. In an older release, the start of a feature would offer features that are not ready.
 
-The first line of each run says that `fill_features` runs first. The reason is that the feature fill sets Delivered only on an empty status. Then the command prints one line for each specification of the project whose status is empty, in the order of the paths. A specification is a Major-version PRD or a Feature Specification. Each line has the path and either the status that it gets or the reason why it stays empty. The first row that applies decides:
+The first line of each run says that `fill_features` runs first. The reason is that the feature fill sets Delivered only on an empty status. Then the command prints one line for each specification of the library whose status is empty, in the order of the paths. A specification is a Major-version PRD or a Feature Specification. Each line has the path and either the status that it gets or the reason why it stays empty. The first row that applies decides:
 
 | The specification | Its line |
 |---|---|
@@ -510,7 +512,9 @@ The first line of each run says that `fill_features` runs first. The reason is t
 
 The command reads the first word of each status in the header. Capital letters, marks for bold text or code, and punctuation at the end of the word do not matter.
 
-The last lines give the number for Draft, WIP, Ready for Audit and Audited, then `stays empty: <number>` and `already has a status: <number>`. A dry run writes nothing, to the database or to git, and ends with "dry run: nothing was written; run again with --apply to write". With `--apply`, each line says what was written, such as "set to WIP". The fill never replaces a status, so a second run writes nothing. A name that is not a project with a library repository ends the command with an error that names the project, and nothing is written.
+The last lines give the number for Draft, WIP, Ready for Audit and Audited, then `stays empty: <number>` and `already has a status: <number>`. A dry run writes nothing, to the database or to git, and ends with "dry run: nothing was written; run again with --apply to write". With `--apply`, each line says what was written, such as "set to WIP". The fill never replaces a status, so a second run writes nothing.
+
+`fill_document_status` reads the library that the project is connected to, and every specification in it. Every project of an install uses the same library, so one run for one project covers the specifications of all of them. A name that is not a project ends the command with the error "`'<name>' is not a project with a library repository; nothing was written`".
 
 ### Upgrading to decision and approval types
 
@@ -850,26 +854,46 @@ docker compose exec dev tini -s -- node /agent-docs/runtime/main.ts &
 Core's library can take in a folder of documents you already have, such as a `strategy/` folder.
 The import commits the files to the library and registers each one.
 
-The files go into a repository, and a repository belongs to the project of the same name.
-So pass your project's name as `--repo`.
-Without it the files go into the repository `library`, which belongs to no project.
-The command then prints a line saying so, and imports anyway.
+The files go into a library repository. One library repository serves every project of the install.
+The first import creates it. Without `--repo`, its name is `library`.
+A later import names the present repository with `--repo`, and the files go into it.
+
+The command refuses to create a second library repository.
+When the install has one already and `--repo` names another, it ends with "the install already has the library repository `<name>`, and one library serves every project; import into it with --repo `<name>`".
+It makes this check before it creates anything, so nothing is written.
+An import into a repository that exists works as before, also on an install with two library repositories (see [An install with two library repositories](#an-install-with-two-library-repositories)).
+
+When no registered project has the repository's name, the command prints a line before it writes anything, and imports anyway.
+The line says that documents without a stored project will belong to no registered project, and that a PRD can be given its project on the open document; see [The projects of a document](#the-projects-of-a-document).
 
 Run this in `services/core`:
 
 ```bash
 cd ~/vertair/services/core
-docker compose run --rm -v <absolute path>:/import:ro api python manage.py library_import --from /import --folder <folder>/ --repo <project>
+docker compose run --rm -v <absolute path>:/import:ro api python manage.py library_import --from /import --folder <folder>/ --repo <repository>
 ```
 
 - `<absolute path>` is the folder on the host. It is mounted read-only, for this one run only.
 - `<folder>/` is where the files land inside the repository, for example `strategy/`.
-- `<project>` is the name of a registered project.
+- `<repository>` is the name of the library repository. For the first import, choose one, or leave out `--repo` to get `library`.
 
 The command lists every file it will register before it writes anything.
 It skips symbolic links and anything under a `.git` directory.
 
 Running it a second time on an unchanged folder changes nothing: no commit and no new record.
+
+### An install with two library repositories
+
+An install made before the shared library can hold two or more library repositories. The import no longer creates a second one, but one that exists stays.
+
+On such an install each project keeps the repository of its own name, as before:
+
+- A project is connected only to the library repository that has its name.
+- A project without a repository of its name has no library. The New PRD form proposes no folder for it, and says that it is not connected to a library.
+- An approval or a decision names only a document of the project's own repository. A document of another repository is refused with `DOCUMENT_IN_ANOTHER_PROJECT`.
+- An import into each existing repository works as before.
+
+With exactly one library repository, every registered project is connected to it. With none, no project is connected.
 
 ---
 
@@ -1165,7 +1189,7 @@ A story's modal has the button **Change feature** beside **Feature**. An open de
 2. Choose a feature, or **No feature** to remove the story's feature.
 3. Click **Save**, or **Cancel** to close the control. **Save** stays disabled until you choose another feature.
 
-Core refuses a document that is not a Feature Specification, one of another project's library repository, and a replaced one. Its reason then shows beside **Save**. A story whose present feature is replaced keeps it until you choose another one.
+Core refuses a document that is not a Feature Specification, a specification that does not belong to the story's project, and a replaced one. The reason for another project names both projects; when the project of the specification is missing, it says so and names the projects of its PRD. Its reason then shows beside **Save**. A story whose present feature is replaced keeps it until you choose another one.
 
 A change of the feature changes no status and starts no agent. It moves the story to its new feature in the **Features** view, and it gets one row in **History**.
 
@@ -1261,6 +1285,59 @@ In a window narrower than 768 pixels, the column is a tray over the document:
 
 A long title breaks onto the next line. Nothing in the list scrolls sideways.
 
+### The projects of a document
+
+An install has one library, and it can have several projects. A PRD and a Feature Specification belong to one or more of them. No other type of document has a project.
+
+An install with one project shows no project anywhere, and no control for one.
+
+**Where the projects stand.** With more than one project, they show in two places:
+
+- The open document shows **Projects** for a PRD, or **Project** for a specification, under its status in **Facts in Vertair**. A document without a project shows nothing there.
+- The list **Folders** shows the projects of each PRD and specification in its row.
+
+A specification of a shared PRD that has no project of that PRD shows "project missing" in the place of the name.
+
+**Which projects a document has.** The first rule that applies decides:
+
+| The document | Its projects |
+|---|---|
+| A PRD with stored projects | Those, in their order. The first one is the PRD's first project. |
+| A PRD without stored projects | The project that the library repository is named after, when there is one; otherwise none |
+| A specification whose PRD belongs to one project | That project. It cannot be changed. |
+| A specification of a shared PRD, with a stored project of that PRD | That project |
+| A specification of a shared PRD without such a project | None: "project missing" |
+| A specification without a PRD in the same library repository | The project that the library repository is named after, when there is one |
+
+A *shared PRD* is a PRD with more than one project. An older PRD has no stored projects, so the second row gives its project. Its file is not changed.
+
+**Who can change them.** A person who may change documents, the permission `artifacts.change_artifact`, as for a status. The link **Change projects** stands beside the projects when a change is possible: for a PRD in the library, and for a specification of a shared PRD. It shows to every person. A person without the permission is refused when they save, with the refusal of a status change.
+
+- For a PRD, tick one or more projects. The first one is marked "(first)", and **Make first** moves another one to the first place. The choice offers the connected projects and the PRD's present ones.
+- For a specification of a shared PRD, choose one of the PRD's projects.
+
+**Correcting a wrong project** takes three steps:
+
+1. Open the document, and click **Change projects**.
+2. Choose the right projects, or the right project.
+3. Click **Save projects**. **Cancel** closes the choice.
+
+**Save projects** stays disabled until the choice differs from the present projects. Each change adds a line to **History**: "Projects: `<new>` — by `<person>`, `<time>`, previously `<old>`". A refusal keeps the choice open, and Core's reason shows in the panel:
+
+| Core says | What to do |
+|---|---|
+| the project `<project>` is in use by: `<titles>` | A specification on `main` belongs to the project you removed from the PRD. Change that specification to another project first, then remove the project. |
+| the projects of its Major-version PRD: `<projects>` | A specification of a shared PRD needs one of the PRD's projects. Choose one of those named. |
+| a Major-version PRD belongs to at least one project | Tick at least one project. |
+| `<project>`, the name alone | The project is not registered, or it is not connected to the library. |
+| only a Major-version PRD or a Feature Specification has projects | This document can have no project. |
+
+One exception holds for a removal: a former project that is no longer registered can leave the PRD when one project remains. The specifications of the PRD then belong to that project.
+
+When a specification gets another PRD, it keeps its project if the new PRD has that project. Under a PRD of one project, it takes that project. Under another shared PRD, the same change must name one of its projects.
+
+A merge into the library can give the projects of a new PRD and of its new specifications. A new PRD without projects stores none, and the table above decides its projects. A new specification of a shared PRD must name one project of that PRD, or the merge is refused and nothing is committed.
+
 ---
 
 ## Following features
@@ -1269,7 +1346,7 @@ The **Features** view, in the header between **Overview** and **Tasks**, shows h
 
 A *feature* is one capability of the project:
 
-- Most features have a *Feature Specification*, a document in the project's library repository that describes the capability.
+- Most features have a *Feature Specification*, a document in the library that describes the capability.
 - A PRD can also plan a feature in its capability table before the feature has a specification. Such a row shows as a feature too, with no specification yet.
 - A story *counts* for a feature when its **Feature** field names the feature, it is not deleted, and its status is not `cancelled`.
 
@@ -1464,6 +1541,8 @@ If Core refuses the close, its reason shows beside the button.
 
 An approval asks one person to approve one version of one document in the library. A session or a PM Agent asks for it and names the person. The approval is a work item of the type `approval`.
 
+An approval of any project can name any document of the library, when that project is connected to the library. The document's own projects do not matter: an approval of the second project can name a document of the first project, or one without a project. The documents of a decision follow the same rule. On an install with two library repositories, a document of the other repository is refused with `DOCUMENT_IN_ANOTHER_PROJECT`: "The document `<id>` belongs to the project `<repository>`, not to `<project>`." See [An install with two library repositories](#an-install-with-two-library-repositories).
+
 The **Type** filter of the **Tasks** view, behind its button **Filters**, finds your approvals. The **Decisions** list shows no approval. Click an approval to open it in its modal.
 
 ### What the card shows
@@ -1534,23 +1613,31 @@ The button shows even when the project has no features yet, while the view loads
 
 | Field | What you write |
 |---|---|
-| **Project** | The project the PRD belongs to. You can choose another one here. |
+| **Project**, or **Projects** on an install with several | The project the PRD belongs to. You can choose another one here. With several projects, tick one or more; see below. |
 | **Title** | The PRD's title, on one line. |
 | **Folder** | Where the PRD goes: the name of a library repository, a slash, and the path inside it. The form proposes a folder from the title until you edit the field. |
 | **Brief** | What the PRD should cover, in your own words. |
 
 Every field must hold text. **Save** stays disabled until it does.
 
-The proposed folder lies in the library repository that has the project's name.
-It sits beside the folder of that repository's last PRD, or under `prds` when the repository holds none.
-When no library repository has the project's name, the form says so, and you name the folder yourself.
+**Several projects.** On an install with more than one project, **Projects** is a list of checkboxes, one for each project. The project of the view is ticked when the form opens. Tick every project that the PRD belongs to.
+When two or more are ticked, the choice **First project** shows. The first one you ticked is first until you choose another one there. The request names the first project, then the others in the order you ticked them.
+On an install with one project, **Project** is one choice, as before.
+
+**The folder.** The proposed folder lies in the library repository that the first project is connected to. With one library repository, every project is connected to it.
+It sits beside the folder of that repository's last PRD, whichever project that PRD belongs to, or under `prds` when the repository holds none.
+When the first project is not connected to a library, the form says "`<project>` is not connected to a library. Name a folder in a library repository: its name, a slash, and the path inside it." You then name the folder yourself.
 A folder that already holds a PRD is refused when you save.
 
-If no answer arrives to **Save**, click **Save** again. The same request is sent, and it does not make a second one.
+**The reasons the form shows.** Only the first project must pass the checks of [What a project needs first](#what-a-project-needs-first). When it fails one, the form keeps the project, shows "A PRD cannot be requested for `<project>`:" and the reason, and shows no **Save**. Choose another first project, or give the project what it lacks.
+A project that is not first needs no drafting agent. It must be connected to the repository of the folder. Otherwise Core refuses the request when you save, with `PROJECT_NOT_CONNECTED`: "The project `<project>` is not connected to the library repository `<repository>`."
+A request of one project accepts a folder in any library repository.
+
+If no answer arrives to **Save**, click **Save** again. The same request is sent, and it does not make a second one. The projects and their order are part of the request, like every other field.
 
 ### What happens after the request
 
-1. Core creates a drafting task, `Draft Major-version PRD: <title>`, for the PM Drafting Agent. It opens in the project's **Tasks** view.
+1. Core creates a drafting task, `Draft Major-version PRD: <title>`, for the PM Drafting Agent. It belongs to the first project and opens in that project's **Tasks** view. With several projects, its description has the line `Projects: <first>, <second>`.
 2. The agent writes the draft. It may also ask a question, or stop.
 3. When the drafting task is done, needs an answer, fails or is cancelled, you get a review task, `PRD draft: <title>`, assigned to you.
 
@@ -1577,7 +1664,7 @@ New projects start without the PM agents. The form then refuses the request: it 
 | `pm-drafting-agent` in the project's list of agents | `services/scrummaster/registry/projects.json`. Then restart Core, ScrumMaster and `pm-agents`: they read the list only when they start. | The form refuses the request. |
 | `pm-adjudicating-agent` in the same list | The same file and the same restarts. | The drafting agent hands each question that no source answers to this agent. It puts the question to a person as a decision and records the answer. Without it, a draft that raises such a question cannot go on. |
 | A library credential for each of these agents | Issue it with Core's command `python manage.py issue_library_credential --class agent --name <agent id>`. Store the token in `services/pm-agents/credentials/<agent id>`, then restart `pm-agents`. | Core does not check it, so the form accepts the request. A missing credential shows only when the draft stops. |
-| A library repository with a working tree | Name it like the project, so the form can propose a folder. | Core refuses the folder when you save. |
+| A library repository with a working tree | One library serves every project: when the install has one library repository, every registered project is connected to it, and nothing needs to be set. See [Import an existing folder of documents](#import-an-existing-folder-of-documents) for the first one. | The form proposes no folder, and Core refuses the folder when you save. |
 | A person who may ask | An account that may change documents and add work items, and is in the group `assignable-users` (see [Accounts](#accounts)). | The form refuses the request. |
 
 A project with an external tracker cannot take a request either, because Core does not record its work items.
@@ -1592,7 +1679,7 @@ You can ask the PM Drafting Agent to merge planned features into one. The agent 
 
 The button **Merge features** shows only to a person who may request a new PRD for the project. The project needs what a PRD request needs; see [What a project needs first](#what-a-project-needs-first). Without it, the button does not show.
 
-A feature can be chosen only when it is **Planned** and not replaced. The features of one request must belong to the same PRD, and that PRD's capability table must be readable.
+A feature can be chosen only when it is **Planned** and not replaced. The features of one request must belong to the same PRD and to the project of the request, and that PRD's capability table must be readable. The selection offers only the features of the project that the **Features** view shows. A planned row of a shared PRD belongs to each project of the PRD.
 
 ### Requesting a merge
 
@@ -1619,6 +1706,8 @@ A refused request keeps your choice and your text, and shows Core's sentence. Th
 |---|---|
 | The feature is not Planned, or is replaced by a newer specification. | Choose another feature. Only Planned features that are not replaced can be merged. |
 | The features belong to more than one PRD, or a feature has no PRD. | Choose features of one PRD. |
+| `FEATURES_OF_TWO_PROJECTS`: "The feature `<name>` belongs to the project `<other>`, not to the project `<project>` of the request. Features of two projects cannot be merged." | Choose features of the project of the request only. |
+| `FEATURES_OF_TWO_PROJECTS`: "The feature `<name>` belongs to no project: its project is missing. Its PRD belongs to the projects `<projects>`, and the request is of the project `<project>`." | Choose the project of that specification on its document (see [The projects of a document](#the-projects-of-a-document)), then request again. |
 | The capability table of the PRD cannot be read. | Repair the PRD's capability table, then send the request again. |
 | The feature is in another open request. | Finish that request first. **Open the drafting task** opens it. |
 
@@ -1664,7 +1753,7 @@ When Core finds a reason not to accept, the panel shows the sentence and does no
 | An old specification cannot be read from `main`: its file is gone, or it is not text. | Restore it on `main`, then accept. |
 | A requirement of an old specification is missing from the table "Where the old requirements went", or a row of the table is wrong. | Send it back. |
 | The PRD still holds what the draft drops: a goal or an acceptance criterion that the new specification does not claim, or the passage of a left-out requirement. | Amend the PRD first, then accept. Or send the draft back. |
-| A feature of the request is no longer Planned, is replaced, or belongs to another PRD now. | Close without accepting. Request again if you still want the change. |
+| A feature of the request is no longer Planned, is replaced, or belongs to another PRD or another project now. | Close without accepting. Request again if you still want the change. |
 | The capability table of the PRD cannot be read. | Repair the PRD's capability table, then accept. |
 | The library's working copy holds edits that are not merged. | Merge them or undo them first, then accept. |
 | The documents changed while the acceptance waited. | Click **Accept** again. |
@@ -1674,7 +1763,7 @@ When Core finds a reason not to accept, the panel shows the sentence and does no
 
 An acceptance makes these changes together, and closes the review task:
 
-- The new document becomes a Feature Specification with the status Draft, governed by the PRD.
+- The new document becomes a Feature Specification with the status Draft, governed by the PRD. It belongs to the project of the request. Under a shared PRD, Core stores that project on it.
 - The old specifications are marked as replaced by the new one. The **Features** view lists their features only when **Show replaced features** is on, with the mark **Replaced**.
 - The PRD's capability table names the new specification in place of the old ones. Core commits this change to `main`.
 - Every story of the old features moves to the new feature.
@@ -1689,7 +1778,7 @@ You start a build when its build brief is approved. One start requests the stori
 
 ### What a start does
 
-The start makes two changes together. Core creates one task for the agent that writes the stories, `Write stories: <brief>`, assigned to `pm-drafting-agent`. The task starts the agent at once, and the agent's turn uses tokens.
+The start makes two changes together. Core creates one task for the agent that writes the stories, `Write stories: <brief>`, assigned to `pm-drafting-agent`. The task belongs to the project of the specifications that the brief covers, and the stories get the project of that task. The task starts the agent at once, and the agent's turn uses tokens.
 
 Core also sets every feature that the build brief covers to In progress: each one's specification gets the status In Progress.
 
@@ -1709,13 +1798,13 @@ The button **Start this build** shows below the list when the start is offered. 
 
 The button shows to a person who may add work items. That person need not be in the group `assignable-users`, because the start assigns nothing to them. When only the permission is missing, the page shows "Starting a build needs the permission workitems.add_workitem." in place of the button.
 
-The project needs `pm-drafting-agent` in its list of agents, and it must record its work items in Core; see [What a project needs first](#what-a-project-needs-first).
+The project of the covered specifications needs `pm-drafting-agent` in its list of agents, and it must record its work items in Core; see [What a project needs first](#what-a-project-needs-first).
 
 ### When the page reads the start
 
 The page reads the start from Core when the brief opens, when the **Documents** view becomes active again, after you set a status, after a merge in the view, and after a start or a refusal.
 
-Core reads the brief on `main`, in the project's library repository. Text in the editor that is not merged to `main` changes nothing here. Merge the brief first, and the page reads it again.
+Core reads the brief on `main`, in its library repository. Text in the editor that is not merged to `main` changes nothing here. Merge the brief first, and the page reads it again.
 
 When a read fails, the page shows its sentence and no button. The document stays usable.
 
@@ -1729,8 +1818,10 @@ The button shows only when all of these hold, in this order:
 4. The brief covers at least one feature.
 5. No covered feature is In progress or Delivered.
 6. No covered feature has a story. Cancelled stories do not count.
-7. Every covered specification has the status Ready for Audit or Audited.
-8. The project and the person may start it: `pm-drafting-agent` is enabled, the project records its work items in Core, and you may add work items.
+7. Every covered specification has its project: none shows "project missing".
+8. All covered specifications belong to one project. Replaced specifications do not count.
+9. Every covered specification has the status Ready for Audit or Audited.
+10. The project of the specifications and the person may start it: `pm-drafting-agent` is enabled, the project records its work items in Core, and you may add work items.
 
 A brief *covers* a feature when a cell of its column "Specs and REQ ranges" links to the feature's specification. A relative link is read from the brief's folder. A link to a web address, to another type of document or to a replaced specification covers nothing. Two links to one specification count once.
 
@@ -1780,6 +1871,8 @@ The page shows the first sentence that holds, in the order of [What must be true
 | This build brief covers no feature. | Link each feature's specification in the brief's column "Specs and REQ ranges", and merge the brief to `main`. |
 | This feature is not Planned: `<name>` (`<state>`). With more than one: These features are not Planned: `<name>` (`<state>`), `<name>` (`<state>`). | A start writes stories only for Planned features. Remove the named features from the brief. When a named feature is In progress and has no story, you can set its specification to Ready for Audit instead. |
 | This feature already has stories: `<name>`. With more than one: These features already have stories: `<name>`, `<name>`. | Move those stories to `ready` when they are complete, or remove the features from the brief. |
+| The project of this specification is missing: `<name>`. Choose its project there. With more than one: The project of these specifications is missing: `<name>`, `<name>`. Choose the project of each there. | Open each named specification, and choose its project; see [The projects of a document](#the-projects-of-a-document). |
+| This build brief covers specifications of the projects `<first>`, `<second>`. Write one build brief for each project, and have each approved. | Split the brief: write one brief for each project, and have each approved. |
 | This specification is not ready to build: `<name>` (`<status>`). With more than one: These specifications are not ready to build: `<name>` (`<status>`), `<name>` (no status). | Give each named specification the status Ready for Audit or Audited. |
 | The agent pm-drafting-agent is not enabled in the project `<project>`. You cannot start a build there. | Add `pm-drafting-agent` to the project's list of agents; see [What a project needs first](#what-a-project-needs-first). |
 | project is in Jira mode — starting a build from origin "admin-ui" is refused; … | A project with an external tracker cannot start a build here. |
