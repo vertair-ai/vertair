@@ -673,7 +673,7 @@ def test_affects_req02_the_close_of_the_earlier_decision_is_refused_and_the_new_
     first_answer = route(alice, earlier, 'answer', {'option': 2, 'reason': 'Need more info'})
     assert first_answer.status_code == 200, first_answer.content
     assert first_answer.json()['answer']['body'] == '2. Need more info'
-    assert first_answer.json()['status'] == 'ready'
+    assert first_answer.json()['status'] == 'in-progress'
 
     later = put_decision(session, block=MORE_INFO_BLOCK, rePresents=earlier)
     assert affects_links(later) == [(target, 'blocks')]
@@ -783,7 +783,7 @@ def test_affects_req02_a_put_again_for_another_project_of_a_decision_with_no_lin
     refused(put(session, body), 400, 'AFFECTED_ITEMS_IN_ANOTHER_PROJECT')
     assert counts() == before
     assert not WorkItem.all_objects.filter(id=body['id']).exists()
-    assert status_of(earlier) == 'ready'
+    assert status_of(earlier) == 'in-progress'
 
 
 # ------------------------------------------------- Documents by Status REQ-09
@@ -1163,7 +1163,7 @@ def test_status_req06_a_put_again_of_a_settled_decision_answers_409_and_creates_
 
     assert message == ANSWER_SETTLED_TEXT
     assert counts() == before
-    assert status_of(earlier) == 'ready'
+    assert status_of(earlier) == 'in-progress'
     assert affects_links(earlier) == [(target, 'blocks')]
 
 

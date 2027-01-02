@@ -2180,12 +2180,16 @@ def _send_back_on_answer(item: WorkItem, body: str, author: str) -> None:
     """decision-status.md REQ-03: the answer that this comment made the
     decision's answer moves the open decision, in the comment's transaction.
     An answer that names a marked option sends it back to
-    `needs-clarification`. A settling answer, an own answer or one that names
-    an option without a mark, moves a decision that stands at
-    `needs-clarification` to `ready`, so it does not count as one that went
-    back. An answer that names no option changes nothing: the record task
-    judges it (REQ-04). The caller holds the decision's row. The move is
-    Vertair's own, so a blocked item does not start."""
+    `needs-clarification`, also from `in-progress`. A settling answer, an own
+    answer or one that names an option without a mark, moves the decision
+    from any open status to `in-progress` (REQ-11), so "ready" means "not
+    answered yet" and a decision that stood at `needs-clarification` does not
+    count as one that went back. One that stands at `in-progress` already gets
+    no second status row. It stays there until its record is stored or its
+    assignee marks it done. An answer that names no option changes nothing:
+    the record task judges it (REQ-04). The caller holds the decision's row.
+    The move is Vertair's own and no close, so a blocked item does not
+    start."""
     from library import decision_state  # it imports this module
 
     if write_gate.route(item.project, write_gate.Origins.ROLLUP) != write_gate.RECORD:
@@ -2197,7 +2201,7 @@ def _send_back_on_answer(item: WorkItem, body: str, author: str) -> None:
     if option is not None and option in marks:
         target = None if baseline == decision_state.SENT_BACK_STATUS else decision_state.SENT_BACK_STATUS
     elif own or option is not None:
-        target = 'ready' if baseline == decision_state.SENT_BACK_STATUS else None
+        target = None if baseline == decision_state.ANSWERED_STATUS else decision_state.ANSWERED_STATUS
     else:
         target = None
     if target is None:

@@ -183,8 +183,10 @@ def test_a_person_sets_each_status_of_an_open_decision_by_hand(db, target):
     item = decision(old)
     if target == 'done':
         # `decision-can-close` refuses the outside interface here, so the
-        # administration form closes the decision.
+        # administration form closes the decision. The settling answer moves
+        # it to "in-progress" first.
         settle(item)
+        old = 'in-progress'
         by_admin(item, target)
     else:
         by_outside_interface(item, target)

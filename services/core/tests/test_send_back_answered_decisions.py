@@ -117,10 +117,10 @@ def test_req11_apply_sends_the_named_decision_back_and_its_item_still_waits(seed
     assert status_of(first) == 'needs-clarification'
     assert read_decision(alice, first)['outcome'] == 'with-the-asker'
     assert list(WorkItemHistory.objects.filter(work_item_id=first, field='status', new_value='needs-clarification')
-                .values_list('old_value', 'actor')) == [('ready', 'upgrade:decision-status')]
+                .values_list('old_value', 'actor')) == [('in-progress', 'upgrade:decision-status')]
     assert status_of(waiting) == 'waiting-on-dependency'
     # The second does not change, and its assignee closes it with "Mark done".
-    assert status_of(second) == 'ready'
+    assert status_of(second) == 'in-progress'
     assert read_decision(alice, second)['outcome'] == 'answer-taken'
     assert close(alice, second).status_code == 200
     assert status_of(second) == 'done'
@@ -177,7 +177,7 @@ def test_req11_text_that_is_no_uuid_and_an_unknown_id_are_refused_and_the_next_i
     assert err == ['not-an-id\tit is not a UUID', f'{unknown}\tno work item has this id',
                    f'{kinds["closed"]}\tthe decision is closed']
     assert status_of(first) == 'needs-clarification'
-    assert status_of(second) == 'ready'
+    assert status_of(second) == 'in-progress'
 
 
 def test_req11_apply_needs_at_least_one_id(seed):

@@ -84,7 +84,7 @@ def test_parts_finished_leaves_a_decision_with_a_settling_answer_open_when_its_l
 
     person_moves(child, 'done')
 
-    assert store.get_work_item(decision).status == 'ready'
+    assert store.get_work_item(decision).status == 'in-progress'
 
 
 # --------------------------------------------------------- the story's parts
@@ -214,7 +214,18 @@ def test_decision_sent_back_an_answer_that_asks_for_more_sends_the_decision_back
 
 
 @shows('decision-answered', 'decision')
-def test_decision_answered_a_settling_answer_readies_a_decision_at_needs_clarification(lib):
+def test_decision_answered_a_settling_answer_moves_the_decision_to_in_progress(lib):
+    alice = person()
+    decision, _ = new_decision()
+    with_marks(decision, [3, 4])
+
+    response = answer(alice, decision, {'option': 2})
+
+    assert response.status_code == 200, response.content
+    assert_moved(decision, 'decision-answered', 'ready', 'in-progress')
+
+
+def test_decision_answered_a_settling_answer_moves_a_decision_at_needs_clarification_to_in_progress(lib):
     alice = person()
     decision, _ = new_decision()
     with_marks(decision, [3, 4])
@@ -223,7 +234,7 @@ def test_decision_answered_a_settling_answer_readies_a_decision_at_needs_clarifi
     response = answer(alice, decision, {'option': 2})
 
     assert response.status_code == 200, response.content
-    assert_moved(decision, 'decision-answered', 'needs-clarification', 'ready')
+    assert_moved(decision, 'decision-answered', 'needs-clarification', 'in-progress')
 
 
 @shows('decision-put-again', 'decision')
@@ -243,10 +254,10 @@ def test_decision_sent_back_by_the_record_task_through_the_command(lib):
 
     handle_command(build_envelope(Kind.WORK_ITEM_COMMAND, LIBRARY_PROJECT, payload={
         'command': 'transitionStatus', 'actor': 'backend-agent', 'workItemId': str(decision),
-        'status': 'needs-clarification', 'expectedStatus': 'ready',
+        'status': 'needs-clarification', 'expectedStatus': 'in-progress',
     }))
 
-    assert_moved(decision, 'decision-sent-back', 'ready', 'needs-clarification')
+    assert_moved(decision, 'decision-sent-back', 'in-progress', 'needs-clarification')
 
 
 def test_decision_sent_back_by_the_upgrade_command(lib):
@@ -256,4 +267,4 @@ def test_decision_sent_back_by_the_upgrade_command(lib):
     out, err = run_send_back('--apply', decision)
 
     assert (out, err) == ([decision], [])
-    assert_moved(decision, 'decision-sent-back', 'ready', 'needs-clarification')
+    assert_moved(decision, 'decision-sent-back', 'in-progress', 'needs-clarification')

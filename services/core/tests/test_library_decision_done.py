@@ -60,7 +60,8 @@ def done_rows(decision_id: str) -> list[tuple]:
 
 
 def answered(**options) -> tuple[Client, str, list[str]]:
-    """Alice's client, and a decision she answered with option 2."""
+    """Alice's client, and a decision she answered with option 2, which
+    settles it, so it stands at ``in-progress`` (decision-status.md REQ-03)."""
     alice = person()
     decision, tasks = new_decision(**options)
     assert answer(alice, decision, {'option': 2}).status_code == 200
@@ -76,7 +77,7 @@ def test_req06_an_answered_decision_is_closed_by_its_assignee_with_one_status_ro
 
     assert response.status_code == 200, response.content
     assert status_of(decision) == 'done'
-    assert done_rows(decision) == [('ready', 'alice')]
+    assert done_rows(decision) == [('in-progress', 'alice')]
     body = response.json()
     assert body == read_decision(alice, decision)
     assert body['status'] == 'done'
@@ -93,7 +94,7 @@ def test_req06_a_body_that_holds_a_key_or_is_not_an_object_answers_400(lib, body
     alice, decision, _ = answered()
     before = snapshot()
     refused(close(alice, decision, body), 400, 'INVALID_REQUEST', before)
-    assert status_of(decision) == 'ready'
+    assert status_of(decision) == 'in-progress'
 
 
 def test_req06_a_missing_item_a_story_and_an_item_without_a_record_task_answer_404(lib):
@@ -110,7 +111,7 @@ def test_req06_another_person_answers_403(lib):
     bob = person('bob')
     before = snapshot()
     assert 'alice' in refused(close(bob, decision), 403, 'NOT_THE_ASSIGNEE', before)
-    assert status_of(decision) == 'ready'
+    assert status_of(decision) == 'in-progress'
 
 
 @pytest.mark.parametrize('status', ['done', 'cancelled', 'failed', 'settled'])
@@ -152,7 +153,7 @@ def test_req06_a_project_whose_gate_does_not_record_is_refused_with_its_reason(l
     before = snapshot()
     assert 'Jira mode' in refused(close(alice, decision), 409, 'WRITE_GATE_REJECTED', before)
     assert permissive_jira.received == []
-    assert status_of(decision) == 'ready'
+    assert status_of(decision) == 'in-progress'
 
 
 def test_req06_the_checks_are_made_in_the_order_of_the_table(lib, permissive_jira):
@@ -185,7 +186,7 @@ def test_req06_no_session_no_csrf_token_and_an_agent_token_are_refused(lib):
                          headers=bearer(issue(AGENT).token)).status_code == 403
     assert alice.get(url).status_code == 405
     assert snapshot() == before
-    assert status_of(decision) == 'ready'
+    assert status_of(decision) == 'in-progress'
 
 
 # ------------------------------------------- REQ-06: what counts as answered
@@ -232,7 +233,7 @@ def test_req06_a_second_close_adds_no_second_row_and_no_second_event(lib):
     assert response.status_code == 200
     assert response.json()['status'] == 'done'
     assert snapshot() == before
-    assert done_rows(decision) == [('ready', 'alice')]
+    assert done_rows(decision) == [('in-progress', 'alice')]
 
 
 def test_req06_two_closes_at_the_same_moment_write_one_row_and_one_change(committed_lib):
@@ -258,7 +259,7 @@ def test_req06_two_closes_at_the_same_moment_write_one_row_and_one_change(commit
 
         running = [in_thread(send) for _ in range(2)]
         assert [finish(*one) for one in running] == [200, 200]
-        assert done_rows(decision) == [('ready', 'alice')]
+        assert done_rows(decision) == [('in-progress', 'alice')]
         assert OutboxEvent.objects.count() - events == one_close
 
 
@@ -287,7 +288,7 @@ def test_req06_a_close_that_waits_for_the_first_finds_the_decision_closed(commit
 
     assert finish(*first).status_code == 200
     assert finish(*second).status_code == 200
-    assert done_rows(decision) == [('ready', 'alice')]
+    assert done_rows(decision) == [('in-progress', 'alice')]
 
 
 def test_req06_the_locks_are_the_decisions_row_and_then_each_record_task_in_order_of_id(committed_lib):
@@ -318,7 +319,7 @@ def test_req06_a_close_that_waits_for_a_reassignment_answers_403(committed_lib):
     response = finish(thread, outcome)
     assert response.status_code == 403
     assert response.json()['error'] == 'NOT_THE_ASSIGNEE'
-    assert status_of(decision) == 'ready'
+    assert status_of(decision) == 'in-progress'
 
 
 # -------------------------------------------------- REQ-07: Core's rows
@@ -387,7 +388,7 @@ def test_req07_a_record_is_written_after_an_early_close_and_its_close_changes_no
     record_id = record_answer(decision, task=task)
 
     assert DecisionWorkItem.objects.filter(work_item_id=decision, record_id=record_id).exists()
-    assert done_rows(decision) == [('ready', 'alice')]
+    assert done_rows(decision) == [('in-progress', 'alice')]
     body = read_decision(alice, decision)
     assert (body['status'], body['outcome'], body['record']['id']) == ('done', 'recorded', record_id)
     assert body['answer']['body'] == '2'
@@ -440,7 +441,7 @@ def test_req05_the_record_closes_the_decision_with_one_done_row_and_one_start(li
     alice, decision, [task] = answered()
     item = waiting_on(decision)
     record_closes(decision, task)
-    assert done_rows(decision) == [('ready', 'backend-agent')]
+    assert done_rows(decision) == [('in-progress', 'backend-agent')]
     assert status_of(item) == 'ready'
     assert starts(item) == 1
     assert read_decision(alice, decision)['outcome'] == 'recorded'
@@ -502,7 +503,7 @@ def test_req05_a_record_that_names_no_record_task_closes_nothing(lib):
     record_answer(decision, task=new_item(status='in-progress'))
     record_answer(decision, task=str(uuid.uuid4()))
     assert records_of(decision) == 3
-    assert status_of(decision) == 'ready'
+    assert status_of(decision) == 'in-progress'
     assert status_of(item) == 'waiting-on-dependency'
 
 
@@ -558,14 +559,15 @@ def test_req05_an_answered_decision_closes_by_hand_only_in_the_administration_fo
     assert status_of(item) == 'waiting-on-dependency'
 
 
-def test_req05_a_failed_record_task_leaves_the_decision_ready_and_mark_done_closes_it(lib):
+def test_req05_a_failed_record_task_leaves_the_decision_in_progress_and_mark_done_closes_it(lib):
     alice, decision, [task] = answered()
     item = waiting_on(decision)
     set_status(task, 'failed')
-    assert status_of(decision) == 'ready'
+    assert status_of(decision) == 'in-progress'
     assert status_of(item) == 'waiting-on-dependency'
     assert close(alice, decision).status_code == 200
     assert status_of(decision) == 'done'
+    assert done_rows(decision) == [('in-progress', 'alice')]
     assert starts(item) == 1
 
 
