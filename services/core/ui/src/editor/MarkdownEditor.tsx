@@ -4,7 +4,7 @@ import { EditorView } from '@codemirror/view';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import { caretOffset, keepCaretVisible, keepCellInPlace } from './caretAnchor';
 import { linkAt } from './linkAt';
-import { caretCell, cellLinkAt, cellSourcePos, focusTableCell, releaseTable, runTableOp, tableTargetListener, type TableOp, type TableTarget } from './tables';
+import { caretCell, cellHistory, cellLinkAt, cellSourcePos, focusedCell, focusTableCell, releaseTable, runTableOp, tableTargetListener, type TableOp, type TableTarget, writeCell } from './tables';
 import { type Format } from '../components/formatting';
 import { diff, formatView } from './formatCommands';
 import { createCommentThread, formatCommentMarker, normalizeAnchor, serializeCommentThread, effectiveCommentCreationPosition, AGENT_GUIDANCE, hasAgentGuidance } from '../comment-threads';
@@ -29,6 +29,8 @@ export interface EditorSelection {
 }
 
 export interface EditorHandle {
+  /** Writes the text of the focused table cell, which reaches the document otherwise only when the cell is left; the focus stays. */
+  writeCell(): void;
   undo(): void;
   redo(): void;
   /** Applies a toolbar format to the selection as ordinary editor changes. */
@@ -109,16 +111,12 @@ interface Props {
   activeThreadKey?: string | null;
 }
 
-/** The focused table cell of `v` and the caret's offset into its text, or null when no cell has the focus. */
-function focusedCell(v: EditorView): { td: HTMLElement; offset: number | null } | null {
-  const td = document.activeElement;
-  if (!(td instanceof HTMLElement) || !v.contentDOM.contains(td) || !td.matches('.cm-table-editable [data-row]')) return null;
-  const sel = document.getSelection();
-  if (!sel || sel.rangeCount === 0 || !td.contains(sel.focusNode)) return { td, offset: null };
-  const range = document.createRange();
-  range.setStart(td, 0);
-  range.setEnd(sel.focusNode!, sel.focusOffset);
-  return { td, offset: range.toString().length };
+/** One step of Undo (`back`) or Redo from the toolbar: in a focused table cell it does what the key does there. */
+function step(v: EditorView, back: boolean) {
+  const cell = focusedCell(v);
+  if (cell) return cellHistory(v, cell.td, back);
+  (back ? undo : redo)(v);
+  v.focus();
 }
 
 /** Where the caret of `v` is on the screen: in the focused table cell when one has the focus. */
@@ -299,8 +297,12 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
       tableAction: (op) => view.current && runTableOp(view.current, op),
       focusTableCell: () => view.current && focusTableCell(view.current),
       releaseTable: () => view.current && releaseTable(view.current),
-      undo: () => view.current && (undo(view.current), view.current.focus()),
-      redo: () => view.current && (redo(view.current), view.current.focus()),
+      writeCell() {
+        const cell = view.current && focusedCell(view.current);
+        if (cell) writeCell(view.current!, cell.td, cell.offset);
+      },
+      undo: () => view.current && step(view.current, true),
+      redo: () => view.current && step(view.current, false),
       format(format, url = '') {
         const v = view.current;
         if (!v) return;

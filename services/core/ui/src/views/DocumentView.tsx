@@ -391,6 +391,8 @@ export function DocumentView({
    */
   const save = useCallback((): Promise<boolean> => {
     if (activeId === null || opened === null) return Promise.resolve(true);
+    // Text in a table cell reaches the document when the cell is left; Ctrl+S leaves it nowhere.
+    editor.current?.writeCell();
     const id = activeId;
     const doc = opened;
     const running = saveRun.current;
@@ -402,6 +404,7 @@ export function DocumentView({
   /** Resolves true when the open document may be replaced: clean, saved or discarded. */
   const confirmLeave = useCallback(async (): Promise<boolean> => {
     if (activeId === null) return true;
+    editor.current?.writeCell();
     const tab = session.peek(activeId);
     if (tab === null || !tab.dirty) return true;
     const choice = await new Promise<UnsavedChoice>((resolve) => setAsking({ name: tab.meta.name, resolve }));
@@ -587,6 +590,7 @@ export function DocumentView({
         return;
       }
       // Text typed while the document was read is unsaved text too: it is not discarded without the question.
+      editor.current?.writeCell();
       if (!tab.dirty && session.peek(id)?.dirty && !(await mayDiscard())) return;
       if (editor.current === null) return;
       const before = session.peek(id)?.meta ?? tab.meta;
@@ -933,7 +937,14 @@ export function DocumentView({
   // Leaving the page with unsaved changes asks first.
   const dirtyRef = useRef(session.dirtyIds);
   dirtyRef.current = session.dirtyIds;
-  useEffect(() => guardClose(() => dirtyRef.current().length > 0), []);
+  useEffect(
+    () =>
+      guardClose(() => {
+        editor.current?.writeCell();
+        return dirtyRef.current().length > 0;
+      }),
+    [],
+  );
 
   return (
     <div className="relative flex h-full min-h-0 w-full">
@@ -1022,7 +1033,8 @@ export function DocumentView({
             facts={factsStatus}
             factsBusy={factsBusy}
             factsRefusal={factsRefusal}
-            onSaveFacts={saveFacts}
+            // Only a Core that sends the two facts takes them.
+            onSaveFacts={factsStatus?.documentIdentifier === undefined ? undefined : saveFacts}
             onSaveProjects={saveProjects}
           />
         )}
