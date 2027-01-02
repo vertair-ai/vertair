@@ -97,7 +97,17 @@ export interface MockOptions {
    * test can change it between reads. `EMPTY_DOCUMENTS_BY_STATUS` when none is given. A refusal goes through `on`.
    */
   documentsByStatus?: DocumentsByStatusList | (() => DocumentsByStatusList);
+  /**
+   * A refusal of a facts write to `POST /api/documents/<id>/status` (Facts about a Document), as a function of the document's id
+   * and the body; undefined lets the default store the facts. Core's refusal has `error` with the code and `message` with the
+   * text, such as 409 `DOCUMENT_ID_IN_USE`. The other new keys of the status answer (`factHistory`, `approval`,
+   * `openApprovals`, `governingPrdDocument`) a test gives in the file's `status`.
+   */
+  factsRefusal?: (id: string, body: FactsBody) => { status: number; error: string; message: string } | undefined;
 }
+
+/** The body of a status write: a status, the facts, or both. */
+type FactsBody = { status?: string; documentIdentifier?: string | null; targetVersion?: string | null };
 
 /**
  * The answer of `GET /api/documents/by-status` for a library without specifications and with nothing for the person: an empty
@@ -272,6 +282,8 @@ export function mockApi(options: MockOptions = {}) {
   const unmerged = { ...(options.unmerged ?? {}) };
   const comments: Record<string, WorkItemComment[]> = {};
   let statusSets: { id: string; status: string }[] = [];
+  /** Every body of a status write that names a fact, in order, with the document's id, whatever the answer. */
+  const factSets: { id: string; body: { documentIdentifier?: string | null; targetVersion?: string | null } }[] = [];
   /** The ids of the items resumed by `POST /api/work-items/<id>/resume`, in order (Verdict Check and Rework REQ-10). */
   const resumes: string[] = [];
   /** The work items, copied so that a Resume changes this mock's items and never the test's own array. */
@@ -687,13 +699,31 @@ export function mockApi(options: MockOptions = {}) {
       const f = byId(decodeURIComponent(status[1]));
       if (f?.status === undefined) return { status: 404, body: { error: 'no such document' } };
       if (method === 'POST') {
-        const next = (JSON.parse(String(req.body)) as { status: string }).status;
-        statusSets = [...statusSets, { id: f.id!, status: next }];
-        f.status = {
-          ...f.status,
-          status: next,
-          statusHistory: [...f.status.statusHistory, { previousStatus: f.status.status, newStatus: next, actor: username, changedAt: '2026-12-22T10:00:00Z' }],
-        };
+        const body = JSON.parse(String(req.body)) as FactsBody;
+        const facts = (['documentIdentifier', 'targetVersion'] as const).filter((k) => k in body);
+        if (facts.length > 0) {
+          factSets.push({ id: f.id!, body: Object.fromEntries(facts.map((k) => [k, body[k] ?? null])) });
+          const refusal = options.factsRefusal?.(f.id!, body);
+          if (refusal !== undefined) return { status: refusal.status, body: { error: refusal.error, message: refusal.message } };
+          let history = f.status.factHistory ?? [];
+          const changed = { ...f.status };
+          for (const k of facts) {
+            const previousValue = f.status[k] ?? null;
+            const newValue = body[k] ?? null;
+            changed[k] = newValue;
+            if (previousValue !== newValue) history = [...history, { fact: k, previousValue, newValue, actor: username, changedAt: '2026-12-22T10:00:00Z' }];
+          }
+          f.status = { ...changed, factHistory: history };
+        }
+        if (body.status !== undefined) {
+          const next = body.status;
+          statusSets = [...statusSets, { id: f.id!, status: next }];
+          f.status = {
+            ...f.status,
+            status: next,
+            statusHistory: [...f.status.statusHistory, { previousStatus: f.status.status, newStatus: next, actor: username, changedAt: '2026-12-22T10:00:00Z' }],
+          };
+        }
       }
       return { status: 200, body: f.status };
     }
@@ -746,6 +776,7 @@ export function mockApi(options: MockOptions = {}) {
     get statusSets() {
       return statusSets;
     },
+    factSets,
     unmerged,
     resumes,
     acceptanceWrites,

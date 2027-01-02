@@ -52,12 +52,61 @@ export type ContentHint =
   | { available: true; suggestedStatus: string; message: string; reasons: Record<string, unknown>[] }
   | { available: false; reason: string };
 
+/** The facts a person sets through the status write (Facts about a Document). */
+export type DocumentFact = 'documentIdentifier' | 'targetVersion';
+
+/** One change of a fact; an unset or empty value is null. */
+export interface FactChange {
+  fact: DocumentFact | string;
+  previousValue: string | null;
+  newValue: string | null;
+  actor: string;
+  changedAt: string;
+}
+
+/** The last approval a person gave. `changed` is true when it was given for other bytes than those on main; `workItem` is the request. */
+export interface DocumentApproval {
+  workItem: string;
+  person: string;
+  at: string;
+  changed: boolean;
+}
+
+/** An open approval request (REQ-12). `assignee` is a username or null; `changed` is true when the saved file or main differs from the request. */
+export interface OpenApproval {
+  workItem: string;
+  assignee: string | null;
+  changed: boolean;
+}
+
+/** The PRD that governs the document. */
+export interface GoverningPrdDocument {
+  id: string;
+  title: string;
+}
+
 export interface DocumentStatus {
   id: string;
   documentType: string | null;
   status: string | null;
   statusHistory: StatusChange[];
   contentHint?: ContentHint;
+  // The keys below are optional because an older Core does not send them yet. An unset fact is null.
+  documentIdentifier?: string | null;
+  targetVersion?: string | null;
+  factHistory?: FactChange[];
+  /** Null when no person approved any version. */
+  approval?: DocumentApproval | null;
+  /** The open approval requests, the oldest first; can be empty. */
+  openApprovals?: OpenApproval[];
+  /** Null without a governing PRD. */
+  governingPrdDocument?: GoverningPrdDocument | null;
+}
+
+/** The facts `setFacts` writes. A key left out stays as it is; null or an empty text clears the fact. */
+export interface FactsWrite {
+  documentIdentifier?: string | null;
+  targetVersion?: string | null;
 }
 
 /** A document's bytes and the ETag a save must send back in If-Match. */
@@ -124,6 +173,21 @@ export function readStatus(id: string): Promise<DocumentStatus> {
 /** Sets a status as the session's person; rejects with Core's refusal (ApiError) when Core refuses. */
 export function setStatus(id: string, status: string): Promise<DocumentStatus> {
   return postJson<DocumentStatus>(`/api/documents/${encodeURIComponent(id)}/status`, { status });
+}
+
+/**
+ * Sets a document's facts as the session's person. Sends only the keys given, an empty text as null, and resolves the whole
+ * status answer; rejects with Core's refusal (ApiError, whose message is Core's text) when Core refuses, such as a 409
+ * `DOCUMENT_ID_IN_USE`.
+ */
+export function setFacts(id: string, facts: FactsWrite): Promise<DocumentStatus> {
+  const body: Record<string, string | null> = {};
+  for (const key of ['documentIdentifier', 'targetVersion'] as const) {
+    if (!(key in facts) || facts[key] === undefined) continue;
+    const value = facts[key];
+    body[key] = value === null || value === '' ? null : value;
+  }
+  return postJson<DocumentStatus>(`/api/documents/${encodeURIComponent(id)}/status`, body);
 }
 
 /** Merge to main for one repository. A 409 is a refusal the view shows, with its paths when it has them. */
