@@ -18,6 +18,8 @@ from tests.artifacts_support import (  # noqa: F401 - committed_artifact_env is 
 )
 from tests.test_library_access_support import new_prd
 from tests.test_artifacts_metadata import call, types  # noqa: F401 - types is a fixture
+from tests.test_document_projects_write import ONE, TWO, _library, projects_registry  # noqa: F401 - fixture
+from tests.test_library_app_support import committed_lib  # noqa: F401 - committed_lib is a fixture
 
 
 @pytest.fixture
@@ -62,6 +64,24 @@ def test_a_retype_that_clears_the_status_and_the_governing_prd_announces_all_thr
     last = _only(read_events(env), ARTIFACT_METADATA_CHANGED)[-1]['payload']
     assert last['changed'] == ['type', 'status', 'governingPrd']
     assert (last['documentType'], last['status']) == ('Build Brief', None)
+
+
+def test_a_change_of_the_projects_is_announced_with_the_field_projects(committed_lib, projects_registry):  # noqa: F811
+    """Shared Library REQ-05: the call's ``projects`` is announced as the
+    field ``projects``, on the PRD and on each specification that stores its
+    former project."""
+    library = _library(committed_lib)
+    client = admin_client('curator')
+
+    assert call(client, library.prd, projects=[ONE, TWO]).status_code == 200
+
+    # The import announces its own events; only the call's name the projects.
+    payloads = [e['payload'] for e in _only(read_events(library), ARTIFACT_METADATA_CHANGED)
+                if 'projects' in e['payload']['changed']]
+    changed = {p['artifactId']: p['changed'] for p in payloads}
+    assert changed == {str(library.prd.id): ['projects'], str(library.one.id): ['projects'],
+                       str(library.two.id): ['projects']}
+    assert all(p['actor'] == 'curator' for p in payloads)
 
 
 def test_a_call_that_changes_nothing_and_a_refused_call_announce_nothing(env):

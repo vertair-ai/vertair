@@ -187,6 +187,22 @@ def test_set_a_status_and_read_it_back_with_actor_time_and_previous_value(env):
         (None, 'Draft', 'curator'), ('Draft', 'WIP', 'curator')]
     assert all(h['changedAt'] for h in history)
     assert rec['latestCommit'] is None
+    assert (rec['projects'], rec['projectsHistory']) == ([], [])
+
+
+def test_the_call_takes_the_key_projects_and_answers_its_refusal_with_the_code(env):
+    """Shared Library REQ-05: ``projects`` is a key of the call, not an
+    unknown one. An uploaded document is outside every library repository,
+    so it has no projects."""
+    client = admin_client()
+    artifact = new_artifact(client)
+    call(client, artifact, type='Major-version PRD')
+
+    response = call(client, artifact, projects=['alder-app'])
+
+    assert response.status_code == 400
+    assert response.json()['error'] == 'PROJECTS_NOT_ALLOWED'
+    assert (record(artifact)['projects'], record(artifact)['projectsHistory']) == ([], [])
 
 
 @pytest.mark.parametrize('status', ['Draft', 'WIP', 'Ready for Audit'])
@@ -330,6 +346,8 @@ def test_the_call_refuses_a_malformed_body_and_an_unknown_artifact(env):
     assert client.post(metadata_url(artifact.id), data='not json', content_type='application/json').status_code == 400
     assert call(client, artifact, colour='red').status_code == 400
     assert call(client, artifact, supersedes='x').status_code == 400
+    assert call(client, artifact, projects='x').status_code == 400
+    assert call(client, artifact, projects=['alder-app', 'alder-app']).status_code == 400
     assert client.post(metadata_url('3f2c1e5a-7b41-4f0a-9d2e-6c8b0a1d4e77'), data='{}',
                        content_type='application/json').status_code == 404
     assert client.get(metadata_url(artifact.id)).status_code == 405

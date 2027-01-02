@@ -362,7 +362,7 @@ def test_req05_only_the_listed_keys_are_added(lib):
     body = client.get('/api/documents').json()
     (repo,) = body['git']
     assert set(repo) == {'repo', 'tree', 'unmerged', 'unmergedDocuments'}
-    assert set(body) == {'git', 'artifacts'}
+    assert set(body) == {'git', 'artifacts', 'severalProjects'}
     entries = _entries(client)
     assert set(entries[git_ref('strategy/spec.md')]) == {'name', 'type', 'ref', 'id', 'documentType', 'status'}
 
