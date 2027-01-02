@@ -1,5 +1,5 @@
-import { redo, redoDepth, selectAll, undo, undoDepth } from '@codemirror/commands';
-import { EditorState, type Extension, type StateEffect } from '@codemirror/state';
+import { isolateHistory, redo, redoDepth, selectAll, undo, undoDepth } from '@codemirror/commands';
+import { EditorState, Transaction, type Extension, type StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import { linkAt } from './linkAt';
@@ -11,6 +11,7 @@ import { commentThreadCreationChanges } from '../comment-threads/editor/codemirr
 import { createEditorState, modeCompartment, modeExtension } from './extensions';
 import { editorHost } from './host';
 import { threadEdit } from './threads';
+import { normalizeEol } from '../document/eol';
 
 export interface EditorChange {
   text: string;
@@ -33,6 +34,12 @@ export interface EditorHandle {
   format(format: Format, url?: string): void;
   /** Replaces the document text (comment-thread operations) as one undoable change; only the differing middle is touched. */
   setText(next: string): void;
+  /**
+   * Puts a new text (a reload: the file as read again) in place of the present one as the smallest single change,
+   * one undo step of its own. Line breaks are taken in the editor's form. The caret stays at its character when that
+   * character is kept, and the line at the top of the window stays; the Formatted or Raw view is not touched.
+   */
+  replaceText(next: string): void;
   /** Scrolls the text at `offset` to the top of the canvas; `select` also puts the caret there. */
   reveal(offset: number, select?: boolean): void;
   /**
@@ -270,6 +277,21 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
         const change = diff(v.state.doc.toString(), next);
         if (change.from === change.to && change.insert === '') return;
         v.dispatch({ changes: change, userEvent: 'input.replace', annotations: threadEdit.of(true) });
+      },
+      replaceText(next) {
+        const v = view.current;
+        if (!v) return;
+        const change = diff(v.state.doc.toString(), normalizeEol(next));
+        if (change.from === change.to && change.insert === '') return;
+        // The line at the top stays: the scroll snapshot is taken before the change and mapped through it.
+        const changes = v.state.changes(change);
+        const scroll = v.scrollSnapshot().map(changes);
+        v.dispatch({
+          changes,
+          userEvent: 'input.replace',
+          annotations: [Transaction.addToHistory.of(!v.state.readOnly), threadEdit.of(true), isolateHistory.of('full')],
+          ...(scroll ? { effects: scroll } : {}),
+        });
       },
       reveal(offset, select = false) {
         const v = view.current;
