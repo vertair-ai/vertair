@@ -1046,7 +1046,8 @@ describe('the New PRD control (New PRD REQ-03)', () => {
     api.on((req) => (req.path === '/api/prd-requests/projects' ? { status: 200, body: [{ project: 'alpha', folder: null, repository: null, reason: null }, { project: 'beta', folder: 'beta/prds', repository: 'beta', reason: null }] } : undefined));
     await user.click(link);
     expect(await screen.findByRole('form', { name: 'New PRD' })).toBeInTheDocument();
-    expect(screen.getByLabelText('Project')).toHaveValue('beta');
+    expect(screen.getByRole('checkbox', { name: 'beta' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'alpha' })).not.toBeChecked();
     expect(screen.getByLabelText('Folder')).toHaveValue('beta/prds');
   });
 });

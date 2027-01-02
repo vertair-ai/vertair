@@ -1,5 +1,5 @@
-// A person's request for a new PRD (New PRD REQ-01 to REQ-03): the projects a request may name, the folder proposed for one,
-// and the request itself.
+// A person's request for a new PRD (New PRD REQ-01 to REQ-03, and REQ-06 of the shared library): the projects a request may
+// name, the folder proposed for one, and the request itself, which can name several projects.
 import { getJson, postJson } from './api';
 
 /** Why Core would refuse a request for a project, in the form of a refusal: a fixed code and a sentence for the person. */
@@ -11,9 +11,9 @@ export interface PrdRequestReason {
 /** One project as GET /api/prd-requests/projects gives it. */
 export interface PrdRequestProject {
   project: string;
-  /** The proposed parent folder, `<repository>/<path>`; null for a project with no library repository of its name. */
+  /** The proposed parent folder, `<repository>/<path>`; null for a project that is not connected to a library. */
   folder: string | null;
-  /** The project's library repository; null when no library repository has the project's name. */
+  /** The library repository the project is connected to; null when it is not connected to a library. */
   repository: string | null;
   /** Why a request for this project would be refused, or null when it would not. */
   reason: PrdRequestReason | null;
@@ -22,7 +22,8 @@ export interface PrdRequestProject {
 /** What a request sends: the id the form chose, and the four fields as they were written. */
 export interface PrdRequest {
   id: string;
-  project: string;
+  /** The projects in their order, the first one first. Their list and its order are part of the request's content. */
+  projects: string[];
   title: string;
   folder: string;
   brief: string;
