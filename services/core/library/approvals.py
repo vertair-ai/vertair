@@ -171,7 +171,8 @@ def _merged_version(values: dict) -> tuple[str, str, str]:
     """The checks of the document, in the order of REQ-05's table. Returns
     the document's path in the library, its commit and its SHA-256."""
     # ``UNKNOWN_DOCUMENT`` and ``DOCUMENT_IN_ANOTHER_PROJECT``, which a
-    # decision's put shares (Documents by Status REQ-09).
+    # decision's put shares (Documents by Status REQ-09). The project is
+    # judged there alone (Shared Library REQ-10): no comparison here.
     artifact, _document, repo, relative = decisions.checked_document(values['document'], values['project'])
     present = version(artifact)
     if present is None:
