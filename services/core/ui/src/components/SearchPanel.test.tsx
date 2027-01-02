@@ -179,7 +179,7 @@ describe('REQ-03: the search is part of the fragment', () => {
     await screen.findByRole('link', { name: 'Backup story' });
     await searchFor(user, ' backup ');
     expect(window.location.hash).toBe(`${TASKS}&search=backup`);
-    expect(screen.getByRole('combobox', { name: 'Project', hidden: true })).toHaveValue('alpha');
+    expect(screen.getByText('Project: alpha')).toBeInTheDocument();
     await user.click(within(await panel()).getByRole('button', { name: 'Close' }));
     expect(window.location.hash).toBe(TASKS);
   });

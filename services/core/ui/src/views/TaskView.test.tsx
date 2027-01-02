@@ -29,6 +29,30 @@ const stripRows = async () =>
 /** The number of cards in each column shown, by status. */
 const columnCounts = () => Object.fromEntries(columns().map((c) => [c, within(screen.getByRole('listitem', { name: `Column ${c}` })).queryAllByRole('link').length]));
 
+type User = ReturnType<typeof renderApp>;
+type Scope = ReturnType<typeof within>;
+
+/** The filter icon (R7), named "Filters" or "Filters, <n> set" for a screen reader. */
+const filtersButton = () => screen.getByRole('button', { name: /^Filters/ });
+const filtersDialog = () => screen.getByRole('dialog', { name: 'Filters' });
+/** Opens the modal of the filters, which is closed when the page opens (R7). */
+async function openFilters(user: User): Promise<Scope> {
+  await user.click(await screen.findByRole('button', { name: /^Filters/ }));
+  return within(await screen.findByRole('dialog', { name: 'Filters' }));
+}
+/** Closes the modal of the filters: while it is open it hides the rest of the page from the queries by role. */
+async function closeFilters(user: User) {
+  await user.click(within(filtersDialog()).getByRole('button', { name: 'Close' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull());
+}
+/** Opens the filters, makes one change in them and closes them again. */
+async function inFilters(user: User, change: (filters: Scope) => Promise<unknown>) {
+  await change(await openFilters(user));
+  await closeFilters(user);
+}
+/** The active filters in words beside the icon (R9), in their order. */
+const activeWords = () => [...(screen.queryByRole('list', { name: 'Active filters' })?.querySelectorAll('li') ?? [])].map((li) => li.textContent);
+
 async function open(hash = '#/tasks') {
   const api = mockApi({ username: 'alice', workItems: ITEMS });
   const user = renderApp(hash);
@@ -37,12 +61,14 @@ async function open(hash = '#/tasks') {
 }
 
 test('defaults: the first project, all types, not only mine, every column; the ten always, others when present', async () => {
-  await open();
-  expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('alpha');
-  expect(screen.getByRole('combobox', { name: 'Type' })).toHaveValue('');
-  expect(screen.getByRole('checkbox', { name: 'Assigned to me' })).not.toBeChecked();
+  const { user } = await open();
+  expect(screen.queryByRole('dialog')).toBeNull();
   expect(columns()).toEqual(['proposed', 'ready', 'waiting-on-dependency', 'assigned', 'in-progress', 'needs-clarification', 'in-review', 'done', 'cancelled', 'failed', 'parked']);
   expect(cards().sort()).toEqual(['Alpha loose', 'Alpha story', 'Alpha task']);
+  const filters = await openFilters(user);
+  expect(filters.getByRole('combobox', { name: 'Project' })).toHaveValue('alpha');
+  expect(filters.getByRole('combobox', { name: 'Type' })).toHaveValue('');
+  expect(filters.getByRole('checkbox', { name: 'Assigned to me' })).not.toBeChecked();
 });
 
 test("a card shows its name, type, assignee and priority, and opens the item's modal", async () => {
@@ -67,12 +93,13 @@ test('the board is read-only: it offers no button to change an item', async () =
 
 test('the project list comes from an unfiltered read, the types from the project read, the board from the filters', async () => {
   const { api, user } = await open();
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), 'task');
+  await inFilters(user, (f) => user.selectOptions(f.getByRole('combobox', { name: 'Type' }), 'task'));
   await screen.findByRole('link', { name: 'Alpha task' });
   expect(screen.queryByRole('link', { name: 'Alpha story' })).toBeNull();
   expect(window.location.hash).toBe('#/tasks?project=alpha&type=task');
   // The type list still holds every type of the project.
-  expect(within(screen.getByRole('combobox', { name: 'Type' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['All', 'story', 'task']);
+  const filters = await openFilters(user);
+  expect(within(filters.getByRole('combobox', { name: 'Type' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['All', 'story', 'task']);
   const paths = api.requests.map((r) => r.path);
   expect(paths).toContain('/api/work-items');
   expect(paths).toContain('/api/work-items?project=alpha');
@@ -81,7 +108,7 @@ test('the project list comes from an unfiltered read, the types from the project
 
 test('"Assigned to me" reads only the person\'s items', async () => {
   const { api, user } = await open();
-  await user.click(screen.getByRole('checkbox', { name: 'Assigned to me' }));
+  await inFilters(user, (f) => user.click(f.getByRole('checkbox', { name: 'Assigned to me' })));
   await vi.waitFor(() => expect(cards()).toEqual(['Alpha story']));
   expect(api.requests.map((r) => r.path)).toContain('/api/work-items?project=alpha&assignee=me');
   expect(window.location.hash).toBe('#/tasks?project=alpha&mine=1');
@@ -100,7 +127,7 @@ test('the status filter hides columns without a new read', async () => {
 
 test('changing the project shows that project and resets the type', async () => {
   const { user } = await open('#/tasks?project=alpha&type=story');
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'beta');
+  await inFilters(user, (f) => user.selectOptions(f.getByRole('combobox', { name: 'Project' }), 'beta'));
   expect(await screen.findByRole('link', { name: 'Beta bug' })).toBeInTheDocument();
   expect(window.location.hash).toBe('#/tasks?project=beta');
 });
@@ -154,15 +181,15 @@ test('setting all the filters through the controls narrows the board to exactly 
   mockApi({ username: 'alice', workItems: MIXED });
   const user = renderApp('#/tasks');
   await screen.findByRole('link', { name: 'Card m1' });
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), 'story');
+  await inFilters(user, (f) => user.selectOptions(f.getByRole('combobox', { name: 'Type' }), 'story'));
   await vi.waitFor(() => expect(cards().sort()).toEqual(['Card m1', 'Card m2', 'Card m4', 'Card m6']));
-  await user.click(screen.getByRole('checkbox', { name: 'Assigned to me' }));
+  await inFilters(user, (f) => user.click(f.getByRole('checkbox', { name: 'Assigned to me' })));
   await vi.waitFor(() => expect(cards().sort()).toEqual(['Card m1', 'Card m4', 'Card m6']));
   await user.click(await statusButton('done'));
   expect(cards().sort()).toEqual(['Card m1', 'Card m4']);
   expect(window.location.hash).toMatch(/^#\/tasks\?project=alpha&type=story&mine=1&status=/);
   // Changing the type keeps "assigned to me" and the status filter.
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), 'task');
+  await inFilters(user, (f) => user.selectOptions(f.getByRole('combobox', { name: 'Type' }), 'task'));
   await vi.waitFor(() => expect(cards().sort()).toEqual(['Card m3']));
   expect(columns()).not.toContain('done');
 });
@@ -196,8 +223,10 @@ const GOVERNED: WorkItem[] = [
   governed('sP', 'story', null, PRD1),
   governed('bC', 'bug', FEAT_C, null),
 ];
-type User = ReturnType<typeof renderApp>;
-const optionsOf = (name: string) => within(screen.getByRole('combobox', { name })).getAllByRole('option').map((o) => o.textContent);
+/** The words of the choices of a filter; the modal of the filters must be open. */
+const optionsOf = (name: string) => within(within(filtersDialog()).getByRole('combobox', { name })).getAllByRole('option').map((o) => o.textContent);
+const choose = (user: User, name: string, option: string) => user.selectOptions(within(filtersDialog()).getByRole('combobox', { name }), option);
+const valueOf = (name: string) => within(filtersDialog()).getByRole('combobox', { name });
 const names = () => cards().sort();
 
 async function openGoverned(hash: string, items = GOVERNED) {
@@ -210,10 +239,12 @@ async function openGoverned(hash: string, items = GOVERNED) {
 
 test('Feature offers each feature of the loaded items and "No feature"; choosing one shows its items and makes no read', async () => {
   const { api, user } = await openGoverned('#/tasks?project=alpha&type=story');
+  await openFilters(user);
   expect(optionsOf('PRD')).toEqual(['All', 'p1/PRD.md', 'p2/PRD.md', 'No PRD']);
   expect(optionsOf('Feature')).toEqual(['All', 'p1/a.md', 'p2/b.md', 'No feature']);
   const before = api.requests.length;
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Feature' }), 'p1/a.md');
+  await choose(user, 'Feature', 'p1/a.md');
+  await closeFilters(user);
   expect(names()).toEqual(['Gov sA']);
   expect(api.requests.length).toBe(before);
   expect(window.location.hash).toBe('#/tasks?project=alpha&type=story&feature=fa');
@@ -223,42 +254,53 @@ test('Features View REQ-03: the Feature filter finds a story created with a feat
   // The list read of a story created with `feature` names that feature by its document's id and label.
   const created = governed('sNew', 'story', doc('doc-row-3', 'vertair-source/prds/work-in-the-ui/features/row-3.md'), PRD1);
   const { user } = await openGoverned('#/tasks?project=alpha&type=story', [...GOVERNED, created]);
+  await openFilters(user);
   expect(optionsOf('Feature')).toContain('vertair-source/prds/work-in-the-ui/features/row-3.md');
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Feature' }), 'vertair-source/prds/work-in-the-ui/features/row-3.md');
+  await choose(user, 'Feature', 'vertair-source/prds/work-in-the-ui/features/row-3.md');
+  await closeFilters(user);
   expect(names()).toEqual(['Gov sNew']);
   expect(window.location.hash).toBe('#/tasks?project=alpha&type=story&feature=doc-row-3');
 });
 
 test('a new load that includes a story linked to another specification also offers that feature', async () => {
   const { user } = await openGoverned('#/tasks?project=alpha&type=story');
+  await openFilters(user);
   expect(optionsOf('Feature')).not.toContain('p1/c.md');
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), '');
+  await choose(user, 'Type', '');
   await vi.waitFor(() => expect(optionsOf('Feature')).toContain('p1/c.md'));
 });
 
 test('with the type set to task the choices still name the features of the subtasks', async () => {
-  await openGoverned('#/tasks?project=alpha&type=task');
-  expect(optionsOf('Feature')).toEqual(['All', 'p1/a.md', 'p2/b.md', 'No feature']);
+  const { user } = await openGoverned('#/tasks?project=alpha&type=task');
   expect(names()).toEqual(['Gov tA', 'Gov tB', 'Gov tU']);
+  await openFilters(user);
+  expect(optionsOf('Feature')).toEqual(['All', 'p1/a.md', 'p2/b.md', 'No feature']);
 });
 
-test('choosing a PRD narrows the Feature choices and the board, and keeps a feature that is still a choice', async () => {
+test('R8: choosing a PRD narrows the Feature choices and the board, and keeps a feature that is still a choice', async () => {
   const { user } = await openGoverned('#/tasks?project=alpha');
-  await user.selectOptions(screen.getByRole('combobox', { name: 'PRD' }), 'p1/PRD.md');
+  await openFilters(user);
+  await choose(user, 'PRD', 'p1/PRD.md');
   expect(optionsOf('Feature')).toEqual(['All', 'p1/a.md', 'No feature']);
+  // Each choice applies at once, while the modal stays open, and stands in the address.
+  expect(window.location.hash).toBe('#/tasks?project=alpha&prd=prd1');
+  await closeFilters(user);
   expect(names()).toEqual(['Gov sA', 'Gov sP', 'Gov tA']);
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Feature' }), 'p1/a.md');
+  await inFilters(user, () => choose(user, 'Feature', 'p1/a.md'));
   expect(names()).toEqual(['Gov sA', 'Gov tA']);
-  await user.selectOptions(screen.getByRole('combobox', { name: 'PRD' }), 'All');
-  expect(screen.getByRole('combobox', { name: 'Feature' })).toHaveValue('fa');
+  await openFilters(user);
+  await choose(user, 'PRD', 'All');
+  expect(valueOf('Feature')).toHaveValue('fa');
   expect(window.location.hash).toBe('#/tasks?project=alpha&feature=fa');
 });
 
-test('changing the PRD clears a chosen feature that is not a choice under the new PRD', async () => {
+test('R8: changing the PRD clears a chosen feature that is not a choice under the new PRD', async () => {
   const { user } = await openGoverned('#/tasks?project=alpha&prd=prd1&feature=fa');
   expect(names()).toEqual(['Gov sA', 'Gov tA']);
-  await user.selectOptions(screen.getByRole('combobox', { name: 'PRD' }), 'p2/PRD.md');
-  expect(screen.getByRole('combobox', { name: 'Feature' })).toHaveValue('');
+  await openFilters(user);
+  await choose(user, 'PRD', 'p2/PRD.md');
+  expect(valueOf('Feature')).toHaveValue('');
+  await closeFilters(user);
   expect(names()).toEqual(['Gov sB', 'Gov tB']);
   expect(window.location.hash).toBe('#/tasks?project=alpha&prd=prd2');
 });
@@ -266,40 +308,45 @@ test('changing the PRD clears a chosen feature that is not a choice under the ne
 test('a story linked straight to a PRD shows under that PRD and "No feature"; "No PRD" shows items without one', async () => {
   const { user } = await openGoverned('#/tasks?project=alpha&prd=prd1&feature=none');
   expect(names()).toEqual(['Gov sP']);
-  await user.selectOptions(screen.getByRole('combobox', { name: 'PRD' }), 'No PRD');
+  await openFilters(user);
+  await choose(user, 'PRD', 'No PRD');
   expect(optionsOf('Feature')).toEqual(['All', 'p1/c.md', 'No feature']);
+  await closeFilters(user);
   // "No feature" is still a choice under "No PRD", so it stays chosen.
   expect(names()).toEqual(['Gov sU', 'Gov tU']);
   expect(window.location.hash).toBe('#/tasks?project=alpha&prd=none&feature=none');
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Feature' }), 'All');
+  await inFilters(user, () => choose(user, 'Feature', 'All'));
   expect(names()).toEqual(['Gov bC', 'Gov sU', 'Gov tU']);
 });
 
 test('two PRDs with the same label show each its id after the label', async () => {
   const twin = (id: string) => doc(id, 'strategy/PRD.md');
-  await openGoverned('#/tasks?project=alpha', [governed('x1', 'story', null, twin('t1')), governed('x2', 'story', null, twin('t2')), governed('x3', 'story', null, PRD1)]);
+  const { user } = await openGoverned('#/tasks?project=alpha', [governed('x1', 'story', null, twin('t1')), governed('x2', 'story', null, twin('t2')), governed('x3', 'story', null, PRD1)]);
+  await openFilters(user);
   expect(optionsOf('PRD')).toEqual(['All', 'p1/PRD.md', 'strategy/PRD.md (t1)', 'strategy/PRD.md (t2)']);
 });
 
 test('a fragment with both parameters restores both filters; an id no loaded item has shows "All" and stays in the fragment', async () => {
-  await openGoverned('#/tasks?project=alpha&prd=prd2&feature=fb');
-  expect(screen.getByRole('combobox', { name: 'PRD' })).toHaveValue('prd2');
-  expect(screen.getByRole('combobox', { name: 'Feature' })).toHaveValue('fb');
+  let { user } = await openGoverned('#/tasks?project=alpha&prd=prd2&feature=fb');
   expect(names()).toEqual(['Gov sB', 'Gov tB']);
+  await openFilters(user);
+  expect(valueOf('PRD')).toHaveValue('prd2');
+  expect(valueOf('Feature')).toHaveValue('fb');
   cleanup();
-  await openGoverned('#/tasks?project=alpha&prd=gone&feature=lost');
-  expect(screen.getByRole('combobox', { name: 'PRD' })).toHaveValue('');
-  expect(screen.getByRole('combobox', { name: 'Feature' })).toHaveValue('');
+  ({ user } = await openGoverned('#/tasks?project=alpha&prd=gone&feature=lost'));
   expect(names()).toHaveLength(GOVERNED.length);
+  await openFilters(user);
+  expect(valueOf('PRD')).toHaveValue('');
+  expect(valueOf('Feature')).toHaveValue('');
   expect(window.location.hash).toBe('#/tasks?project=alpha&prd=gone&feature=lost');
 });
 
 test.each([
-  ['the type', (user: User) => user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), 'story'), '&type=story'],
-  ['"Assigned to me"', (user: User) => user.click(screen.getByRole('checkbox', { name: 'Assigned to me' })), '&mine=1'],
+  ['the type', (user: User) => inFilters(user, () => choose(user, 'Type', 'story')), '&type=story'],
+  ['"Assigned to me"', (user: User) => inFilters(user, (f) => user.click(f.getByRole('checkbox', { name: 'Assigned to me' }))), '&mine=1'],
   ['a status', async (user: User) => user.click(await statusButton('parked')), '&status=proposed&status=ready&status=waiting-on-dependency&status=assigned&status=in-progress&status=needs-clarification&status=in-review&status=done&status=cancelled&status=failed'],
-  ['the feature', (user: User) => user.selectOptions(screen.getByRole('combobox', { name: 'Feature' }), 'p1/a.md'), '&feature=fa'],
-  ['the PRD', (user: User) => user.selectOptions(screen.getByRole('combobox', { name: 'PRD' }), 'p1/PRD.md'), '&prd=prd1'],
+  ['the feature', (user: User) => inFilters(user, () => choose(user, 'Feature', 'p1/a.md')), '&feature=fa'],
+  ['the PRD', (user: User) => inFilters(user, () => choose(user, 'PRD', 'p1/PRD.md')), '&prd=prd1'],
 ])('changing %s drops from the fragment a PRD and a feature that no loaded item has', async (_name, change, added) => {
   const { user } = await openGoverned('#/tasks?project=alpha&prd=gone&feature=lost', [...GOVERNED, { ...governed('pA', 'story', FEAT_A, PRD1), status: 'parked' }]);
   await change(user);
@@ -308,7 +355,7 @@ test.each([
 
 test('changing the type keeps a PRD and a feature that the loaded items have', async () => {
   const { user } = await openGoverned('#/tasks?project=alpha&prd=prd1&feature=fa');
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), 'task');
+  await inFilters(user, () => choose(user, 'Type', 'task'));
   expect(window.location.hash).toBe('#/tasks?project=alpha&type=task&prd=prd1&feature=fa');
 });
 
@@ -321,8 +368,10 @@ test('a filter change while the board loads keeps a PRD and a feature that are n
     return undefined;
   });
   const user = renderApp('#/tasks?project=alpha&mine=1&prd=prd1&feature=fa');
-  await user.click(await screen.findByRole('checkbox', { name: 'Assigned to me' }));
+  const filters = await openFilters(user);
+  await user.click(filters.getByRole('checkbox', { name: 'Assigned to me' }));
   expect(window.location.hash).toBe('#/tasks?project=alpha&prd=prd1&feature=fa');
+  await closeFilters(user);
   release();
   await vi.waitFor(() => expect(names()).toEqual(['Gov sA', 'Gov tA']));
 });
@@ -330,7 +379,7 @@ test('a filter change while the board loads keeps a PRD and a feature that are n
 test('the statuses of the strip stay those of the loaded items and each count is the number of cards shown', async () => {
   const items = [...GOVERNED, { ...governed('dA', 'story', FEAT_A, PRD1), status: 'done' }];
   const { user } = await openGoverned('#/tasks?project=alpha', items);
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Feature' }), 'p2/b.md');
+  await inFilters(user, () => choose(user, 'Feature', 'p2/b.md'));
   expect(await statusButton('done')).toBeInTheDocument();
   expect((await statusButton('done')).querySelector('[data-field="count"]')).toHaveTextContent(/^0$/);
   expect(within(screen.getByRole('listitem', { name: 'Column done' })).queryAllByRole('link')).toHaveLength(0);
@@ -338,86 +387,179 @@ test('the statuses of the strip stay those of the loaded items and each count is
   expect((await statusButton('ready')).querySelector('[data-field="count"]')).toHaveTextContent(/^2$/);
 });
 
-test('changing the project clears both filters', async () => {
+test('R8: changing the project clears the type, the PRD and the feature', async () => {
   const other = { ...governed('z1', 'story', null, null), project: 'beta' };
-  const { user } = await openGoverned('#/tasks?project=alpha&prd=prd1&feature=fa', [...GOVERNED, other]);
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'beta');
+  const { user } = await openGoverned('#/tasks?project=alpha&type=story&prd=prd1&feature=fa', [...GOVERNED, other]);
+  await inFilters(user, () => choose(user, 'Project', 'beta'));
   expect(await screen.findByRole('link', { name: 'Gov z1' })).toBeInTheDocument();
   expect(window.location.hash).toBe('#/tasks?project=beta');
+  expect(activeWords()).toEqual([]);
 });
 
-// BF-094: the "Filters" button beside the title shows and hides the filters.
-describe('BF-094: the filters can be hidden', () => {
-  const narrowWindow = () =>
+test('the heading, the error and "No work items." show as before', async () => {
+  await open();
+  expect(screen.getByRole('heading', { level: 1, name: 'Tasks' })).toBe(document.querySelector('main h1'));
+  expect(screen.queryByRole('alert')).toBeNull();
+  cleanup();
+
+  mockApi({ username: 'alice', workItems: [] });
+  renderApp('#/tasks');
+  await screen.findByText('No work items.');
+  expect(screen.getByRole('heading', { level: 1, name: 'Tasks' })).toBeInTheDocument();
+  // No project is open, so the filters do not show.
+  expect(screen.queryByRole('button', { name: /^Filters/ })).toBeNull();
+  cleanup();
+
+  const api = mockApi({ username: 'alice', workItems: ITEMS });
+  api.on((req) => (req.path === '/api/work-items' ? { status: 500, body: { error: 'server-error', message: 'Core could not read the items.' } } : undefined));
+  renderApp('#/tasks');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Core could not read the items.');
+  expect(screen.getByRole('heading', { level: 1, name: 'Tasks' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^Filters/ })).toBeNull();
+  expect(screen.queryByText('No work items.')).toBeNull();
+});
+
+// Workflow moves into Tasks and Ontology, T6b (R7-R9): the filters stand behind an icon, and the active ones stay on the page in words.
+describe('R7: the filters stand behind an icon', () => {
+  const windowOf = (wide: boolean) =>
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       writable: true,
-      value: (media: string) => ({ matches: false, media, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }),
+      value: (media: string) => ({ matches: wide, media, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false }),
     });
   afterEach(() => {
     delete (window as { matchMedia?: unknown }).matchMedia;
   });
-  const filtersButton = () => screen.getByRole('button', { name: /^Filters/ });
-  const note = () => document.querySelector('[data-field="filters-note"]');
 
-  test('in a wide window the filters start shown; hiding them names the project beside the title, makes no read and leaves the address', async () => {
-    const { api, user } = await open('#/tasks?project=alpha&type=story');
-    expect(filtersButton()).toHaveAttribute('aria-expanded', 'true');
-    expect(filtersButton()).toHaveAttribute('aria-controls', screen.getByRole('form', { name: 'Filters' }).id);
-    expect(note()).toBeNull();
-    const before = api.requests.length;
-    await user.click(filtersButton());
-    expect(filtersButton()).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('form', { name: 'Filters' })).toBeNull();
+  test.each([
+    ['a wide', true],
+    ['a narrow', false],
+  ])('in %s window the modal is closed when the page opens, and the page names the project and shows the board', async (_name, wide) => {
+    windowOf(wide);
+    await open('#/tasks?project=alpha');
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Tasks' }).parentElement).toContainElement(note() as HTMLElement);
-    expect(note()).toHaveTextContent(/^alpha$/);
+    expect(screen.queryByRole('form', { name: 'Filters' })).toBeNull();
+    expect(filtersButton()).toHaveAccessibleName('Filters');
+    expect(document.querySelector('[data-field="filters-project"]')).toHaveTextContent(/^Project: alpha$/);
+    expect(cards().sort()).toEqual(['Alpha loose', 'Alpha story', 'Alpha task']);
+  });
+
+  test('the icon opens a modal with the six filters; opening and closing it makes no read and leaves the address', async () => {
+    const { api, user } = await open('#/tasks?project=alpha&type=story');
+    const before = api.requests.length;
+    const filters = await openFilters(user);
+    expect(filters.getByRole('combobox', { name: 'Project' })).toHaveValue('alpha');
+    expect(filters.getByRole('combobox', { name: 'Type' })).toHaveValue('story');
+    expect(filters.getByRole('combobox', { name: 'PRD' })).toHaveValue('');
+    expect(filters.getByRole('combobox', { name: 'Feature' })).toHaveValue('');
+    expect(filters.getByRole('checkbox', { name: 'Assigned to me' })).not.toBeChecked();
+    expect(filters.getByRole('checkbox', { name: /^Parked/ })).not.toBeChecked();
+    // One control for one thing: the statuses are on the strip, not in the modal.
+    expect(filters.queryByRole('group', { name: 'Status' })).toBeNull();
+    await closeFilters(user);
+    expect(filtersButton()).toHaveFocus();
     expect(cards()).toEqual(['Alpha story']);
-    await user.click(filtersButton());
-    expect(screen.getByRole('combobox', { name: 'Type' })).toHaveValue('story');
-    expect(note()).toBeNull();
     expect(api.requests.length).toBe(before);
     expect(window.location.hash).toBe('#/tasks?project=alpha&type=story');
   });
 
-  test('in a narrow window the filters start hidden, the board and the project name still shown', async () => {
-    narrowWindow();
-    const { user } = await open();
-    expect(filtersButton()).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull();
-    expect(note()).toHaveTextContent(/^alpha$/);
-    expect(cards().sort()).toEqual(['Alpha loose', 'Alpha story', 'Alpha task']);
-    await user.click(filtersButton());
-    expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('alpha');
-  });
-
-  test('the button counts Type, PRD, Feature and "Assigned to me"; never Project, and not Status, which is on the strip', async () => {
+  test('the icon counts Type, PRD, Feature, "Assigned to me" and Parked; never Project, and not Status, which is on the strip', async () => {
     mockApi({ username: 'alice', workItems: ITEMS });
     renderApp('#/tasks?project=beta');
     await screen.findByRole('link', { name: 'Beta bug' });
-    expect(filtersButton()).toHaveTextContent(/^Filters$/);
+    expect(filtersButton()).toHaveAccessibleName('Filters');
     cleanup();
     mockApi({ username: 'alice', workItems: ITEMS });
     renderApp('#/tasks?project=alpha&type=story&mine=1&status=ready&status=done');
     await screen.findByRole('link', { name: 'Alpha story' });
-    expect(filtersButton()).toHaveTextContent(/^Filters \(2\)$/);
+    expect(filtersButton()).toHaveAccessibleName('Filters, 2 set');
   });
 
   test('a PRD and a feature count when the view uses them, and not when it treats them as "All"', async () => {
     await openGoverned('#/tasks?project=alpha&prd=prd2&feature=fb');
-    expect(filtersButton()).toHaveTextContent(/^Filters \(2\)$/);
+    expect(filtersButton()).toHaveAccessibleName('Filters, 2 set');
     cleanup();
     await openGoverned('#/tasks?project=alpha&prd=gone&feature=lost');
-    expect(filtersButton()).toHaveTextContent(/^Filters$/);
+    expect(filtersButton()).toHaveAccessibleName('Filters');
+    expect(activeWords()).toEqual([]);
   });
 
   test('the count follows a filter changed through the controls', async () => {
     const { user } = await open();
-    await user.click(screen.getByRole('checkbox', { name: 'Assigned to me' }));
-    await vi.waitFor(() => expect(filtersButton()).toHaveTextContent(/^Filters \(1\)$/));
+    await inFilters(user, (f) => user.click(f.getByRole('checkbox', { name: 'Assigned to me' })));
+    await vi.waitFor(() => expect(filtersButton()).toHaveAccessibleName('Filters, 1 set'));
     await user.click(await statusButton('ready'));
     expect(columns()).not.toContain('ready');
-    expect(filtersButton()).toHaveTextContent(/^Filters \(1\)$/);
+    expect(filtersButton()).toHaveAccessibleName('Filters, 1 set');
+  });
+
+  test('A3: a type and a PRD set in the modal show in words, stay after a reload, and go one by one and then all at once', async () => {
+    // Alice's items, so that "Assigned to me" keeps the chosen PRD a choice.
+    const mine = GOVERNED.map((i) => ({ ...i, assignee_user: 'alice' }));
+    let { user } = await openGoverned('#/tasks?project=alpha', mine);
+    await openFilters(user);
+    await choose(user, 'Type', 'story');
+    await choose(user, 'PRD', 'p1/PRD.md');
+    // While the modal is open the words do not show beside the icon.
+    expect(screen.queryByRole('list', { name: 'Active filters', hidden: true })).toBeNull();
+    await closeFilters(user);
+    expect(activeWords()).toEqual(['Type: story', 'PRD: p1/PRD.md']);
+    expect(filtersButton()).toHaveAccessibleName('Filters, 2 set');
+    expect(document.querySelector('[data-field="filters-project"]')).toHaveTextContent(/^Project: alpha$/);
+    await vi.waitFor(() => expect(names()).toEqual(['Gov sA', 'Gov sP']));
+    expect(window.location.hash).toBe('#/tasks?project=alpha&type=story&prd=prd1');
+
+    // The same address again keeps both filters.
+    cleanup();
+    ({ user } = await openGoverned('#/tasks?project=alpha&type=story&prd=prd1', mine));
+    expect(activeWords()).toEqual(['Type: story', 'PRD: p1/PRD.md']);
+    expect(names()).toEqual(['Gov sA', 'Gov sP']);
+
+    // One is removed by its own control.
+    await user.click(screen.getByRole('button', { name: 'Remove Type: story' }));
+    expect(window.location.hash).toBe('#/tasks?project=alpha&prd=prd1');
+    expect(filtersButton()).toHaveFocus();
+    await vi.waitFor(() => expect(names()).toEqual(['Gov sA', 'Gov sP', 'Gov tA']));
+    expect(activeWords()).toEqual(['PRD: p1/PRD.md']);
+
+    // "Clear filters" removes the rest in one change of the address, and keeps the project and the statuses.
+    await inFilters(user, (f) => user.click(f.getByRole('checkbox', { name: 'Assigned to me' })));
+    await user.click(await statusButton('proposed'));
+    expect(activeWords()).toEqual(['PRD: p1/PRD.md', 'Assigned to me']);
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+    const cleared = window.location.hash;
+    expect(cleared).toMatch(/^#\/tasks\?project=alpha&status=ready/);
+    expect(cleared).not.toMatch(/prd=|feature=|type=|mine=|parked=|status=proposed/);
+    expect(activeWords()).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
+    expect(filtersButton()).toHaveAccessibleName('Filters');
+    expect(document.querySelector('[data-field="filters-project"]')).toHaveTextContent(/^Project: alpha$/);
+    // The whole walk, with a reload, takes longer than one test's default bound.
+  }, 20_000);
+});
+
+// R12 and A4: every address of Tasks that works today gives the same items with the same filters.
+describe('A4: each filter alone in the address gives the same items as before', () => {
+  const PARK = { cause: 'rework-exhausted', reason: 'two rounds', parkedAt: '2026-12-24T08:00:00Z', verification: null, pullRequest: null };
+  const A4_ITEMS: WorkItem[] = GOVERNED.map((i, n) => ({ ...i, assignee_user: n % 2 === 0 ? 'alice' : 'bob', parked: n % 3 === 0 ? PARK : null }));
+  test.each([
+    ['type=story', (i: WorkItem) => i.type === 'story', 'Type: story'],
+    ['prd=prd1', (i: WorkItem) => i.prd?.id === 'prd1', 'PRD: p1/PRD.md'],
+    ['prd=none', (i: WorkItem) => !i.prd, 'PRD: No PRD'],
+    ['feature=fa', (i: WorkItem) => i.feature?.id === 'fa', 'Feature: p1/a.md'],
+    ['feature=none', (i: WorkItem) => !i.feature, 'Feature: No feature'],
+    ['mine=1', (i: WorkItem) => i.assignee_user === 'alice', 'Assigned to me'],
+    ['parked=1', (i: WorkItem) => i.parked !== null && i.parked !== undefined, 'Parked'],
+  ])('%s', async (param, keeps, words) => {
+    await openGoverned(`#/tasks?project=alpha&${param}`, A4_ITEMS);
+    const expected = A4_ITEMS.filter(keeps).map((i) => i.display_name).sort();
+    expect(expected.length).toBeGreaterThan(0);
+    expect(expected.length).toBeLessThan(A4_ITEMS.length);
+    await vi.waitFor(() => expect(names()).toEqual(expected));
+    expect(activeWords()).toEqual([words]);
+    expect(filtersButton()).toHaveAccessibleName('Filters, 1 set');
+    expect(window.location.hash).toBe(`#/tasks?project=alpha&${param}`);
   });
 });
 
@@ -432,7 +574,8 @@ describe('REQ-09: the Parked filter', () => {
     { id: 'p4', project: 'alpha', type: 'task', display_name: 'Status only', status: 'parked', assignee_user: null, assignee_agent_id: null, priority: 0 },
     { id: 'q1', project: 'beta', type: 'bug', display_name: 'Beta plain', status: 'ready', assignee_user: null, assignee_agent_id: null, priority: 0 },
   ];
-  const parkedBox = () => screen.getByRole('checkbox', { name: /^Parked/ });
+  /** The Parked checkbox; the modal of the filters must be open. */
+  const parkedBox = () => within(filtersDialog()).getByRole('checkbox', { name: /^Parked/ });
 
   async function openParked(hash: string, first: string, items = PARKED_ITEMS) {
     const api = mockApi({ username: 'alice', workItems: items });
@@ -442,9 +585,11 @@ describe('REQ-09: the Parked filter', () => {
   }
 
   test("the filter shows the number of the project's parked items, and a card with the marker says Parked in text", async () => {
-    await openParked('#/tasks?project=alpha', 'Parked ready');
+    const { user } = await openParked('#/tasks?project=alpha', 'Parked ready');
+    await openFilters(user);
     await vi.waitFor(() => expect(parkedBox()).toHaveAccessibleName('Parked (2)'));
     expect(parkedBox()).not.toBeChecked();
+    await closeFilters(user);
     const card = screen.getByRole('link', { name: 'Parked ready' });
     expect(within(card).getByText('Parked')).toHaveAttribute('data-field', 'parked');
     expect(within(screen.getByRole('link', { name: 'Plain task' })).queryByText('Parked')).toBeNull();
@@ -454,16 +599,20 @@ describe('REQ-09: the Parked filter', () => {
   test('the count is of the chosen project whatever the other filters are', async () => {
     // No loaded item matches these filters, and both parked items still count.
     mockApi({ username: 'alice', workItems: PARKED_ITEMS });
-    renderApp('#/tasks?project=alpha&type=bug&mine=1&status=in-progress');
+    const user = renderApp('#/tasks?project=alpha&type=bug&mine=1&status=in-progress');
+    await openFilters(user);
     await vi.waitFor(() => expect(parkedBox()).toHaveAccessibleName('Parked (2)'));
-    expect(cards()).toEqual([]);
+    await closeFilters(user);
+    await vi.waitFor(() => expect(cards()).toEqual([]));
   });
 
   test('a project with no parked item shows zero, and so does a Core that gives no parked field', async () => {
-    await openParked('#/tasks?project=beta', 'Beta plain');
+    let { user } = await openParked('#/tasks?project=beta', 'Beta plain');
+    await openFilters(user);
     await vi.waitFor(() => expect(parkedBox()).toHaveAccessibleName('Parked (0)'));
     cleanup();
-    await openParked('#/tasks?project=alpha', 'Status only', [PARKED_ITEMS[3]]);
+    ({ user } = await openParked('#/tasks?project=alpha', 'Status only', [PARKED_ITEMS[3]]));
+    await openFilters(user);
     await vi.waitFor(() => expect(parkedBox()).toHaveAccessibleName('Parked (0)'));
   });
 
@@ -472,33 +621,39 @@ describe('REQ-09: the Parked filter', () => {
     // The Status filter hides `done`, where one parked item is.
     expect(cards()).toEqual(['Parked ready', 'Plain task']);
     const reads = api.requests.length;
+    await openFilters(user);
     await user.click(parkedBox());
     expect(window.location.hash).toBe('#/tasks?project=alpha&parked=1&status=ready');
+    // The strip, not the modal of the filters, says why the statuses are disabled.
+    expect(within(filtersDialog()).queryByText('Parked shows every status.')).toBeNull();
+    expect(within(filtersDialog()).queryByRole('group', { name: 'Status' })).toBeNull();
+    await closeFilters(user);
     expect(cards()).toEqual(['Parked ready', 'Parked done']);
     expect(columns()).toContain('done');
     expect(columns()).toContain('parked');
-    // The strip's buttons are disabled, and the strip, not the filter form, says why.
     expect(await statusButton('ready')).toBeDisabled();
     expect(within(await strip()).getByText('Parked shows every status.')).toBeInTheDocument();
-    expect(within(screen.getByRole('form', { name: 'Filters' })).queryByText('Parked shows every status.')).toBeNull();
-    expect(within(screen.getByRole('form', { name: 'Filters' })).queryByRole('group', { name: 'Status' })).toBeNull();
     expect(api.requests.slice(reads).filter((r) => r.path.startsWith('/api/work-items'))).toEqual([]);
-    await user.click(parkedBox());
+    await inFilters(user, () => user.click(parkedBox()));
     expect(window.location.hash).toBe('#/tasks?project=alpha&status=ready');
     expect(cards()).toEqual(['Parked ready', 'Plain task']);
   });
 
-  test('an address with the filter on opens the same view, and the filter counts on the Filters button', async () => {
-    await openParked('#/tasks?project=alpha&parked=1', 'Parked ready');
-    expect(parkedBox()).toBeChecked();
+  test('an address with the filter on opens the same view, and the filter counts on the Filters icon and shows in words', async () => {
+    const { user } = await openParked('#/tasks?project=alpha&parked=1', 'Parked ready');
     expect(cards()).toEqual(['Parked ready', 'Parked done']);
-    expect(screen.getByRole('button', { name: /^Filters/ })).toHaveTextContent(/^Filters \(1\)$/);
+    expect(filtersButton()).toHaveAccessibleName('Filters, 1 set');
+    expect(activeWords()).toEqual(['Parked']);
+    await openFilters(user);
+    expect(parkedBox()).toBeChecked();
   });
 
   test('the custom status `parked` stays a status: its filter shows the item with that status and no marker', async () => {
-    await openParked('#/tasks?project=alpha&status=parked', 'Status only');
-    expect(parkedBox()).not.toBeChecked();
+    const { user } = await openParked('#/tasks?project=alpha&status=parked', 'Status only');
     expect(cards()).toEqual(['Status only']);
+    expect(activeWords()).toEqual([]);
+    await openFilters(user);
+    expect(parkedBox()).not.toBeChecked();
   });
 
   test('the other filters still narrow the parked items', async () => {
@@ -520,15 +675,15 @@ describe('the status strip', () => {
     ['a type filter and "Assigned to me"', '#/tasks?project=alpha&type=task&mine=1', 'Card m3'],
   ])('with %s, the strip has a status for each column, in its order, and each number equals the cards of its column', async (_name, hash, first) => {
     mockApi({ username: 'alice', workItems: MIXED });
-    renderApp(hash);
+    const user = renderApp(hash);
     await screen.findByRole('link', { name: first });
     const rows = await stripRows();
     expect(rows.map((r) => r.name)).toEqual(columns());
     expect(rows.every((r) => r.shown && r.refines === null)).toBe(true);
     expect(await shownCounts()).toEqual(columnCounts());
     expect(rows.reduce((n, r) => n + r.count, 0)).toBe(cards().length);
-    // One control for one thing: the filter form holds no status.
-    expect(within(screen.getByRole('form', { name: 'Filters' })).queryByRole('group', { name: 'Status' })).toBeNull();
+    // One control for one thing: the modal of the filters holds no status.
+    expect((await openFilters(user)).queryByRole('group', { name: 'Status' })).toBeNull();
   });
 
   test('a press hides a column, and a second press shows it again; the choice stands in the address', async () => {
@@ -595,7 +750,7 @@ describe('the status strip', () => {
     await screen.findByRole('link', { name: 'Alpha story' });
     // No strip before both reads have answered: a press would write an address that leaves the own statuses out.
     expect(screen.queryByRole('group', { name: 'Status' })).toBeNull();
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'beta');
+    await inFilters(user, () => choose(user, 'Project', 'beta'));
     await screen.findByRole('link', { name: 'Beta bug' });
     release();
     await vi.waitFor(async () => expect((await stripRows()).map((r) => r.name)).toEqual(TEN));
@@ -613,7 +768,7 @@ describe('the status strip', () => {
     const user = renderApp('#/tasks?project=alpha');
     await screen.findByRole('link', { name: 'Alpha story' });
     expect(await statusButton('ready')).toBeEnabled();
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), 'task');
+    await inFilters(user, () => choose(user, 'Type', 'task'));
     expect(await statusButton('ready')).toBeDisabled();
     expect((await statusButton('ready')).querySelector('[data-field="count"]')).toHaveTextContent(/^1$/);
     expect(within(await strip()).queryByText('Parked shows every status.')).toBeNull();
@@ -696,7 +851,7 @@ describe('R5: a person edits the project\'s statuses on Tasks', () => {
     const { api, user, dialog } = await openEditor();
     await user.click(within(dialog).getByRole('button', { name: 'Close' }));
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'beta');
+    await inFilters(user, () => choose(user, 'Project', 'beta'));
     await screen.findByRole('link', { name: 'Beta bug' });
     await user.click(screen.getByRole('button', { name: 'Edit statuses' }));
     const beta = await screen.findByRole('dialog', { name: 'Statuses of beta' });
@@ -853,7 +1008,7 @@ describe('REQ-01: create a release', () => {
     const { api, user } = await open();
     await user.click(newRelease());
     await user.type(nameField(), 'Spring');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'beta');
+    await inFilters(user, () => choose(user, 'Project', 'beta'));
     await screen.findByRole('link', { name: 'Beta bug' });
     expect(screen.queryByRole('form', { name: 'New release' })).toBeNull();
     await user.click(newRelease());
@@ -864,14 +1019,14 @@ describe('REQ-01: create a release', () => {
     expect(JSON.parse(String(creates(api)[0].body))).toEqual({ project: 'beta', name: 'Autumn' });
   });
 
-  test('REQ-01: the control shows beside the board even with the filters hidden, and not before a project is open', async () => {
+  test('REQ-01: the control shows beside the board with the filters closed, and not before a project is open', async () => {
     mockApi({ username: 'alice', workItems: [] });
     renderApp('#/tasks');
     await screen.findByText('No work items.');
     expect(screen.queryByRole('button', { name: 'New release' })).toBeNull();
     cleanup();
-    const { user } = await open();
-    await user.click(screen.getByRole('button', { name: /^Filters/ }));
+    await open();
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(newRelease()).toBeInTheDocument();
   });
 });
@@ -931,9 +1086,10 @@ describe('the New work item control (Write a Story REQ-04)', () => {
 });
 
 test('each filter list and its label may grow no wider than the view, so a long path stays inside a narrow page', async () => {
-  await open();
+  const { user } = await open();
+  const filters = await openFilters(user);
   for (const name of ['Project', 'Type', 'PRD', 'Feature']) {
-    const list = screen.getByRole('combobox', { name });
+    const list = filters.getByRole('combobox', { name });
     expect(list).toHaveClass('max-w-full');
     expect(list.closest('label')).toHaveClass('min-w-0', 'max-w-full');
   }
@@ -957,10 +1113,11 @@ describe('Decision and Approval Types REQ-13: the task view shows both types', (
   }
 
   test('the Type filter offers decision and approval, and a card names its type', async () => {
-    await gamma();
-    expect(within(screen.getByRole('combobox', { name: 'Type' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['All', 'approval', 'decision', 'story', 'task']);
+    const { user } = await gamma();
     expect(screen.getByRole('link', { name: 'Open decision' }).querySelector('[data-field="type"]')).toHaveTextContent('decision');
     expect(screen.getByRole('link', { name: 'Open approval' }).querySelector('[data-field="type"]')).toHaveTextContent('approval');
+    await openFilters(user);
+    expect(optionsOf('Type')).toEqual(['All', 'approval', 'decision', 'story', 'task']);
   });
 
   test.each([
@@ -970,7 +1127,7 @@ describe('Decision and Approval Types REQ-13: the task view shows both types', (
     ['task', ['Gamma task']],
   ])('filtering for %s finds the open and the closed items of that type, and no others', async (type, names) => {
     const { user } = await gamma();
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Type' }), type);
+    await inFilters(user, () => choose(user, 'Type', type));
     await screen.findByRole('link', { name: names[0] });
     expect(window.location.hash).toContain(`type=${type}`);
     expect(cards().sort()).toEqual(names);

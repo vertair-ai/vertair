@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { FilterPanel } from '../components/FilterPanel';
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { createRelease } from '../platform/releases';
@@ -9,6 +8,7 @@ import { formatRoute, itemHref, type Route } from '../route';
 import { projectsOf, statusOrder } from './counts';
 import { StatusStrip, type StripStatus } from './StatusStrip';
 import { StatusEditor } from './StatusEditor';
+import { TaskFilters, type TaskFilterValues } from './TaskFilters';
 import { Modal } from '../components/ui/Modal';
 import { sidewaysScroll } from '../components/ui/sidewaysScroll';
 import { button } from '../components/WorkItemModal';
@@ -319,8 +319,19 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
     const next = current.includes(status) ? current.filter((s) => s !== status) : columns.filter((s) => s === status || current.includes(s));
     set({ status: next.length === columns.length && columns.every((s) => next.includes(s)) ? undefined : next });
   };
-  // The filters set (BF-094). Project always has a value and does not count; Status is on the strip, not in the form.
-  const setCount = [route.type !== undefined, prd !== undefined, feature !== undefined, route.mine, parkedOnly].filter(Boolean).length;
+  // One filter of the modal changed (R8). Each goes through the rules above: a change of project clears type, PRD and
+  // feature, and `setPrd` drops a feature that the chosen PRD does not have.
+  const change = <K extends keyof TaskFilterValues>(name: K, value: TaskFilterValues[K]) => {
+    if (name === 'project') {
+      if (typeof value === 'string') set({ project: value, type: undefined, prd: undefined, feature: undefined });
+    } else if (name === 'type') set({ type: value as string | undefined });
+    else if (name === 'prd') setPrd((value as string | undefined) ?? '');
+    else if (name === 'feature') set({ feature: value as string | undefined });
+    else if (name === 'mine') set({ mine: value === true });
+    else if (name === 'parked') set({ parked: value === true || undefined });
+  };
+  // "Clear filters" (R9) removes the filters of the modal in one change of the address; the project and the statuses stay.
+  const clear = () => go({ ...route, project, type: undefined, prd: undefined, feature: undefined, mine: false, parked: undefined });
   const ready = projects !== null && project !== undefined;
   // The strip (R1-R4), once the read of the items and the read of the own statuses have each answered or failed: a press before
   // that would write an address that leaves the own statuses out. Each number is that of the column's cards (R2).
@@ -336,76 +347,31 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
 
   return (
     <div className="flex h-full min-h-0 flex-col px-6 py-6">
-      <FilterPanel
-        title="Tasks"
-        count={setCount}
-        ready={ready}
-        note={project}
-        notices={
-          <>
-            {error !== null && (
-              <p role="alert" className="mb-4 rounded-control border border-destructive px-3 py-2 text-destructive">
-                {error}
-              </p>
-            )}
-            {projects !== null && projects.length === 0 && <p className="text-muted-foreground">No work items.</p>}
-          </>
-        }
-      >
-        {projects !== null && project !== undefined && (
-          <>
-            <label className="flex min-w-0 max-w-full flex-col gap-1">
-              Project
-              <select value={project} onChange={(e) => set({ project: e.target.value, type: undefined, prd: undefined, feature: undefined })} className="max-w-full rounded-control border border-border bg-surface-sunken px-2 py-1">
-                {[...new Set([...projects, project])].sort().map((p) => (
-                  <option key={p}>{p}</option>
-                ))}
-              </select>
-            </label>
-            <label className="flex min-w-0 max-w-full flex-col gap-1">
-              Type
-              <select value={route.type ?? ''} onChange={(e) => set({ type: e.target.value === '' ? undefined : e.target.value })} className="max-w-full rounded-control border border-border bg-surface-sunken px-2 py-1">
-                <option value="">All</option>
-                {[...new Set([...types, ...(route.type === undefined ? [] : [route.type])])].sort().map((t) => (
-                  <option key={t}>{t}</option>
-                ))}
-              </select>
-            </label>
-            <label className="flex min-w-0 max-w-full flex-col gap-1">
-              PRD
-              <select value={prd ?? ''} onChange={(e) => setPrd(e.target.value)} className="max-w-full rounded-control border border-border bg-surface-sunken px-2 py-1">
-                <option value="">All</option>
-                {prdChoices.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex min-w-0 max-w-full flex-col gap-1">
-              Feature
-              <select value={feature ?? ''} onChange={(e) => set({ feature: e.target.value === '' ? undefined : e.target.value })} className="max-w-full rounded-control border border-border bg-surface-sunken px-2 py-1">
-                <option value="">All</option>
-                {featureChoices.map((c) => (
-                  <option key={c.value} value={c.value}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={route.mine} onChange={(e) => set({ mine: e.target.checked })} />
-              Assigned to me
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={parkedOnly} onChange={(e) => set({ parked: e.target.checked || undefined })} />
-              <span>
-                Parked{parkedCount !== null && <span className="tabular-nums"> ({parkedCount})</span>}
-              </span>
-            </label>
-          </>
+      {/* The heading, and the filters behind their icon (R7): the modal is closed when the page opens, and while it is closed
+          the strip names the project and each active filter in words (R9). */}
+      <div className="mb-4 flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-2">
+        <h1 className="score-title m-0">Tasks</h1>
+        {ready && (
+          <TaskFilters
+            values={{ project, type: route.type, prd, feature, mine: route.mine, parked: parkedOnly }}
+            choices={{
+              projects: [...new Set([...(projects ?? []), project])].sort(),
+              types: [...new Set([...types, ...(route.type === undefined ? [] : [route.type])])].sort(),
+              prds: prdChoices,
+              features: featureChoices,
+            }}
+            parkedCount={parkedCount}
+            onChange={change}
+            onClear={clear}
+          />
         )}
-      </FilterPanel>
+      </div>
+      {error !== null && (
+        <p role="alert" className="mb-4 rounded-control border border-destructive px-3 py-2 text-destructive">
+          {error}
+        </p>
+      )}
+      {projects !== null && projects.length === 0 && <p className="text-muted-foreground">No work items.</p>}
       {/* The "New PRD" control (New PRD REQ-03): a link to the form, which opens with this project chosen. It does not wait for a
           project, because a project without work items can need its first PRD. Beside it, "New work item" (Write a Story REQ-04)
           links to that form in the same way. */}
