@@ -22,7 +22,7 @@ from django.db import transaction
 from artifacts.events import ARTIFACT_METADATA_CHANGED
 from artifacts.models import (CALLER_PERSON, FEATURE_TYPE, PRD_TYPE, Artifact, ArtifactProjectsChange,
                               MetadataRefused, apply_metadata)
-from library import document_projects
+from library import document_projects, gitrepo
 from tests.artifacts_support import read_events
 from tests.test_library_app_support import committed_lib, lib  # noqa: F401 - fixtures
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
@@ -87,8 +87,9 @@ def history(record: Artifact) -> list:
 def projects_events(env, since: int = 0) -> list:
     """The ids of the records whose ``artifact.metadata_changed`` event names
     ``projects``, among the events after the first ``since`` on the stream."""
-    return [event['artifactId'] for event in read_events(env)[since:]
-            if event.get('eventType') == ARTIFACT_METADATA_CHANGED and 'projects' in event['changed']]
+    payloads = [event['payload'] for event in read_events(env)[since:]]
+    return [payload['artifactId'] for payload in payloads
+            if payload['eventType'] == ARTIFACT_METADATA_CHANGED and 'projects' in payload['changed']]
 
 
 def answer(record: Artifact) -> tuple:
@@ -235,7 +236,9 @@ def test_row4_an_unknown_name_is_refused_with_the_name(library):
 
 
 def test_row4_a_project_not_connected_to_the_repository_is_refused(library):
-    import_repo(library, SHELF, {'x/PRD.md': b'# X\n'})
+    # The import command refuses a second library repository, so the folder is
+    # made here as an older install could have it.
+    (Path(gitrepo.main_root()) / SHELF / '.git').mkdir(parents=True)
     # Two library repositories: a project is connected only to the one of its
     # own name, and none has the name of REPO.
     err = refusal(library.prd, projects=[ONE, TWO])
@@ -277,6 +280,17 @@ def test_row5_a_specification_that_moves_to_a_shared_prd_without_its_project_is_
 
 
 def test_req05_a_specification_that_moves_to_a_shared_prd_with_its_project_keeps_it(library):
+    set_record(library.other, projects=[TWO, ONE])
+    assert apply_metadata(library.one.id, actor='alice', governing_prd=library.other.id) is True
+    assert fresh(library.one).projects == [ONE]
+    assert answer(library.one) == (ONE,)
+
+
+def test_req05_an_old_stored_project_does_not_come_back_when_the_specification_moves(library):
+    """Under a PRD of one project the stored value is not read, so the
+    specification's project is ``ONE`` when it moves."""
+    set_record(library.one, projects=[TWO])
+    assert answer(library.one) == (ONE,)
     set_record(library.other, projects=[TWO, ONE])
     assert apply_metadata(library.one.id, actor='alice', governing_prd=library.other.id) is True
     assert fresh(library.one).projects == [ONE]

@@ -565,7 +565,8 @@ def _judge_projects(artifact: Artifact, *, new_type_name, new_prd, projects, spe
     will_be = _as_it_will_be(artifact, type_name=new_type_name, prd=new_prd, projects=stored)
     present = document_projects.of(will_be, prd=new_prd)
 
-    if projects is not UNSET:
+    named = projects is not UNSET
+    if named:
         projects = list(projects)
         # 1. The present answer: nothing is written and nothing is refused.
         if tuple(projects) == present.names and not present.missing:
@@ -579,14 +580,17 @@ def _judge_projects(artifact: Artifact, *, new_type_name, new_prd, projects, spe
         return writes
 
     if projects is UNSET:
-        if new_type_name == FEATURE_TYPE and present.missing:
+        if new_type_name == FEATURE_TYPE and present.choices and not named:
             # A specification that gets another PRD keeps its project when
-            # the new PRD has it; otherwise the call names one (REQ-05).
-            before = document_projects.of(artifact).names if artifact.document_type_id == FEATURE_TYPE else ()
-            if not (before and before[0] in present.choices):
+            # the new PRD has it; otherwise the call names one (REQ-05). Its
+            # project is the present answer: a stored value that a PRD of
+            # one project left unread does not come back.
+            before = document_projects.of(artifact).names
+            if len(before) != 1 or before[0] not in present.choices:
                 raise MetadataRefused(f'the projects of its {PRD_TYPE}: {", ".join(present.choices)}',
                                       code=ERROR_PROJECT_REQUIRED)
-            writes[artifact] = [before[0]]
+            if stored != list(before):
+                writes[artifact] = list(before)
         return writes
 
     # 2. Only a PRD or a specification in a library repository.
