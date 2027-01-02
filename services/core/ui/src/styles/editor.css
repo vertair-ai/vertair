@@ -48,12 +48,22 @@
 .doc-editor .cm-code-last { border-bottom: 1px solid var(--border); border-radius: 0 0 10px 10px; padding-bottom: 12px; }
 .doc-editor .cm-hidden-line { line-height: 0.4; font-size: 0.4em; }
 
-.doc-editor .cm-bullet { display: inline-block; width: 1.4em; font-size: 1.3em; line-height: 1; color: var(--muted-foreground); }
+/* Lists: every item line is indented by its depth plus the marker box; the first line hangs back by the marker box so
+   wrapped lines align with the item text. Bullet, number and checkbox share the marker box width. */
+.doc-editor { --list-marker: 26px; --list-indent: 28px; }
+.doc-editor .cm-line.cm-li { padding-left: calc(var(--depth) * var(--list-indent) + var(--list-marker)); }
+.doc-editor .cm-line.cm-li-first { text-indent: calc(-1 * var(--list-marker)); }
+.doc-editor .cm-quote.cm-li { padding-left: calc(16px + var(--depth) * var(--list-indent) + var(--list-marker)); }
+.doc-editor .cm-list-box { display: inline-block; min-width: var(--list-marker); text-indent: 0; text-align: right; }
+.doc-editor .cm-bullet { padding-right: 3px; font-size: 1.3em; line-height: 1; color: var(--muted-foreground); }
 .doc-editor .cm-list-number { color: var(--muted-foreground); }
+.doc-editor .cm-task-src { position: absolute; transform: translateX(-100%); text-indent: 0; color: var(--muted-foreground); }
+.doc-editor .cm-task-gap { font-size: 0; }
 .doc-editor .cm-task-done { color: var(--muted-foreground); text-decoration: line-through; }
-/* Task checkbox: 18px, 4px radius, 1.5px primary border; when done, a tick masked in the theme's primary colour. */
+/* Task checkbox: 18px, 4px radius, 1.5px primary border; with its 8px gap it fills the 26px marker box. When done, a tick
+   masked in the theme's primary colour. */
 .doc-editor .cm-task-box {
-  display: inline-block; box-sizing: border-box; width: 18px; height: 18px; margin: 0 8px 0 0; vertical-align: -3px; cursor: pointer;
+  display: inline-block; box-sizing: border-box; width: 18px; height: 18px; margin: 0 8px 0 0; vertical-align: -3px; cursor: pointer; text-indent: 0;
   border: 1.5px solid var(--primary); border-radius: 4px; background: var(--surface) no-repeat center;
 }
 .doc-editor .cm-task-box-checked { position: relative; }

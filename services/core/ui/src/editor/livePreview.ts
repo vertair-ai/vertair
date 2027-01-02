@@ -15,11 +15,14 @@ import { hideThreadBlocks, ThreadMarker } from './threads';
  * checkbox, which toggles `[ ]` / `[x]`.
  */
 
+/** A bullet in the marker box, which has the same width as a number's box and a task box. */
 class Bullet extends WidgetType {
   toDOM() {
     const el = document.createElement('span');
-    el.className = 'cm-bullet';
-    el.textContent = '•';
+    el.className = 'cm-list-box';
+    const dot = el.appendChild(document.createElement('span'));
+    dot.className = 'cm-bullet';
+    dot.textContent = '•';
     return el;
   }
   eq() {
@@ -161,6 +164,8 @@ function build(view: EditorView): Built {
     for (let c = node.firstChild; c; c = c.nextSibling) if (c.name === name && !show) hide(c.from, c.to);
   };
   const insTags: { from: number; to: number; open: boolean }[] = [];
+  // The lines of the list items, by line number: their depth, and whether the line holds the item's marker.
+  const listLines = new Map<number, { depth: number; first: boolean }>();
 
   syntaxTree(state).iterate({
     from,
@@ -277,6 +282,35 @@ function build(view: EditorView): Built {
         case 'CodeBlock':
           lineClass(n.from, n.to, 'cm-codeblock');
           return false;
+        case 'ListItem': {
+          let depth = 0;
+          for (let p = n.node.parent; p; p = p.parent) if (p.name === 'ListItem') depth++;
+          const head = doc.lineAt(n.from);
+          const at = n.node.getChild('ListMark')?.from ?? n.from;
+          const lead = doc.sliceString(head.from, at);
+          // In a quote the lead starts with the quote's marks, which the quote hides itself (`>` and one space).
+          const quote = /^(?:[ \t]*>[ \t]?)*/.exec(lead)?.[0].length ?? 0;
+          const indent = lead.slice(quote);
+          // An indented top-level item (Tab on the first item of a list) still shows one step in.
+          if (depth === 0 && /^[ \t]+$/.test(indent)) depth = 1;
+          // The padding stands for the indent of the source.
+          if (/^[ \t]*$/.test(indent)) hide(head.from + quote, at);
+          const numbers = new Set<number>([head.number]);
+          for (let c = n.node.firstChild; c; c = c.nextSibling) {
+            if (c.name !== 'Paragraph' && c.name !== 'Task') continue;
+            for (let no = doc.lineAt(c.from).number; no <= doc.lineAt(c.to).number; no++) numbers.add(no);
+          }
+          for (const no of numbers) {
+            const l = doc.line(no);
+            if (l.to < from || l.from > to) continue;
+            listLines.set(no, { depth, first: no === head.number });
+            if (no === head.number) continue;
+            // Continuation lines are indented in the source; the padding replaces that. In a quote, after its marks.
+            const q = /^(?:[ \t]*>[ \t]?)*/.exec(l.text)?.[0].length ?? 0;
+            hide(l.from + q, l.from + q + (/^[ \t]*/.exec(l.text.slice(q))?.[0].length ?? 0));
+          }
+          return;
+        }
         case 'ListMark': {
           const item = n.node.parent;
           const task = item?.getChild('Task');
@@ -284,20 +318,43 @@ function build(view: EditorView): Built {
           const near = touches(l.from, l.to);
           const bullet = /^[-*+]$/.test(doc.sliceString(n.from, n.to));
           if (task) {
-            if (!near) hide(n.from, Math.min(task.from, n.to + 1));
-          } else if (bullet && !near) hide(n.from, n.to, BULLET);
-          else if (!bullet) out.push(mark('cm-list-number').range(n.from, n.to));
+            const end = Math.min(task.from, n.to + 1);
+            if (!near) hide(n.from, end);
+            // Shown source takes no width, so the checkbox keeps the marker box and the text stays aligned.
+            else out.push(mark('cm-task-src').range(n.from, end));
+          } else {
+            // Marker and its space share one box, so bullets and numbers have the same width and gap.
+            const gap = /[ \t]/.test(doc.sliceString(n.to, n.to + 1)) ? 1 : 0;
+            // The bullet widget stands for the marker and its space and is the box itself.
+            if (bullet && !near) hide(n.from, n.to + gap, BULLET);
+            else out.push(mark(bullet ? 'cm-list-box' : 'cm-list-box cm-list-number').range(n.from, n.to + gap));
+          }
           return;
         }
         case 'TaskMarker': {
           const checked = doc.sliceString(n.from, n.to) !== '[ ]';
           hide(n.from, n.to, Decoration.replace({ widget: new Checkbox(checked) }));
+          // The box and its 8px gap fill the marker box, so the space after `[ ]` is drawn with no width: the task's text then
+          // begins at the same edge as a bullet's or a number's. The space stays in the text.
+          if (/[ \t]/.test(doc.sliceString(n.to, n.to + 1))) out.push(mark('cm-task-gap').range(n.to, n.to + 1));
           if (checked && n.node.parent) out.push(mark('cm-task-done').range(n.to, n.node.parent.to));
           return;
         }
       }
     },
   });
+
+  // An empty line directly under an item's text is where a lazy continuation would start: it gets the item's padding too,
+  // so the caret is drawn at the text column the first typed character will use. A blank line between does not count.
+  const itemEmpty = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]*(?:\[[ xX]\][ \t]*)?$/;
+  for (const [no, info] of Array.from(listLines)) {
+    if (no >= doc.lines || listLines.has(no + 1)) continue;
+    const next = doc.line(no + 1);
+    if (next.length === 0 && !itemEmpty.test(doc.line(no).text)) listLines.set(no + 1, { depth: info.depth, first: false });
+  }
+  for (const [no, { depth, first }] of listLines) {
+    out.push(Decoration.line({ class: first ? 'cm-li cm-li-first' : 'cm-li', attributes: { style: `--depth: ${depth}` } }).range(doc.line(no).from));
+  }
 
   // `<ins>…</ins>` pairs are underlined.
   const open: { from: number; to: number }[] = [];
