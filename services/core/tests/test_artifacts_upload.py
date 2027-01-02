@@ -88,6 +88,9 @@ def test_no_record_field_is_derived_from_content(artifact_env):
         'governing_prd', 'governed_specifications', 'governing_prd_changes',
         # Shared Library REQ-03: the projects of a document, and their history.
         'projects', 'projects_changes',
+        # Facts about a Document REQ-02: the Document ID, the target version,
+        # and their history.
+        'document_identifier', 'target_version', 'fact_changes',
     }
     for artifact in (first, second):
         assert artifact.document_type is None

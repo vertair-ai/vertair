@@ -70,8 +70,10 @@ def artifact_metadata(artifact: Artifact) -> dict:
     REQ-08): type, status with its history, the latest-commit field, the
     supersession links in both directions, and the governing PRD with its
     history (Governing PRD Link REQ-07), and the stored projects with
-    their history (Shared Library REQ-03). A link carries the id of the link
-    record it was read from, so a consumer can cite it (REQ-07)."""
+    their history (Shared Library REQ-03), and the Document ID and target
+    version with their history (Facts about a Document REQ-02). A link
+    carries the id of the link record it was read from, so a consumer can
+    cite it (REQ-07)."""
     return {
         'documentType': artifact.document_type_id,
         'status': artifact.status,
@@ -96,5 +98,14 @@ def artifact_metadata(artifact: Artifact) -> dict:
             {'previous': list(c.previous_projects), 'new': list(c.new_projects), 'actor': c.actor,
              'changedAt': c.changed_at.isoformat()}
             for c in artifact.projects_changes.order_by('id')
+        ],
+        # Facts about a Document REQ-02: an unset fact, and an empty value in
+        # the history, is ``null``.
+        'documentIdentifier': artifact.document_identifier or None,
+        'targetVersion': artifact.target_version or None,
+        'factHistory': [
+            {'fact': c.fact, 'previousValue': c.previous_value or None, 'newValue': c.new_value or None,
+             'actor': c.actor, 'changedAt': c.changed_at.isoformat()}
+            for c in artifact.fact_changes.order_by('id')
         ],
     }

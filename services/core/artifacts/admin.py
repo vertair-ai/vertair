@@ -231,7 +231,7 @@ class ArtifactAdmin(admin.ModelAdmin):
             # the save writes every column. So the ones the form does not edit
             # are read again too: a call the lock waited for may have set them.
             obj.refresh_from_db(fields=['document_type', 'governing_prd', 'status', 'latest_commit', 'uploaded_by',
-                                        'updated_at', 'projects'])
+                                        'updated_at', 'projects', 'document_identifier', 'target_version'])
 
         if file_uploaded:
             obj.uploaded_by = _actor(request)
