@@ -112,6 +112,7 @@ test('each row of REQ-02 gives its line, word for word, after the first line', (
     ['{"suites": [', `vertair-test-suites.json: (root): the file is not valid JSON (${readerMessage}).`],
     ['[]', 'vertair-test-suites.json: (root): must be an object.'],
     [{ suites: [minimalSuite()], extra: 1 }, 'vertair-test-suites.json: extra: is not a known field.'],
+    [{ suites: [minimalSuite()], constructor: 1 }, 'vertair-test-suites.json: constructor: is not a known field.'],
     [{ shared: [] }, 'vertair-test-suites.json: suites: is required.'],
     [{ suites: [minimalSuite({ image: 5 })] }, 'vertair-test-suites.json: suites[0].image: must be a string.'],
     [{ suites: [minimalSuite({ timeoutMinutes: 1.5 })] }, 'vertair-test-suites.json: suites[0].timeoutMinutes: must be a whole number.'],
@@ -144,7 +145,7 @@ test('each row of REQ-02 gives its line, word for word, after the first line', (
 
 test('the names of environment may hold lowercase letters, and a wrong form gives the setting reason', () => {
   const ok = parseDeclaration(JSON.stringify({
-    suites: [minimalSuite({ services: [minimalService({ environment: { pg_user: 'x', VERTAIR_X: 'y' } })] })],
+    suites: [minimalSuite({ services: [minimalService({ environment: { pg_user: 'x', VERTAIR_X: 'y', EMPTY: '' } })] })],
   }));
   assert.equal(ok.ok, true);
   assert.deepEqual(lines({ suites: [minimalSuite({ services: [minimalService({ environment: { '1x': 'y' } })] })] }).slice(1), [

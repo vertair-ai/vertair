@@ -96,7 +96,7 @@ function checkObject(value, field, spec, ctx) {
   let ok = true;
   for (const key of Object.keys(value)) {
     const f = at(field, key);
-    const s = spec[key];
+    const s = Object.hasOwn(spec, key) ? spec[key] : null;
     if (!s) {
       ctx.add(f, 'is not a known field');
       ok = false;
@@ -120,7 +120,7 @@ function checkObject(value, field, spec, ctx) {
     if (ctx.errors.length !== before) ok = false;
   }
   for (const [key, s] of Object.entries(spec)) {
-    if (key in value) continue;
+    if (Object.hasOwn(value, key)) continue;
     if (s.required) {
       ctx.add(at(field, key), 'is required');
       ok = false;
@@ -188,7 +188,8 @@ function environment(v, field, ctx) {
     // here too, although these names may also hold lowercase letters.
     let reason = charCount(key) < 1 || charCount(key) > 64 ? 'must be 1 to 64 characters' : null;
     if (!reason && !ENV_NAME_FORM.test(key)) reason = REASON.setting;
-    if (!reason) reason = str(1000)(v[key]);
+    // A value may be empty: the table limits only its length.
+    if (!reason && v[key] !== '') reason = str(1000)(v[key]);
     if (reason) {
       ctx.add(f, reason);
       ok = false;
