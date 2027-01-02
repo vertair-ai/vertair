@@ -14,7 +14,7 @@
 import type { ChangeSpec, EditorState } from '@codemirror/state'
 import type { CommentMarker } from '../types'
 import { appendThreadBlock, formatCommentMarker, parseCommentMarkers } from '../markers'
-import { safeMarkerPosition } from '../positions'
+import { markerLeadIn, safeMarkerPosition } from '../positions'
 
 export function commentThreadCreationChanges (
   state: EditorState,
@@ -25,9 +25,10 @@ export function commentThreadCreationChanges (
   const doc = state.sliceDoc()
   const markerPosition = safeCommentMarkerPosition(state, position)
   const markerLine = state.doc.lineAt(markerPosition)
+  const leadIn = markerLeadIn(doc, markerPosition)
   const markerInsert = markerPosition === markerLine.from && markerLine.length === 0
-    ? `${marker}\n`
-    : marker
+    ? `${leadIn}${marker}\n`
+    : leadIn + marker
 
   return markerPosition === state.doc.length
     ? { from: markerPosition, insert: markerInsert + appendThreadBlock(doc + markerInsert, block) }
@@ -44,9 +45,10 @@ export function provisionalCommentMarkerChange (
 ): { from: number, insert: string } {
   const markerPosition = safeCommentMarkerPosition(state, position)
   const markerLine = state.doc.lineAt(markerPosition)
+  const leadIn = markerLeadIn(state.sliceDoc(), markerPosition)
   const insert = markerPosition === markerLine.from && markerLine.length === 0
-    ? `${marker}\n`
-    : marker
+    ? `${leadIn}${marker}\n`
+    : leadIn + marker
 
   return { from: markerPosition, insert }
 }

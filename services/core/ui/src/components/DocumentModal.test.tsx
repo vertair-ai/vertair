@@ -325,3 +325,23 @@ describe('the whole path (REQ-12, Acceptance)', () => {
     expect(api.requests.filter((r) => r.path.includes('/django-admin/'))).toEqual([]);
   });
 });
+
+describe('the title of the window and comment markers (REQ-13)', () => {
+  const ID = 'c20260910143022a3f9c1';
+  const opened = async (text: string, name: string) => {
+    setup('#/features?doc=prd-ui', { files: { ...FILES, [SEEDED_PRD.ui]: text } });
+    return docDialog(name);
+  };
+
+  it('names the window by a heading with a marker without the marker', async () => {
+    await opened(`# Work in the UI [💬](#md-thread-${ID})\n\nBody.\n`, 'Work in the UI');
+  });
+
+  it('drops a resolved marker, one with a tab in front and one before closing hashes', async () => {
+    await opened(`# Work in the UI\t[✅](#md-thread-${ID}) #\n\nBody.\n`, 'Work in the UI');
+  });
+
+  it('names the window by a heading with bold text as before', async () => {
+    await opened('# Work in **the** UI\n\nBody.\n', 'Work in **the** UI');
+  });
+});
