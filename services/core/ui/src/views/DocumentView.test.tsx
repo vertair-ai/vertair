@@ -1047,3 +1047,62 @@ describe('the facts in Vertair and the open approval requests (Facts about a Doc
     expect(within(panel()).getByLabelText('Target version')).toHaveValue('v12');
   });
 });
+
+/** The projects saved with the status route (Shared Library REQ-05). The library here has a name of its own in the names. */
+describe('the projects of the open document', () => {
+  const shared = (s: Partial<DocumentStatus> = {}) =>
+    status({ documentType: 'Major-version PRD', severalProjects: true, projects: ['alpha', 'beta'], projectMissing: false, projectChoices: ['alpha', 'beta'], projectsHistory: [], ...s });
+  const panel = () => screen.getByRole('region', { name: 'Facts in Vertair' });
+  const projects = () => panel().querySelector('[data-field="projects"]');
+  const posts = (api: ReturnType<typeof mockApi>, answer: (body: Record<string, unknown>) => { status: number; body: object }) => {
+    const bodies: Record<string, unknown>[] = [];
+    let listings = 0;
+    api.on((req) => {
+      if (req.method === 'GET' && req.path === '/api/documents') listings += 1;
+      if (req.method === 'POST' && /^\/api\/documents\/[^/]+\/status$/.test(req.path)) {
+        const body = JSON.parse(String(req.body)) as Record<string, unknown>;
+        bodies.push(body);
+        return answer(body);
+      }
+      return undefined;
+    });
+    return { bodies, listings: () => listings };
+  };
+
+  test('exchanging the first project sends only the projects and shows the new answer, and the listing is read again', async () => {
+    const { user, api } = await openDocument('Body\n', { files: { [REF]: { bytes: enc('Body\n'), id: 'd1', status: shared() } } });
+    await vi.waitFor(() => expect(projects()).toHaveTextContent(/^alpha, beta$/));
+    const sent = posts(api, (body) => ({ status: 200, body: shared({ projects: body.projects as string[] }) }));
+    await user.click(within(panel()).getByRole('button', { name: 'Change projects' }));
+    await user.click(within(panel()).getByRole('button', { name: 'Make beta first' }));
+    await user.click(within(panel()).getByRole('button', { name: 'Save projects' }));
+    await vi.waitFor(() => expect(projects()).toHaveTextContent(/^beta, alpha$/));
+    expect(sent.bodies).toEqual([{ projects: ['beta', 'alpha'] }]);
+    await vi.waitFor(() => expect(sent.listings()).toBeGreaterThan(0));
+    expect(within(panel()).queryByRole('button', { name: 'Save projects' })).toBeNull();
+    expect(within(panel()).queryByRole('alert')).toBeNull();
+  });
+
+  test('a refusal PROJECT_IN_USE shows Core\'s message in the panel and keeps the choice and the projects', async () => {
+    const { user, api } = await openDocument('Body\n', { files: { [REF]: { bytes: enc('Body\n'), id: 'd1', status: shared() } } });
+    await vi.waitFor(() => expect(projects()).toHaveTextContent(/^alpha, beta$/));
+    const message = 'beta is in use by the specifications "Search", "Export".';
+    const sent = posts(api, () => ({ status: 409, body: { error: 'PROJECT_IN_USE', message } }));
+    await user.click(within(panel()).getByRole('button', { name: 'Change projects' }));
+    await user.click(within(panel()).getByRole('checkbox', { name: 'beta' }));
+    await user.click(within(panel()).getByRole('button', { name: 'Save projects' }));
+    expect(await within(panel()).findByRole('alert')).toHaveTextContent(message);
+    expect(sent.bodies).toEqual([{ projects: ['alpha'] }]);
+    expect(within(panel()).getByRole('checkbox', { name: 'alpha' })).toBeChecked();
+    expect(within(panel()).getByRole('checkbox', { name: 'beta' })).not.toBeChecked();
+    expect(projects()).toHaveTextContent(/^alpha, beta$/);
+  });
+
+  test('with one project the open document shows no project and no control', async () => {
+    await openDocument('Body\n', { files: { [REF]: { bytes: enc('Body\n'), id: 'd1', status: shared({ severalProjects: false, projects: ['alpha'], projectChoices: ['alpha'] }) } } });
+    await vi.waitFor(() => expect(panel().querySelector('[data-field="status"]')).toHaveTextContent('Draft'));
+    expect(projects()).toBeNull();
+    expect(within(panel()).queryByRole('button', { name: 'Change projects' })).toBeNull();
+    expect(panel().textContent).not.toMatch(/alpha|project/i);
+  });
+});

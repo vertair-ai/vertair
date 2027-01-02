@@ -575,6 +575,38 @@ export function DocumentView({
     [opened],
   );
 
+  /**
+   * Saves the projects of the open document with the status route (Shared Library REQ-05) and shows Core's answer; true when
+   * Core took them. A refusal, such as `PROJECT_IN_USE`, shows where a refused status does, and the panel keeps the choice.
+   * The library's row shows the projects, so the listing is read again.
+   */
+  const saveProjects = useCallback(
+    async (projects: string[]): Promise<boolean> => {
+      if (opened?.id == null) return false;
+      const id = opened.id;
+      setStatusBusy(true);
+      setStatusRefusal(null);
+      let next: DocumentStatus;
+      try {
+        next = await setDocumentStatus(id, undefined, projects);
+      } catch (e) {
+        if (!(e instanceof GateError)) setStatusRefusal(refusalText(e));
+        return false;
+      } finally {
+        setStatusBusy(false);
+      }
+      if (openedId.current === id) {
+        // The answer of a write has no content hint; the text did not change, so the hint read before stays.
+        const merged = (prev: DocumentStatus | null) => (next.contentHint === undefined && prev?.contentHint !== undefined ? { ...next, contentHint: prev.contentHint } : next);
+        setStatus(merged);
+        setFactsStatus(merged);
+      }
+      await refreshListing();
+      return true;
+    },
+    [opened, refreshListing],
+  );
+
   const merge = useCallback(
     async (repo: string) => {
       setMerges((m) => ({ ...m, [repo]: { busy: true, outcome: null } }));
@@ -816,6 +848,7 @@ export function DocumentView({
             factsBusy={factsBusy}
             factsRefusal={factsRefusal}
             onSaveFacts={saveFacts}
+            onSaveProjects={saveProjects}
           />
         )}
         {opened !== null && opened.id !== null && (factsStatus?.openApprovals?.length ?? 0) > 0 && (

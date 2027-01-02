@@ -163,3 +163,172 @@ describe('the section "Facts in Vertair" on its own (Facts about a Document REQ-
     expect(panel().querySelector('dl')).toBeNull();
   });
 });
+
+/** The projects beside the type and the status (Shared Library REQ-05, REQ-15). Each library here has a name of its own. */
+describe('the projects of the document', () => {
+  const prd = (s: Partial<DocumentStatus> = {}) =>
+    status({ documentType: 'Major-version PRD', severalProjects: true, projects: ['alpha', 'beta'], projectMissing: false, projectChoices: ['alpha', 'beta', 'gamma'], projectsHistory: [], ...s });
+  const spec = (s: Partial<DocumentStatus> = {}) =>
+    status({ documentType: 'Feature Specification', severalProjects: true, projects: ['alpha'], projectMissing: false, projectChoices: ['alpha', 'beta'], projectsHistory: [], ...s });
+  const shown = () => panel().querySelector('[data-field="projects"]');
+  const show = (s: DocumentStatus, onSaveProjects?: (p: string[]) => Promise<boolean>, refusal: string | null = null) =>
+    render(<StatusPanel status={s} refusal={refusal} busy={false} onSet={() => undefined} facts={s} onSaveProjects={onSaveProjects} />);
+  const choiceNames = () => within(panel()).getAllByRole('checkbox').map((c) => [c.closest('label')!.textContent, (c as HTMLInputElement).checked]);
+
+  test('a PRD shows its projects, the first first, beside the status', () => {
+    show(prd(), vi.fn());
+    expect(within(panel()).getByText(/^Projects:/)).toBeInTheDocument();
+    expect(shown()).toHaveTextContent(/^alpha, beta$/);
+  });
+
+  test('a PRD the person can change offers every choice, the chosen in their order, and marks the first', async () => {
+    const user = userEvent.setup();
+    show(prd(), vi.fn());
+    await user.click(within(panel()).getByRole('button', { name: 'Change projects' }));
+    expect(choiceNames()).toEqual([
+      ['alpha', true],
+      ['beta', true],
+      ['gamma', false],
+    ]);
+    const first = within(panel()).getByText('(first)');
+    expect(first.closest('li')).toHaveTextContent(/^alpha/);
+    expect(within(panel()).queryByRole('button', { name: 'Make alpha first' })).toBeNull();
+    expect(within(panel()).getByRole('button', { name: 'Make beta first' })).toBeInTheDocument();
+  });
+
+  test('exchanging the first project saves the list in its new order', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(() => Promise.resolve(true));
+    show(prd(), onSave);
+    await user.click(within(panel()).getByRole('button', { name: 'Change projects' }));
+    const save = within(panel()).getByRole('button', { name: 'Save projects' });
+    expect(save).toBeDisabled();
+    await user.click(within(panel()).getByRole('button', { name: 'Make beta first' }));
+    expect(choiceNames().map(([n]) => n)).toEqual(['beta', 'alpha', 'gamma']);
+    await user.click(save);
+    expect(onSave).toHaveBeenCalledWith(['beta', 'alpha']);
+    // Core took it: the form closes.
+    await vi.waitFor(() => expect(within(panel()).queryByRole('button', { name: 'Save projects' })).toBeNull());
+  });
+
+  test('a project is added at the end and removed by its box; an empty list cannot be saved', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(() => Promise.resolve(true));
+    show(prd(), onSave);
+    await user.click(within(panel()).getByRole('button', { name: 'Change projects' }));
+    await user.click(within(panel()).getByRole('checkbox', { name: 'gamma' }));
+    await user.click(within(panel()).getByRole('checkbox', { name: 'alpha' }));
+    expect(choiceNames()).toEqual([
+      ['beta', true],
+      ['gamma', true],
+      ['alpha', false],
+    ]);
+    await user.click(within(panel()).getByRole('checkbox', { name: 'beta' }));
+    await user.click(within(panel()).getByRole('checkbox', { name: 'gamma' }));
+    expect(within(panel()).getByRole('button', { name: 'Save projects' })).toBeDisabled();
+    await user.click(within(panel()).getByRole('checkbox', { name: 'alpha' }));
+    await user.click(within(panel()).getByRole('button', { name: 'Save projects' }));
+    expect(onSave).toHaveBeenCalledWith(['alpha']);
+  });
+
+  test('a specification of a shared PRD shows one project and offers one choice of the PRD\'s projects', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(() => Promise.resolve(true));
+    show(spec(), onSave);
+    expect(within(panel()).getByText(/^Project:/)).toBeInTheDocument();
+    expect(shown()).toHaveTextContent(/^alpha$/);
+    await user.click(within(panel()).getByRole('button', { name: 'Change projects' }));
+    expect(within(panel()).queryAllByRole('checkbox')).toHaveLength(0);
+    const select = within(panel()).getByRole('combobox', { name: 'Project' });
+    expect([...(select as HTMLSelectElement).options].map((o) => o.value)).toEqual(['alpha', 'beta']);
+    await user.selectOptions(select, 'beta');
+    await user.click(within(panel()).getByRole('button', { name: 'Save projects' }));
+    expect(onSave).toHaveBeenCalledWith(['beta']);
+  });
+
+  test('a specification without a project of its PRD shows "project missing", and a choice must be made to save', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn(() => Promise.resolve(true));
+    show(spec({ projects: [], projectMissing: true }), onSave);
+    expect(shown()).toHaveTextContent(/^project missing$/);
+    await user.click(within(panel()).getByRole('button', { name: 'Change projects' }));
+    expect(within(panel()).getByRole('button', { name: 'Save projects' })).toBeDisabled();
+    await user.selectOptions(within(panel()).getByRole('combobox', { name: 'Project' }), 'alpha');
+    await user.click(within(panel()).getByRole('button', { name: 'Save projects' }));
+    expect(onSave).toHaveBeenCalledWith(['alpha']);
+  });
+
+  test('with projectChoices null the names show without a control', () => {
+    show(spec({ projectChoices: null }), vi.fn());
+    expect(shown()).toHaveTextContent(/^alpha$/);
+    expect(within(panel()).queryByRole('button', { name: 'Change projects' })).toBeNull();
+  });
+
+  test('a person without the right sees the names without a control', () => {
+    show(prd());
+    expect(shown()).toHaveTextContent(/^alpha, beta$/);
+    expect(within(panel()).queryByRole('button', { name: 'Change projects' })).toBeNull();
+  });
+
+  test('a refusal shows Core\'s message in the panel and keeps the person\'s choice', async () => {
+    const user = userEvent.setup();
+    const message = 'beta is in use by the specification "Search".';
+    const onSave = vi.fn(() => Promise.resolve(false));
+    const { rerender } = show(prd(), onSave);
+    await user.click(within(panel()).getByRole('button', { name: 'Change projects' }));
+    await user.click(within(panel()).getByRole('checkbox', { name: 'beta' }));
+    await user.click(within(panel()).getByRole('button', { name: 'Save projects' }));
+    expect(onSave).toHaveBeenCalledWith(['alpha']);
+    rerender(<StatusPanel status={prd()} refusal={message} busy={false} onSet={() => undefined} facts={prd()} onSaveProjects={onSave} />);
+    expect(within(panel()).getByRole('alert')).toHaveTextContent(message);
+    expect(choiceNames()).toEqual([
+      ['alpha', true],
+      ['beta', false],
+      ['gamma', false],
+    ]);
+    expect(shown()).toHaveTextContent(/^alpha, beta$/);
+  });
+
+  test('a document without a project shows none', () => {
+    show(status({ documentType: 'Decision', severalProjects: true, projects: [], projectMissing: false, projectChoices: null }), vi.fn());
+    expect(shown()).toBeNull();
+    expect(within(panel()).queryByText(/Project/)).toBeNull();
+  });
+
+  test('the names are plain text', async () => {
+    const user = userEvent.setup();
+    const name = '<b>bold</b>';
+    show(prd({ projects: [name], projectChoices: [name, 'beta'] }), vi.fn());
+    expect(shown()).toHaveTextContent(name);
+    expect(panel().querySelector('b')).toBeNull();
+    await user.click(within(panel()).getByRole('button', { name: 'Change projects' }));
+    expect(within(panel()).getByRole('checkbox', { name })).toBeChecked();
+    expect(panel().querySelector('b')).toBeNull();
+  });
+
+  test('the history names each change of the projects', async () => {
+    const user = userEvent.setup();
+    show(prd({ projectsHistory: [{ previous: ['alpha'], new: ['alpha', 'beta'], actor: 'dana', changedAt: '2027-01-01T14:00:00Z' }] }), vi.fn());
+    await user.click(within(panel()).getByRole('button', { name: 'History' }));
+    const lines = within(within(panel()).getByRole('list', { name: 'Status history' })).getAllByRole('listitem').map((l) => l.textContent);
+    expect(lines).toEqual([`Projects: alpha, beta — by dana, ${new Date('2027-01-01T14:00:00Z').toLocaleString()}, previously alpha`]);
+  });
+
+  test('with one project the panel shows exactly what it shows without the keys', async () => {
+    const user = userEvent.setup();
+    const older = status({ projectsHistory: undefined });
+    const one = prd({ severalProjects: false, projects: ['alpha'], projectChoices: ['alpha'], projectsHistory: [{ previous: [], new: ['alpha'], actor: 'dana', changedAt: '2027-01-01T14:00:00Z' }] });
+    const text = async (s: DocumentStatus) => {
+      const { unmount } = show(s, vi.fn());
+      await user.click(within(panel()).getByRole('button', { name: 'History' }));
+      const t = panel().textContent;
+      const controls = within(panel()).queryAllByRole('button').length + within(panel()).queryAllByRole('checkbox').length;
+      unmount();
+      return { t, controls };
+    };
+    const before = await text(older);
+    const after = await text(one);
+    expect(after).toEqual(before);
+    expect(after.t).not.toMatch(/alpha|project/i);
+  });
+});

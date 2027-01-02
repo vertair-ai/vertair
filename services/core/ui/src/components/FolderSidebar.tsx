@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useState } from 'react';
 import { ChevronRight, File, Folder, FolderOpen } from 'lucide-react';
-import type { Listing, TreeEntry } from '../platform/library';
+import { PROJECT_MISSING, type Listing, type TreeEntry } from '../platform/library';
 import { CHAT_SPACE } from '../chat/space';
 
 /** The row of the open document: the sunken surface, a 2px bar in the main colour (an inset shadow, so the row keeps its width) and a stronger weight. A row under the pointer only changes its surface. */
@@ -33,6 +33,8 @@ interface TreeState {
   expanded: Set<string>;
   selected: string | null;
   currentRef: string | null;
+  /** The listing's `severalProjects`: only then does a row show its projects (Shared Library REQ-05, REQ-15). */
+  severalProjects: boolean;
   toggle: (key: string) => void;
   onOpenFile: (ref: string) => void;
 }
@@ -62,6 +64,9 @@ const Row = memo(function Row({ repo, entry, path, depth, state }: { repo: strin
     );
   }
   const current = entry.ref === state.currentRef;
+  // Core sends `projects` on a PRD's and a Feature Specification's row only; the names are plain text.
+  const projects =
+    !state.severalProjects || entry.projects === undefined ? null : entry.projectMissing === true ? PROJECT_MISSING : entry.projects.length === 0 ? null : entry.projects.join(', ');
   return (
     <li>
       <button
@@ -74,6 +79,11 @@ const Row = memo(function Row({ repo, entry, path, depth, state }: { repo: strin
       >
         <File size={12} aria-hidden className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+        {projects !== null && (
+          <span data-projects title={projects} className="min-w-0 max-w-[40%] shrink truncate text-[11px] text-muted-foreground">
+            {projects}
+          </span>
+        )}
         {entry.id !== null && (
           <span data-status className="score-label shrink-0 pr-1 text-[10px] uppercase text-muted-foreground">
             {entry.status ?? 'No status'}
@@ -153,7 +163,7 @@ export function FolderSidebar({ listing, currentRef, onOpenFile }: { listing: Li
     const keys = parts.map((_, i) => keyOf(m[1], parts.slice(0, i + 1).join('/')));
     setExpanded((prev) => (keys.every((k) => prev.has(k)) ? prev : new Set([...prev, ...keys])));
   }, [currentRef]);
-  const state: TreeState = { expanded, selected, currentRef, toggle, onOpenFile };
+  const state: TreeState = { expanded, selected, currentRef, severalProjects: listing.severalProjects === true, toggle, onOpenFile };
 
   return (
     // The tree ends with the space under the Chat button, which the tray of a phone reaches (REQ-01).

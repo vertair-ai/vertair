@@ -19,6 +19,10 @@ export type TreeEntry =
       /** Only on a registered document (REQ-05). */
       documentType?: string | null;
       status?: string | null;
+      /** Only on a PRD or a Feature Specification (Shared Library REQ-05): the names of its projects, the first first. */
+      projects?: string[];
+      /** True when a specification of a shared PRD has no stored project that the PRD has. */
+      projectMissing?: boolean;
     };
 
 export interface RepoListing {
@@ -37,11 +41,21 @@ export interface OtherArtifact {
 export interface Listing {
   git: RepoListing[];
   artifacts: OtherArtifact[];
+  /** True when more than one project is registered (Shared Library REQ-05); an older Core does not send it. */
+  severalProjects?: boolean;
 }
 
 export interface StatusChange {
   previousStatus: string | null;
   newStatus: string | null;
+  actor: string;
+  changedAt: string;
+}
+
+/** One change of a document's stored projects (Shared Library REQ-05). */
+export interface ProjectsChange {
+  previous: string[];
+  new: string[];
   actor: string;
   changedAt: string;
 }
@@ -101,6 +115,17 @@ export interface DocumentStatus {
   openApprovals?: OpenApproval[];
   /** Null without a governing PRD. */
   governingPrdDocument?: GoverningPrdDocument | null;
+  // The projects (Shared Library REQ-05), also optional for an older Core.
+  /** True when more than one project is registered. */
+  severalProjects?: boolean;
+  /** The names of the document's projects, the first first; empty for a document that has none. */
+  projects?: string[];
+  /** True when a specification of a shared PRD has no stored project that the PRD has. */
+  projectMissing?: boolean;
+  /** What a person may choose: for a PRD the projects it can have, for a specification of a shared PRD the PRD's projects in
+   * their order. Null means that nobody can change the value. */
+  projectChoices?: string[] | null;
+  projectsHistory?: ProjectsChange[];
 }
 
 /** The facts `setFacts` writes. A key left out stays as it is; null or an empty text clears the fact. */
@@ -132,6 +157,12 @@ export type MergeResult =
 
 /** The statuses Core lets a person set (`SETTABLE_BY_CALLER`, REQ-10). */
 export const PERSON_STATUSES = ['Draft', 'WIP', 'Ready for Audit'] as const;
+
+/** The name of the document type of a PRD, as Core sends it. */
+export const PRD_TYPE = 'Major-version PRD';
+
+/** The words that stand where a missing project's name would be (Shared Library REQ-05). */
+export const PROJECT_MISSING = 'project missing';
 
 /** The ladder, in its order (`STATUS_VALUES`, REQ-06). */
 export const LADDER = ['Draft', 'WIP', 'Ready for Audit', 'Audited', 'In Progress', 'Delivered'] as const;
@@ -170,9 +201,16 @@ export function readStatus(id: string): Promise<DocumentStatus> {
   return getJson<DocumentStatus>(`/api/documents/${encodeURIComponent(id)}/status`);
 }
 
-/** Sets a status as the session's person; rejects with Core's refusal (ApiError) when Core refuses. */
-export function setStatus(id: string, status: string): Promise<DocumentStatus> {
-  return postJson<DocumentStatus>(`/api/documents/${encodeURIComponent(id)}/status`, { status });
+/**
+ * Sets a status, the projects or both as the session's person, and resolves the whole status answer; rejects with Core's
+ * refusal (ApiError, whose message is Core's text) when Core refuses, such as a 409 `PROJECT_IN_USE`. A status left undefined
+ * is not sent, which Core allows when `projects` is given (Shared Library REQ-05).
+ */
+export function setStatus(id: string, status: string | undefined, projects?: readonly string[]): Promise<DocumentStatus> {
+  const body: { status?: string; projects?: string[] } = {};
+  if (status !== undefined) body.status = status;
+  if (projects !== undefined) body.projects = [...projects];
+  return postJson<DocumentStatus>(`/api/documents/${encodeURIComponent(id)}/status`, body);
 }
 
 /**
