@@ -290,7 +290,7 @@ describe('A5: New PRD on Features (R14)', () => {
     expect(link).toHaveAttribute('href', '#/new-prd?project=alpha');
     await user.click(link);
     expect(await screen.findByRole('form', { name: 'New PRD' })).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByLabelText('Project')).toHaveValue('alpha'));
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'alpha' })).toBeChecked());
     expect(screen.getByLabelText('Folder')).toHaveValue('alpha/prds');
   });
 });

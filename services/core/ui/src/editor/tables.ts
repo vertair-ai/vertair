@@ -721,13 +721,22 @@ function tableBeside(state: EditorState, lineNo: number, start: boolean) {
   return found;
 }
 
-/** Arrow keys step into the table from the line above or below it (it is one atomic range otherwise). */
+/**
+ * Arrow keys step into the table from the line above or below it (it is one atomic range otherwise). Only from the
+ * visual line that touches the table: from any other line of a wrapped paragraph the native motion moves one line.
+ */
 function enterTable(down: boolean) {
   return (view: EditorView) => {
     const sel = view.state.selection.main;
     if (!sel.empty) return false;
     const doc = view.state.doc;
-    const no = doc.lineAt(sel.head).number + (down ? 1 : -1);
+    const cur = doc.lineAt(sel.head);
+    // A wrapped line is several visual lines: only leave it from its first (Up) or last (Down) one.
+    // Measured by position, not by moving: at the end of a line before a table the native move clamps inside the line.
+    const here = view.coordsAtPos(sel.head, sel.assoc < 0 ? -1 : 1);
+    const edge = down ? view.coordsAtPos(cur.to, -1) : view.coordsAtPos(cur.from, 1);
+    if (here && edge && Math.abs(here.top - edge.top) > 1) return false;
+    const no = cur.number + (down ? 1 : -1);
     if (no < 1 || no > doc.lines) return false;
     const t = tableBeside(view.state, no, down);
     if (!t) {
@@ -738,6 +747,9 @@ function enterTable(down: boolean) {
       return true;
     }
     const rows = parseTable(view.state, t.from, t.to).rows.length;
+    // Put the caret on the table's edge first: with it on the line next to the table, CodeMirror writes it back
+    // to the DOM selection after the cell took the focus, which pulls the focus out of the cell again.
+    view.dispatch({ selection: { anchor: down ? t.from : t.to }, userEvent: 'select' });
     focusCell(view, t.from, down ? 0 : rows - 1, 0);
     return true;
   };

@@ -13,11 +13,13 @@ REQ-23, REQ-24. JSON on Core's origin, under ``/api``.
                                       REQ-05, ``library.documents.listing``)
   GET  /api/documents/<ref>           a document's bytes, with its ETag (REQ-09)
   PUT  /api/documents/<ref>           save; If-Match required (REQ-09, REQ-15)
-  GET  /api/documents/<id>/status     status, type, ``governingPrd``, the history of
-                                      status and PRD, and content hint (REQ-24;
-                                      Governing PRD Link REQ-07)
-  POST /api/documents/<id>/status     set a status or a governing PRD as the session's
-                                      person (REQ-24; Governing PRD Link REQ-05)
+  GET  /api/documents/<id>/status     status, type, ``governingPrd``, the projects,
+                                      the history of status, PRD and projects, and
+                                      content hint (REQ-24; Governing PRD Link
+                                      REQ-07; Shared Library REQ-05)
+  POST /api/documents/<id>/status     set a status, a governing PRD or the projects
+                                      as the session's person (REQ-24; Governing PRD
+                                      Link REQ-05; Shared Library REQ-05)
   POST /api/merge                     Merge to main (REQ-16, REQ-17)
 
 ``library/urls.py`` routes more groups, each listed in its own module:
@@ -131,17 +133,18 @@ from django.middleware.csrf import get_token
 from django.views.decorators.csrf import csrf_exempt
 
 from artifacts import readstore
-from artifacts.models import CALLER_PERSON, SCOPE_MERGE, UNSET, Artifact, MetadataRefused, apply_metadata
-from artifacts.views import delivered_keys, governing_prd_key, refusal_response
+from artifacts.models import (CALLER_PERSON, PRD_TYPE, SCOPE_MERGE, UNSET, Artifact, MetadataRefused,
+                              apply_metadata)
+from artifacts.views import delivered_keys, governing_prd_key, projects_key, refusal_response
 
-from . import auth, content_hints, documents, gitrepo
+from . import auth, content_hints, document_projects, documents, gitrepo
 from .merge import (MergeRefused, merge as merge_working_tree, validate_document_projects, validate_document_types,
                     validate_governing_prds)
 
 # REQ-12: a body may name an actor; it is never read.
 IGNORED_ACTOR_KEY = 'actor'
 MERGE_KEYS = {'repo', 'documentTypes', 'governingPrds', 'documentProjects', 'sessionId', IGNORED_ACTOR_KEY}
-STATUS_KEYS = {'status', 'governingPrd', 'taskId', 'basis', IGNORED_ACTOR_KEY}
+STATUS_KEYS = {'status', 'governingPrd', 'projects', 'taskId', 'basis', IGNORED_ACTOR_KEY}
 CONTENT_TYPE = 'application/octet-stream'
 
 
@@ -228,12 +231,32 @@ def document(request, caller, ref):
     return response
 
 
+def _project_choices(artifact: Artifact, answer: document_projects.DocumentProjects) -> list[str] | None:
+    """What a person may choose for the projects (Shared Library REQ-05):
+    for a PRD in a library, the connected projects and the present ones that
+    are not connected, sorted by name; for a specification of a shared PRD,
+    the PRD's projects in their order; otherwise ``None``, which means that
+    nobody can change the value."""
+    if artifact.document_type_id == PRD_TYPE:
+        repo_name = document_projects._library_repository_of(artifact)
+        if repo_name is None:
+            return None
+        return sorted(set(document_projects.connected_projects(repo_name)) | set(answer.names))
+    if answer.choices:
+        return list(answer.choices)
+    return None
+
+
 def _status_body(artifact_id, *, with_hint: bool = False) -> dict:
-    artifact = Artifact.objects.get(pk=artifact_id)
+    artifact = Artifact.objects.select_related('governing_prd').get(pk=artifact_id)
     metadata = readstore.artifact_metadata(artifact)
+    answer = document_projects.of(artifact)
     body = {'id': str(artifact.id), 'documentType': metadata['documentType'], 'status': metadata['status'],
             'statusHistory': metadata['statusHistory'], 'governingPrd': metadata['governingPrd'],
-            'governingPrdHistory': metadata['governingPrdHistory']}
+            'governingPrdHistory': metadata['governingPrdHistory'],
+            'severalProjects': documents.several_projects(), 'projects': list(answer.names),
+            'projectMissing': answer.missing, 'projectChoices': _project_choices(artifact, answer),
+            'projectsHistory': metadata['projectsHistory']}
     if with_hint:
         body['contentHint'] = content_hints.content_hint(artifact)
     return body
@@ -245,8 +268,10 @@ def document_status(request, caller, artifact_id):
     session's person as the actor and the caller class a person's (Definition
     Work Tracking REQ-10); Core's refusal is returned as it is, a coded
     refusal's ``error`` being its code (REQ-09, REQ-10). The set also takes
-    ``governingPrd``, a PRD's artifact id, and then ``status`` is optional
-    (Governing PRD Link REQ-05).
+    ``governingPrd``, a PRD's artifact id, and ``projects``, a list of
+    different project names, and with either ``status`` is optional
+    (Governing PRD Link REQ-05; Shared Library REQ-05). The permission is the
+    one a status needs.
 
     The read's body carries ``contentHint`` (REQ-13; the set's does not):
     ``null`` when there is nothing to show, else the status the content suggests with its reasons, or that
@@ -262,19 +287,21 @@ def document_status(request, caller, artifact_id):
         unknown = set(body) - STATUS_KEYS
         if unknown:
             return JsonResponse({'error': f'unknown keys: {sorted(unknown)}'}, status=400)
-        # With a governing PRD the status may be left out; one that is given is a
-        # string either way.
-        if not isinstance(body.get('status'), str) and ('status' in body or 'governingPrd' not in body):
+        # With a governing PRD or projects the status may be left out; one that
+        # is given is a string either way.
+        if not isinstance(body.get('status'), str) and (
+                'status' in body or not ({'governingPrd', 'projects'} & set(body))):
             return JsonResponse({'error': 'status (a string) is required'}, status=400)
         try:
             task_id, basis = delivered_keys(body)
             governing_prd = governing_prd_key(body)
+            projects = projects_key(body)
         except ValueError as err:
             return JsonResponse({'error': str(err)}, status=400)
         try:
             apply_metadata(artifact_id, actor=caller.actor(), caller=CALLER_PERSON,
                            status=body['status'] if 'status' in body else UNSET,
-                           task_id=task_id, basis=basis, governing_prd=governing_prd)
+                           task_id=task_id, basis=basis, governing_prd=governing_prd, projects=projects)
         except MetadataRefused as err:
             return refusal_response(err)
     return JsonResponse(_status_body(artifact_id, with_hint=request.method == 'GET'))

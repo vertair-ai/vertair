@@ -20,6 +20,17 @@ it loops:
 
 ``--once`` runs each of those once, after draining every event, and exits.
 
+The pass over sessions and notes is bounded too (BF-134). In the running
+loop the two together index records until about LIBRARY_TURN_SECONDS have
+gone or SIGTERM has arrived, checked between records; a record in hand
+always finishes. When records are left, the next turn of the loop writes the
+heartbeat, reads events without blocking, runs the other due steps and
+continues the pass, without waiting for MEMORY_INDEX_ARCHIVE_FOLLOW_SECONDS;
+that interval applies again once nothing is left. A record that failed in a
+pass is not tried again in it. A pass that ended early does not record the
+sessions or notes as caught up. ``--once`` runs the pass to its end,
+stopping between records only on SIGTERM.
+
 The library pass is bounded (BF-080). In the running loop it indexes files
 until about LIBRARY_TURN_SECONDS have gone or SIGTERM has arrived, checked
 between files; a file in hand always finishes. When files are left, the next
@@ -59,8 +70,9 @@ from index.status import index_status
 
 log = logging.getLogger('memory.index')
 
-# How long one turn of the running loop gives the library pass before it
-# reads events and writes the heartbeat again (BF-080).
+# How long one turn of the running loop gives the library pass, and the pass
+# over sessions and notes, before it reads events and writes the heartbeat
+# again (BF-080, BF-134). Both limits come from ``_turn_limit``.
 LIBRARY_TURN_SECONDS = 10.0
 
 
@@ -97,9 +109,10 @@ def _reembed():
     return None
 
 
-def _library_limit(stop, once):
-    """The ``limit`` one library pass is given: SIGTERM, and in the running
-    loop also LIBRARY_TURN_SECONDS from now. ``--once`` has no time limit."""
+def _turn_limit(stop, once):
+    """The ``limit`` one turn gives the library pass, or the sessions and the
+    notes together: SIGTERM, and in the running loop also
+    LIBRARY_TURN_SECONDS from now. ``--once`` has no time limit."""
     until = None if once else time.monotonic() + LIBRARY_TURN_SECONDS
 
     def limit():
@@ -153,6 +166,7 @@ class Command(BaseCommand):
         due = {'discover': 0.0, 'archive': 0.0, 'library': 0.0, 'retry': time.monotonic(), 'reembed': 0.0,
                'status': 0.0}
         started, idle, library_left, library_since = time.monotonic(), False, False, None
+        archive_left = False
         log.info('memory-indexer started (consumer %s)', consumer.consumer)
         while not stop.requested and (max_seconds is None or time.monotonic() - started < max_seconds):
             close_old_connections()
@@ -177,15 +191,24 @@ class Command(BaseCommand):
                 work = _core_catch_ups()
                 if stop.requested:
                     return
-                if once or now >= due['archive']:
-                    work += _attempt('sessions', follow.follow_sessions) + _attempt('notes', follow.follow_notes)
-                    due['archive'] = now + settings.MEMORY_INDEX_ARCHIVE_FOLLOW_SECONDS
+                archive_due = once or now >= due['archive']
+                if archive_due or archive_left:
+                    # A due turn begins both passes (or continues one that is
+                    # left); any other turn only continues the ones left.
+                    with follow.archive_turn(_turn_limit(stop, once)):
+                        for name, label, step in ((follow.SESSIONS, 'sessions', follow.follow_sessions),
+                                                  (follow.NOTES, 'notes', follow.follow_notes)):
+                            if archive_due or follow.archive_left(name):
+                                work += _attempt(label, step)
+                    archive_left = follow.archive_left(follow.SESSIONS) or follow.archive_left(follow.NOTES)
+                    if archive_due or not archive_left:
+                        due['archive'] = now + settings.MEMORY_INDEX_ARCHIVE_FOLLOW_SECONDS
                 if stop.requested:
                     return
                 if once or library_left or now >= due['library']:
                     if not library_left:
                         library_since = timezone.now()   # a new pass begins
-                    library = follow.follow_library(limit=_library_limit(stop, once), since=library_since)
+                    library = follow.follow_library(limit=_turn_limit(stop, once), since=library_since)
                     work += library.tried
                     library_left = not library.finished
                     if library.finished:
@@ -209,4 +232,4 @@ class Command(BaseCommand):
                 due['status'] = now + 60
             if once:
                 return
-            idle = handled == 0 and not work and not library_left
+            idle = handled == 0 and not work and not library_left and not archive_left

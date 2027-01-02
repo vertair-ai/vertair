@@ -3,6 +3,10 @@ Features View REQ-08 (the list), REQ-09 and the test of REQ-04:
 ``GET /api/features?project=`` through Core's real HTTP routes and session,
 on a real library repository whose files are read from ``main``, and the
 state function ``features.feature_state`` by a table test.
+
+Shared Library REQ-12, at the end of this file: two projects share one
+library, whose name is its own (the brief's rule 6), with the registry
+fixture of ``test_document_projects.py``.
 """
 
 from __future__ import annotations
@@ -16,13 +20,14 @@ from django.test.utils import CaptureQueriesContext
 
 from artifacts.models import FEATURE_TYPE, PRD_TYPE, Artifact, ArtifactSupersession
 from library import features, gitrepo
+from tests.test_document_projects import NAMED, OTHER, SHELF, projects  # noqa: F401 - projects is a fixture
 from tests.test_library_app_support import csrf, lib, person
 from tests.test_library_prd_projects import import_into
 from tests.test_library_work_item import PROJECT
 from workitems import project_config, store
 from workitems.models import WorkItem, WorkItemSpecificationLink
 
-__all__ = ['lib']
+__all__ = ['lib', 'projects']
 
 URL = '/api/features'
 FOLDER = 'strategy'
@@ -157,7 +162,8 @@ def test_req08_a_replaced_feature_is_listed_and_a_replaced_prd_only_while_it_gov
 def test_req08_without_the_parameter_the_first_project_is_used_and_an_unknown_one_is_404(library):
     client = person('alice')
     answer = client.get(URL).json()
-    assert answer['project'] == answer['projects'][0]
+    # Shared Library REQ-12: the project that the one library is named after.
+    assert answer['project'] == PROJECT
     assert client.get(URL, {'project': 'no-such-project'}).status_code == 404
 
 
@@ -336,3 +342,150 @@ def test_req04_a_story_created_through_the_store_with_its_specification_link_is_
     feature = by_key(body())[str(library['view'].id)]
     assert feature['stories'] == {'done': 0, 'total': 1}
     assert WorkItemSpecificationLink.objects.get(work_item_id=item_id).requirement_id == 'REQ-02'
+
+
+# ---------------------------------------------------- Shared Library REQ-12
+
+SHARED_TABLE = (
+    '| Capability | Classification | Detailed specification |\n'
+    '| --- | --- | --- |\n'
+    '| Alpha | Required | [alpha.md](features/alpha.md) |\n'
+    '| Beta | Required | [beta.md](features/beta.md) |\n'
+    '| Delta | Required | [delta.md](features/delta.md) |\n'
+    '| Gamma | Optional | to be drafted |\n'
+)
+
+
+def shelf_record(path: str) -> Artifact:
+    return Artifact.objects.get(file=f'git/{SHELF}/{FOLDER}/{path}')
+
+
+def shelf_typed(path: str, document_type: str, *, prd: Artifact | None = None, projects=()) -> Artifact:
+    Artifact.objects.filter(file=f'git/{SHELF}/{FOLDER}/{path}').update(
+        document_type_id=document_type, governing_prd=prd, projects=list(projects))
+    return shelf_record(path)
+
+
+@pytest.fixture
+def shared(lib, projects):  # noqa: F811
+    """The one library SHELF, which no project is named after, and the two
+    registered projects NAMED and OTHER. A PRD of both, in the order OTHER,
+    NAMED, whose table names a specification of each, a missing file and a
+    row without a file; a specification of the PRD without a project; a PRD
+    of OTHER alone that cannot be read from ``main``."""
+    import_into(lib, SHELF, {
+        'shared/PRD.md': ('# Both\n\n' + SHARED_TABLE).encode(),
+        'shared/features/alpha.md': b'# Feature Specification: Alpha\n',
+        'shared/features/beta.md': b'# Feature Specification: Beta\n',
+        'shared/features/loose.md': b'# Feature Specification: Loose\n',
+        'other/PRD.md': b'# Other only\n',
+    }, folder=FOLDER)
+    prd = shelf_typed('shared/PRD.md', PRD_TYPE, projects=[OTHER, NAMED])
+    alpha = shelf_typed('shared/features/alpha.md', FEATURE_TYPE, prd=prd, projects=[NAMED])
+    beta = shelf_typed('shared/features/beta.md', FEATURE_TYPE, prd=prd, projects=[OTHER])
+    loose = shelf_typed('shared/features/loose.md', FEATURE_TYPE, prd=prd)
+    other = shelf_typed('other/PRD.md', PRD_TYPE, projects=[OTHER])
+    return {'named': NAMED, 'other': OTHER, 'shelf': SHELF, 'prd': prd, 'alpha': alpha, 'beta': beta,
+            'loose': loose, 'other_prd': other}
+
+
+def _break_on_main(monkeypatch, record: Artifact) -> None:
+    """The record's file cannot be read from ``main``: ``read_main_checked``
+    gives None for it."""
+    real = features.read_main_checked
+    path = gitrepo.split_record_path(record.path)[1]
+
+    def read_main_checked(repo, paths):
+        texts, ok = real(repo, paths)
+        if path in texts:
+            texts[path] = None
+        return texts, ok
+
+    monkeypatch.setattr(features, 'read_main_checked', read_main_checked)
+
+
+def test_shared_req12_the_view_offers_every_connected_project(shared):
+    answer = body(project=shared['named'])
+    assert answer['projects'] == sorted([shared['named'], shared['other']])
+    assert features.library_projects() == answer['projects']
+
+
+def test_shared_req12_without_the_parameter_the_first_of_the_list_when_no_project_names_the_library(shared):
+    answer = person('alice').get(URL).json()
+    assert answer['project'] == answer['projects'][0] == shared['named']
+
+
+def test_shared_req12_without_the_parameter_the_project_that_the_library_is_named_after(lib, projects):  # noqa: F811
+    import_into(lib, OTHER, {'PRD.md': b'# P\n'}, folder=FOLDER)
+    answer = person('alice').get(URL).json()
+    assert answer['projects'] == [NAMED, OTHER]
+    assert answer['project'] == OTHER
+
+
+def test_shared_req12_a_shared_prd_shows_under_both_with_one_specification_each(shared):
+    prd, alpha, beta = shared['prd'], shared['alpha'], shared['beta']
+    named, other = body(project=shared['named']), body(project=shared['other'])
+    assert str(prd.id) in {entry['id'] for entry in named['prds']}
+    assert str(prd.id) in {entry['id'] for entry in other['prds']}
+    named_specs = {key for key, feature in by_key(named).items() if feature['document'] is not None}
+    other_specs = {key for key, feature in by_key(other).items() if feature['document'] is not None}
+    assert named_specs == {str(alpha.id)}
+    assert other_specs == {str(beta.id)}
+    # A row whose specification belongs to the other project is not planned.
+    assert f'{prd.id}:alpha' not in by_key(other) and f'{prd.id}:beta' not in by_key(named)
+
+
+def test_shared_req12_a_planned_row_is_under_both_and_under_one_after_its_specification_exists(shared):
+    prd = shared['prd']
+    for project in (shared['named'], shared['other']):
+        listed = by_key(body(project=project))
+        assert listed[f'{prd.id}:delta']['document'] is None
+        assert listed[f'{prd.id}:gamma']['document'] is None
+    delta = Artifact.objects.create(file=f'git/{shared["shelf"]}/{FOLDER}/shared/features/delta.md',
+                                    original_filename='delta.md', uploaded_by='tester', source='git',
+                                    document_type_id=FEATURE_TYPE, governing_prd=prd,
+                                    projects=[shared['named']])
+    named, other = by_key(body(project=shared['named'])), by_key(body(project=shared['other']))
+    assert str(delta.id) in named and f'{prd.id}:delta' not in named
+    assert str(delta.id) not in other and f'{prd.id}:delta' not in other
+    assert f'{prd.id}:gamma' in named and f'{prd.id}:gamma' in other
+
+
+def test_shared_req12_a_specification_without_a_project_is_in_no_list(shared):
+    for project in (shared['named'], shared['other']):
+        assert str(shared['loose'].id) not in by_key(body(project=project))
+
+
+def test_shared_req12_a_prd_of_one_project_is_only_under_it(shared):
+    other_prd = str(shared['other_prd'].id)
+    assert other_prd in {entry['id'] for entry in body(project=shared['other'])['prds']}
+    assert other_prd not in {entry['id'] for entry in body(project=shared['named'])['prds']}
+
+
+def test_shared_req12_a_prd_that_cannot_be_read_is_reported_only_under_its_own_projects(shared, monkeypatch):
+    _break_on_main(monkeypatch, shared['other_prd'])
+    other_prd = str(shared['other_prd'].id)
+    assert body(project=shared['other'])['unreadable'] == [
+        {'prd': other_prd, 'reason': 'it cannot be read from main'}]
+    assert body(project=shared['named'])['unreadable'] == []
+
+
+def test_shared_req12_a_story_of_the_second_project_is_counted_and_starts_the_feature(shared):
+    item_id = story(shared['beta'], 'proposed', project=shared['other'])
+    feature = by_key(body(project=shared['other']))[str(shared['beta'].id)]
+    assert feature['stories'] == {'done': 0, 'total': 1} and feature['state'] == 'planned'
+    WorkItem.objects.filter(id=item_id).update(status='in-progress')
+    feature = by_key(body(project=shared['other']))[str(shared['beta'].id)]
+    assert feature['stories'] == {'done': 0, 'total': 1} and feature['state'] == 'in-progress'
+
+
+def test_shared_req12_a_story_of_any_project_counts(shared):
+    story(shared['alpha'], 'done', project=shared['other'])
+    story(shared['alpha'], 'proposed', project=shared['named'])
+    feature = by_key(body(project=shared['named']))[str(shared['alpha'].id)]
+    assert feature['stories'] == {'done': 1, 'total': 2} and feature['state'] == 'in-progress'
+
+
+def test_shared_req12_documents_by_status_still_gets_every_document_of_the_repository(shared):
+    _body, extra = features._features_of(shared['named'])
+    assert {str(shared[name].id) for name in ('prd', 'alpha', 'beta', 'loose', 'other_prd')} <= set(extra['documents'])
