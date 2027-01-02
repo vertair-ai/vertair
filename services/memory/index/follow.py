@@ -12,6 +12,7 @@ and it stays visible as lag meanwhile (REQ-05).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -372,10 +373,71 @@ def index_note(note: dict) -> None:
                         _cuts_with_lines(data.decode('utf-8', 'replace'), reference, note.get('read_at')))
 
 
-def _follow_archive(name: str, list_changes, items_key: str, index_item, key_of) -> int:
+class _ArchivePass:
+    """A pass over an archive read that its ``limit`` ended early, kept in
+    this process until a later call of ``_follow_archive`` finishes it
+    (BF-134). Nothing of it is in the database: after a restart the page in
+    hand is listed again from its stored cursor and tried again whole."""
+
+    def __init__(self, started_from: int):
+        self.started_from = started_from   # the cursor's ``requested`` when the pass began
+        self.page_cursor = None            # the stored cursor the page in hand was listed from
+        self.tried = set()                 # that page's records tried already, by source key
+
+
+_archive_passes: dict[str, _ArchivePass] = {}
+_archive_limit: Optional[Callable[[], bool]] = None
+
+
+def archive_left(name: str) -> bool:
+    """Whether a pass over ``name`` (SESSIONS or NOTES) ended early on its
+    ``limit`` and has records left, for the next call to continue."""
+    return name in _archive_passes
+
+
+@contextlib.contextmanager
+def archive_turn(limit: Optional[Callable[[], bool]]):
+    """Give ``follow_sessions`` and ``follow_notes``, called inside it with
+    no ``limit`` of their own, this one ``limit``: one turn of the indexer's
+    loop bounds the two passes together. The loop calls them by name with
+    no argument (``run_indexer``), so the limit comes through here."""
+    global _archive_limit
+    previous, _archive_limit = _archive_limit, limit
+    try:
+        yield
+    finally:
+        _archive_limit = previous
+
+
+def _follow_archive(name: str, list_changes, items_key: str, index_item, key_of, *,
+                    limit: Optional[Callable[[], bool]] = None) -> int:
+    """Index every record the archive lists as changed since ``name``'s
+    cursor; return how many records this call tried.
+
+    ``limit``, when given, is asked between records, never during one: once
+    it returns True the pass ends there, the record in hand having finished,
+    and the next call continues it (``archive_left``). The first record of a
+    call is always tried, so every call makes progress. Without ``limit`` the
+    pass lists every page.
+
+    The cursor is stored only once every record of its page was tried. The
+    records of an unfinished page already tried are kept in this process
+    (``_ArchivePass``) and are not tried again by the call that continues
+    it, so a page larger than one turn still ends. They are dropped once the
+    page is complete or the cursor is refused as stale. A record that fails
+    is recorded (``_guarded``) and counts as tried. A call that raises keeps
+    nothing: the next call begins the pass again from the stored cursor.
+
+    Only a finished pass records the read as caught up: ``completed``, from
+    ``requested`` as it was when the pass began, ``caught_up`` and
+    ``last_round_at``."""
     cursor_row, _ = IndexCursor.objects.get_or_create(name=name)
-    started_from, cursor, count = cursor_row.requested, cursor_row.cursor, 0
+    state = _archive_passes.pop(name, None) or _ArchivePass(cursor_row.requested)
+    cursor, count = cursor_row.cursor, 0
     while True:
+        if count and limit is not None and limit():        # between two pages
+            _archive_passes[name] = state
+            return count
         try:
             page = list_changes(cursor)
         except reads.StaleCursor:
@@ -383,27 +445,39 @@ def _follow_archive(name: str, list_changes, items_key: str, index_item, key_of)
             # (DR-6, DR-7): list again from the beginning.
             log.warning('%s: cursor refused as stale; listing again from no cursor', name)
             cursor = ''
+            state.page_cursor, state.tried = None, set()
             IndexCursor.objects.filter(name=name).update(cursor='')
             continue
+        if state.page_cursor != cursor:                    # a page not begun yet
+            state.page_cursor, state.tried = cursor, set()
         for item in page.get(items_key) or []:
-            _guarded(key_of(item), CLASS_SESSION, {'read': name, 'item': item}, lambda i=item: index_item(i))
-        count += len(page.get(items_key) or [])
+            key = key_of(item)
+            if key in state.tried:
+                continue
+            if count and limit is not None and limit():
+                _archive_passes[name] = state
+                return count
+            _guarded(key, CLASS_SESSION, {'read': name, 'item': item}, lambda i=item: index_item(i))
+            state.tried.add(key)
+            count += 1
         cursor = page.get('cursor') or cursor
         IndexCursor.objects.filter(name=name).update(cursor=cursor)
+        state.page_cursor, state.tried = None, set()       # the page is complete
         if not page.get('more'):
             break
-    IndexCursor.objects.filter(name=name).update(completed=started_from, caught_up=True,
+    IndexCursor.objects.filter(name=name).update(completed=state.started_from, caught_up=True,
                                                  last_round_at=timezone.now())
     return count
 
 
-def follow_sessions() -> int:
+def follow_sessions(*, limit: Optional[Callable[[], bool]] = None) -> int:
     return _follow_archive(SESSIONS, reads.sessions_changed, 'sessions', index_session,
-                           lambda sid: f'session:{sid}')
+                           lambda sid: f'session:{sid}', limit=limit if limit is not None else _archive_limit)
 
 
-def follow_notes() -> int:
-    return _follow_archive(NOTES, reads.notes_changed, 'notes', index_note, lambda n: f"note:{n['path']}")
+def follow_notes(*, limit: Optional[Callable[[], bool]] = None) -> int:
+    return _follow_archive(NOTES, reads.notes_changed, 'notes', index_note, lambda n: f"note:{n['path']}",
+                           limit=limit if limit is not None else _archive_limit)
 
 
 # --- Classes 1 and 7: library files, from the extraction record ---------------
@@ -665,6 +739,7 @@ def rebuild() -> dict:
             model.objects.all().delete()
         from .models import SpecificationLink
         SpecificationLink.objects.all().delete()
+    _archive_passes.clear()   # their cursors are gone: a pass in hand starts again
     counts = {name: catch_up_core(name) for name in reads.CORE_ENUMERATIONS}
     counts[SESSIONS] = follow_sessions()
     counts[NOTES] = follow_notes()
