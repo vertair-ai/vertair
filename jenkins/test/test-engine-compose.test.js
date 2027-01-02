@@ -93,6 +93,11 @@ test('(a) test-engine is built as a verifier engine, with its own limits, and is
   assert.ok(networks['test-engine'] && networks['test-engine-outgoing'], 'both networks are declared');
 });
 
+test('a plain `docker compose up -d` starts Jenkins alone: the engine and its disk stand behind a profile', () => {
+  for (const name of ['test-engine', 'test-engine-disk']) assert.ok(services[name].includes('    profiles: [test-engine]'), name);
+  assert.ok(!services.jenkins.some((l) => /^ {4}profiles:/.test(l)));
+});
+
 test('(b) only vertair-jenkins joins test-engine and mounts its certificates, read-only, and it does not wait for the engine', () => {
   assert.ok(jenkins, 'no vertair-jenkins');
   assert.deepEqual(list(jenkins, 'networks'), ['vertair', 'test-engine']);
@@ -185,7 +190,7 @@ function start({ env = '', busy = [], named = [], dockerExit = 0 } = {}) {
   const { TEST_ENGINE_LOOP_DEVICE: _unset, ...rest } = process.env;
   const r = spawnSync('bash', [START], {
     encoding: 'utf8',
-    env: { ...rest, PATH: `${bin}:${process.env.PATH}`, HQ_ENV: hqEnv, PROJECTS_DIR: path.join(dir, 'projects'), VERTAIR_SYS_BLOCK_DIR: path.join(dir, 'block') },
+    env: { ...rest, PATH: `${bin}:${process.env.PATH}`, HQ_ENV: hqEnv, VERTAIR_PROJECTS_DIR: path.join(dir, 'projects'), VERTAIR_SYS_BLOCK_DIR: path.join(dir, 'block') },
   });
   const calls = fs.existsSync(path.join(dir, 'calls')) ? fs.readFileSync(path.join(dir, 'calls'), 'utf8') : '';
   const out = { ...r, calls, env: fs.readFileSync(hqEnv, 'utf8') };

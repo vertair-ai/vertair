@@ -290,6 +290,14 @@ turn it off, the operator removes the `record` step from the Jenkinsfile and
 deletes `$JENKINS_HOME/vertair-tested-trees`: with no record, `check` never
 matches.
 
+### The container engine for test suites
+
+The pipeline has a container engine of its own, `vertair-test-engine`, in which the test suites that a project declares will run. No build uses it yet, and Jenkins works without it.
+
+- **Starting it.** Run `scripts/start-test-engine.sh`. `scripts/init-jenkins.sh` and `scripts/setup-beta-vm.sh` run it after they start Jenkins. The script picks a free loop device and keeps it as `TEST_ENGINE_LOOP_DEVICE` in `~/vertair/.env`. A plain `docker compose up -d` for Jenkins never starts the engine, because the engine stands behind the Compose profile `test-engine`.
+- **Disk.** The first start reserves 6 GiB on the host at once. `TEST_ENGINE_DISK_BYTES` in `~/vertair/.env` sets another size before the first start.
+- **After a restart of the host.** Run `scripts/start-test-engine.sh` again. Until then the engine stays down.
+
 ### What a failed build tells the platform
 
 A failed build publishes one `pipeline_retry` message. Core resolves each pull request in it to a work item. The message carries three facts about the failure and the pull requests.

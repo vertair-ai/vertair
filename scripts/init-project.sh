@@ -1171,13 +1171,15 @@ engine_numbers_free() {
   ' <<< "$files"
 }
 
-# The number of a loop device that nothing uses and no other project names.
+# The number of a loop device that nothing uses, and that neither another
+# project nor the pipeline's test engine (scripts/start-test-engine.sh) names.
 engine_free_loop() {
-  local blocks="${VERTAIR_SYS_BLOCK_DIR:-/sys/block}" most n
+  local blocks="${VERTAIR_SYS_BLOCK_DIR:-/sys/block}" most n test_engine
+  test_engine="${TEST_ENGINE_LOOP_DEVICE:-$(read_env_value "$HQ_ENV" TEST_ENGINE_LOOP_DEVICE || true)}"
   most="$(cat /sys/module/loop/parameters/max_loop 2>/dev/null || echo 8)"
   (( most >= 8 )) || most=8
   for n in 7 6 5 4 3 2 1 0 $(seq 8 $((most - 1))); do
-    [[ -d "$blocks/loop$n" && ! -e "$blocks/loop$n/loop/backing_file" ]] || continue
+    [[ -d "$blocks/loop$n" && ! -e "$blocks/loop$n/loop/backing_file" && "$test_engine" != "/dev/loop$n" ]] || continue
     if ! grep -Eqs "/dev/loop$n([^0-9]|\$)" "$PROJECTS_DIR"/*/docker-compose.yml; then echo "$n"; return 0; fi
   done
   return 1
