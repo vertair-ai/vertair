@@ -28,6 +28,7 @@ import pytest
 from django.test import Client
 
 from artifacts.definition_steps import AUDIT_STEP_IRI, STEP_NAMESPACE
+from artifacts.models import FEATURE_TYPE, PRD_TYPE
 from tests.test_library_access_support import bearer, issue
 from tests.test_library_app_support import REPO, _library_env, git, head, import_folder, record_for
 from workitems import a2a_archive, registry, store
@@ -71,6 +72,13 @@ def configure_pm_agents(settings, tmp_path):
     return original
 
 
+def own_project(prd, feature, project=PROJECT) -> None:
+    """The specification belongs to the project of its PRD, so that stories of
+    that project may link it (Shared Library REQ-11)."""
+    type(prd).objects.filter(pk=prd.pk).update(document_type=PRD_TYPE, projects=[project])
+    type(feature).objects.filter(pk=feature.pk).update(document_type=FEATURE_TYPE, governing_prd=prd)
+
+
 @pytest.fixture
 def audit_env(db, settings, tmp_path, redis_client, monkeypatch):
     original = configure_pm_agents(settings, tmp_path)
@@ -81,6 +89,7 @@ def audit_env(db, settings, tmp_path, redis_client, monkeypatch):
     env.adjudicating = issue(ADJUDICATING)
     env.prd = record_for(PRD_PATH)
     env.feature = record_for(FEATURE_PATH)
+    own_project(env.prd, env.feature)
     yield env
     settings.PROJECTS_CONFIG_PATH = original
     registry.load(force=True)

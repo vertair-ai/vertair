@@ -26,7 +26,7 @@ from django.contrib.auth.models import Permission
 from django.test import Client
 from django.utils import timezone
 
-from artifacts.models import PRD_TYPE
+from artifacts.models import PRD_TYPE, Artifact
 from library.new_work_item import CREATE_PERMISSION, TYPES
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
@@ -73,12 +73,11 @@ def projects(settings, tmp_path):
 
 @pytest.fixture
 def libraries(lib, projects):
-    """The two projects, each with the library repository of its name, so
-    that a document of ``document()`` belongs to the project of its
-    repository by its answer (Shared Library REQ-02) and a story of that
-    project may take it (REQ-11)."""
-    for name in (PROJECT, SECOND_PROJECT):
-        import_into(lib, name, {'README.md': f'# {name}\n'.encode()})
+    """The two projects and the one library of the install, which has the
+    name of the first, so that a document of ``document()`` belongs to that
+    project by its answer (Shared Library REQ-02) and a story of the project
+    may take it (REQ-11)."""
+    import_into(lib, PROJECT, {'README.md': b'# Library\n'})
     return lib
 
 
@@ -704,7 +703,10 @@ def test_fv_req03_the_feature_is_checked_after_the_status_not_offered(lib, proje
 
 def test_fv_req03_a_feature_of_the_other_project_is_offered_there(libraries):
     alice = creator()
-    spec = document(repository=SECOND_PROJECT)
+    prd = document('other/PRD.md', PRD_TYPE)
+    spec = document('other/features/one.md')
+    Artifact.objects.filter(pk=prd.pk).update(projects=[SECOND_PROJECT])
+    Artifact.objects.filter(pk=spec.pk).update(governing_prd=prd)
     body = story_body(project=SECOND_PROJECT, feature=str(spec.id))
 
     response = create(alice, body)

@@ -54,9 +54,10 @@ def story(document: Artifact | None, status: str = 'proposed', *, type: str = 's
           project: str = PROJECT) -> str:
     item_id = str(uuid.uuid4())
     fields = {'id': item_id, 'project': PROJECT, 'type': type, 'displayName': 'a story', 'status': 'proposed'}
-    if document is not None:
-        fields['specificationLink'] = {'artifactId': str(document.id), 'requirementId': 'REQ-01'}
     store.create_work_item(fields, actor='tester')
+    # The link is written directly, because a link from before the shared library can lead to another project.
+    if document is not None:
+        WorkItemSpecificationLink.objects.create(work_item_id=item_id, artifact=document, requirement_id='REQ-01')
     # The status and another project are set directly: the write gate asks a
     # story for its fields before it leaves 'proposed', and it knows only the
     # configured projects.
