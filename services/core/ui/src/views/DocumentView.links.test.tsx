@@ -188,6 +188,29 @@ describe('links in a document open (Document UI Improvement REQ-07)', () => {
     }
   });
 
+  test('text typed in a table cell is unsaved text: a link asks first, and Ctrl+S saves it', async () => {
+    const { api } = await openDocument('| a | b |\n|---|---|\n| c | d |\n\nsee [doc](b.md)\n', { files: OTHER });
+    const cell = () => screen.getByTestId('editor').querySelector<HTMLElement>('.cm-table-wrap [data-row="1"][data-col="0"]')!;
+    await vi.waitFor(() => expect(cell()).not.toBeNull());
+    const typeCell = (text: string) =>
+      act(() => {
+        cell().focus();
+        cell().textContent = text;
+      });
+    typeCell('first');
+    expect(docText()).not.toContain('first');
+    fireEvent.keyDown(cell(), { key: 's', ctrlKey: true });
+    await vi.waitFor(() => expect(api.requests.filter((r) => r.method === 'PUT')).toHaveLength(1));
+    expect(docText()).toContain('| first | d |');
+    // The person stays in the cell, which is drawn again.
+    expect(document.activeElement).toBe(cell());
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Save document' })).toHaveTextContent('Saved'));
+    typeCell('second');
+    press(screen.getByTestId('editor').querySelector('.cm-link')!, { ctrlKey: true });
+    expect(await screen.findByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    expect(docText()).toContain('| second | d |');
+  });
+
   test('7.8: on a touch screen, the caret in a link shows "Open link", and a tap on it opens the link', async () => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,

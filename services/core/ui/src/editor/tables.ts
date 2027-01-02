@@ -653,13 +653,41 @@ export function cellSourcePos(view: EditorView, td: HTMLElement, offset: number 
   return cell.from + i;
 }
 
+/** The focused table cell of `v` and the caret's offset into its text, or null when no cell has the focus. */
+export function focusedCell(v: EditorView): { td: HTMLElement; offset: number | null } | null {
+  const td = document.activeElement;
+  if (!(td instanceof HTMLElement) || !v.contentDOM.contains(td) || !td.matches('.cm-table-editable [data-row]')) return null;
+  const sel = document.getSelection();
+  if (!sel || sel.rangeCount === 0 || !td.contains(sel.focusNode)) return { td, offset: null };
+  const range = document.createRange();
+  range.setStart(td, 0);
+  range.setEnd(sel.focusNode!, sel.focusOffset);
+  return { td, offset: range.toString().length };
+}
+
+/**
+ * Writes the pending text of cell `td`, whose caret stands at `offset`, while the person stays in it: a table that is
+ * drawn again gets the focus and the caret back. Nothing happens when the text is unchanged.
+ */
+export function writeCell(view: EditorView, td: HTMLElement, offset: number | null) {
+  const wrap = td.closest<HTMLElement>('.cm-table-wrap');
+  if (!wrap || !wrap.isConnected) return;
+  const tablePos = view.posAtDOM(wrap);
+  const written = write(view, wrap, td);
+  if (!written) return;
+  const drawn = findCell(view, written.mapPos(tablePos), Number(td.dataset.row), Number(td.dataset.col));
+  if (!drawn || drawn === document.activeElement) return;
+  drawn.focus();
+  placeCaret(drawn, offset);
+}
+
 /**
  * Undo or redo from inside a cell. The cell is a separate editing surface and the history belongs to the document:
  * the pending edit is written first, as its own step, then one step of the document is taken back (or redone) and
  * the focus goes to the place of that step, a cell when it lies in a table. With nothing to do, the focus stays.
  */
-function cellHistory(view: EditorView, wrap: HTMLElement, td: HTMLElement, back: boolean) {
-  commit(view, wrap, td);
+export function cellHistory(view: EditorView, td: HTMLElement, back: boolean) {
+  writeCell(view, td, focusedCell(view)?.offset ?? null);
   let at: number | null = null;
   const done = (back ? undo : redo)({
     state: view.state,
@@ -678,7 +706,7 @@ function cellKey(view: EditorView, wrap: HTMLElement, td: HTMLElement, e: Keyboa
   if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === 'z' || k === 'y')) {
     e.preventDefault();
     e.stopPropagation();
-    cellHistory(view, wrap, td, k === 'z' && !e.shiftKey);
+    cellHistory(view, td, k === 'z' && !e.shiftKey);
     return;
   }
   const tablePos = view.posAtDOM(wrap);
