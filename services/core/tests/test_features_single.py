@@ -11,6 +11,10 @@ their ``library`` fixture, their ``story`` and ``subtask`` helpers, which set
 a status directly, and the ``checks`` fixture, which gives the current check
 of each story. The steps of ``tokens`` are written as
 ``test_token_totals.py`` writes them.
+
+Shared Library REQ-12 and the key of a feature in REQ-02, at the end of this
+file, on the ``shared`` library of ``test_features_list.py``: two projects
+share it, and a shared PRD names OTHER before NAMED.
 """
 
 from __future__ import annotations
@@ -26,8 +30,8 @@ from django.test.utils import CaptureQueriesContext
 
 from artifacts.models import FEATURE_TYPE, PRD_TYPE, Artifact, ArtifactSupersession
 from library import feature_start, features
-from tests.test_features_list import (  # noqa: F401 - library is a fixture
-    FOLDER, _add_features, body, by_key, library, record, story, typed,
+from tests.test_features_list import (  # noqa: F401 - library, projects and shared are fixtures
+    FOLDER, _add_features, body, by_key, library, projects, record, shared, story, typed,
 )
 from tests.test_features_marks import NOW, check_with, checks, open_decision_on, park, subtask  # noqa: F401
 from tests.test_library_app_support import csrf, lib, person  # noqa: F401 - lib is a fixture
@@ -505,3 +509,48 @@ def test_req14_the_statements_of_the_read_are_the_same_for_3_features_and_for_30
     small = _statements(client, key)
     _add_features(briefed['prd'], 27)
     assert _statements(client, key) == small
+
+
+# ------------------------------------------- Shared Library REQ-12, REQ-02
+
+def test_shared_req02_the_project_of_a_key_is_that_of_its_answer(shared):
+    prd = shared['prd']
+    assert features._project_of(str(shared['alpha'].id)) == shared['named']
+    assert features._project_of(str(shared['beta'].id)) == shared['other']
+    # A PRD, and a planned row, of several projects: the first of the PRD.
+    assert features._project_of(str(prd.id)) == shared['other']
+    assert features._project_of(f'{prd.id}:gamma') == shared['other']
+    # A specification whose project is missing, and keys that name nothing.
+    assert features._project_of(str(shared['loose'].id)) is None
+    for key in (str(uuid.uuid4()), 'not-a-key', f'{shared["alpha"].id}:gamma'):
+        assert features._project_of(key) is None, key
+
+
+def test_shared_req02_the_reading_of_a_key(shared):
+    loose = shared['loose']
+    assert features._reading_of(str(shared['alpha'].id)) == (shared['named'], None)
+    assert features._reading_of(f'{shared["prd"].id}:gamma') == (shared['other'], None)
+    assert features._reading_of(str(loose.id)) == (shared['other'], str(loose.id))
+    assert features._reading_of(str(uuid.uuid4())) == (None, None)
+
+
+def test_shared_req12_each_specification_is_read_by_its_own_project(shared):
+    for name in ('alpha', 'beta'):
+        feature = one(str(shared[name].id))
+        assert feature['key'] == str(shared[name].id) and feature['prd'] == str(shared['prd'].id)
+
+
+def test_shared_req02_a_planned_row_of_a_shared_prd_is_read_by_its_one_key(shared):
+    feature = one(f'{shared["prd"].id}:gamma')
+    assert feature['document'] is None and feature['state'] == 'planned' and feature['name'] == 'Gamma'
+
+
+def test_shared_req12_a_specification_without_a_project_is_in_no_list_and_can_be_read_alone(shared):
+    loose = shared['loose']
+    for project in (shared['named'], shared['other']):
+        assert str(loose.id) not in by_key(body(project=project))
+    feature = one(str(loose.id))
+    assert feature['key'] == str(loose.id) and feature['name'] == 'Loose'
+    assert feature['document']['id'] == str(loose.id) and feature['prd'] == str(shared['prd'].id)
+    # The list passes no ``also``: the read added it to one read only.
+    assert str(loose.id) not in by_key(body(project=shared['other']))
