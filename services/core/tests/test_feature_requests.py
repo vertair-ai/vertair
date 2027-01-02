@@ -30,8 +30,9 @@ from tests.test_library_decision_put import manager, pm_agents
 from tests.test_library_prd_projects import import_into
 from tests.test_library_work_item import PROJECT
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
-from tests.test_v82_audit_story_support import BARE_PROJECT, DRAFTING
-from workitems import assignment, project_config, store
+from tests.test_document_projects import NAMED, OTHER, SHELF
+from tests.test_v82_audit_story_support import ADJUDICATING, BARE_PROJECT, DRAFTING
+from workitems import assignment, project_config, registry, store
 from workitems.models import WorkItem, WorkItemHistory, WorkItemLink
 
 __all__ = ['lib', 'committed_lib', 'permissive_jira', 'pm_agents']
@@ -590,3 +591,141 @@ def test_req02_two_different_requests_at_the_same_moment_that_share_a_feature_gi
     refused(two, 409, 'FEATURE_IN_REQUEST')
     assert two.json()['draftingTask'] == merge['id']
     assert counts()[:2] == (2, 1)
+
+
+# ------------------------------------------- Shared Library REQ-09
+
+SHELF_TABLE = (
+    '| Capability | Classification | Detailed specification |\n'
+    '| --- | --- | --- |\n'
+    '| Alpha | Required | [alpha.md](features/alpha.md) |\n'
+    '| Beta | Required | [beta.md](features/beta.md) |\n'
+    '| Gamma | Optional | to be drafted |\n'
+    '| Delta | Optional | to be drafted |\n'
+)
+
+
+def shelf_record(path: str) -> Artifact:
+    return Artifact.objects.get(file=f'git/{SHELF}/{FOLDER}/{path}')
+
+
+def shelf_typed(path: str, document_type: str, *, prd: Artifact | None = None, projects=(),
+                status: str | None = None) -> Artifact:
+    Artifact.objects.filter(file=f'git/{SHELF}/{FOLDER}/{path}').update(
+        document_type_id=document_type, governing_prd=prd, projects=list(projects), status=status)
+    return shelf_record(path)
+
+
+@pytest.fixture
+def shared_registry(settings, tmp_path):
+    """The registry fixture of ``test_document_projects`` with the agents
+    that a request to merge needs: the two projects NAMED and OTHER, and
+    BARE_PROJECT without the drafting agent; read again as at a restart, and
+    the present one restored after the test."""
+    agents = ['refinement-agent', 'backend-agent', DRAFTING, ADJUDICATING]
+    path = tmp_path / 'projects-shared-merge.json'
+    path.write_text(json.dumps({'projects': [
+        {'name': NAMED, 'jiraProjectKey': 'AT', 'agents': agents},
+        {'name': OTHER, 'jiraProjectKey': 'BO', 'agents': agents},
+        {'name': BARE_PROJECT, 'jiraProjectKey': 'BP', 'agents': ['refinement-agent', 'backend-agent']},
+    ]}))
+    original = settings.PROJECTS_CONFIG_PATH
+    settings.PROJECTS_CONFIG_PATH = str(path)
+    registry.load(force=True)
+    yield
+    settings.PROJECTS_CONFIG_PATH = original
+    registry.load(force=True)
+
+
+def make_shelf(env) -> dict:
+    """The one library SHELF, which no project is named after. A PRD of
+    OTHER and NAMED, in that order, whose table names Alpha of NAMED and
+    Beta of OTHER and has the planned rows Gamma and Delta; a specification
+    of the PRD without a project."""
+    import_into(env, SHELF, {
+        'shared/PRD.md': ('# Both\n\n' + SHELF_TABLE).encode(),
+        'shared/features/alpha.md': b'# Feature Specification: Alpha\n',
+        'shared/features/beta.md': b'# Feature Specification: Beta\n',
+        'shared/features/loose.md': b'# Feature Specification: Loose\n',
+    }, folder=FOLDER)
+    prd = shelf_typed('shared/PRD.md', PRD_TYPE, projects=[OTHER, NAMED])
+    return {
+        'prd': prd,
+        'alpha': shelf_typed('shared/features/alpha.md', FEATURE_TYPE, prd=prd, projects=[NAMED], status='Draft'),
+        'beta': shelf_typed('shared/features/beta.md', FEATURE_TYPE, prd=prd, projects=[OTHER], status='Draft'),
+        'loose': shelf_typed('shared/features/loose.md', FEATURE_TYPE, prd=prd, status='Draft'),
+    }
+
+
+@pytest.fixture
+def shelf(lib, shared_registry):  # noqa: F811
+    return make_shelf(lib)
+
+
+def row(shelf, name: str) -> str:
+    return f'{shelf["prd"].id}:{name}'
+
+
+def shelf_body(shelf, features, project: str = NAMED) -> dict:
+    return {'id': str(uuid.uuid4()), 'project': project, 'action': 'merge', 'features': features,
+            'text': 'One page.'}
+
+
+def test_shared_req09_features_of_two_projects_answer_400_with_both_names_and_nothing_is_created(shelf):
+    before = counts()
+    message = refused(ask(manager(), shelf_body(shelf, [key(shelf['alpha']), key(shelf['beta'])])), 400,
+                      'FEATURES_OF_TWO_PROJECTS')
+    assert NAMED in message and OTHER in message and 'Beta' in message
+    nothing_written(before)
+
+
+def test_shared_req09_a_planned_row_of_a_shared_prd_belongs_to_each_of_its_projects(shelf):
+    session = manager()
+    for project in (NAMED, OTHER):
+        response = ask(session, shelf_body(shelf, [row(shelf, 'gamma'), row(shelf, 'delta')], project))
+        assert response.status_code == 201, response.content
+        step = WorkItem.objects.get(id=response.json()['stepItem'])
+        assert step.project == project
+
+
+def test_shared_req09_a_planned_row_merges_with_a_specification_of_the_project_of_the_request(shelf):
+    response = ask(manager(), shelf_body(shelf, [key(shelf['alpha']), row(shelf, 'gamma')]))
+    assert response.status_code == 201, response.content
+    refused(ask(manager(), shelf_body(shelf, [key(shelf['beta']), row(shelf, 'delta')])), 400,
+            'FEATURES_OF_TWO_PROJECTS')
+
+
+def test_shared_req09_a_specification_without_a_project_is_refused_and_the_prds_projects_are_named(shelf):
+    before = counts()
+    message = refused(ask(manager(), shelf_body(shelf, [key(shelf['alpha']), key(shelf['loose'])])), 400,
+                      'FEATURES_OF_TWO_PROJECTS')
+    assert 'Loose' in message and 'missing' in message
+    assert f'{OTHER}, {NAMED}' in message
+    nothing_written(before)
+
+
+def test_shared_req09_a_key_that_no_project_has_keeps_409_unknown_feature_and_stands_first(shelf):
+    unknown = str(uuid.uuid4())
+    before = counts()
+    message = refused(ask(manager(), shelf_body(shelf, [key(shelf['beta']), unknown])), 409, 'UNKNOWN_FEATURE')
+    assert unknown in message
+    nothing_written(before)
+
+
+def test_shared_req09_the_project_checks_stand_before_the_features(shelf):
+    """Row 6 (``AGENT_NOT_ENABLED``) still answers before any feature is
+    looked at."""
+    before = counts()
+    refused(ask(manager(), shelf_body(shelf, [key(shelf['alpha']), key(shelf['beta'])], BARE_PROJECT)), 409,
+            'AGENT_NOT_ENABLED')
+    nothing_written(before)
+
+
+def test_shared_req09_feature_refusals_orders_the_new_code_after_unknown_and_gives_its_status(shelf):
+    ArtifactSupersession.objects.create(superseding=shelf['loose'], superseded=shelf['alpha'], actor='tester')
+    unknown = str(uuid.uuid4())
+    found = feature_requests.feature_refusals(NAMED, [key(shelf['alpha']), key(shelf['beta']), unknown])
+    assert [(r.key, r.code, r.status) for r in found] == [
+        (unknown, 'UNKNOWN_FEATURE', 409), (key(shelf['beta']), 'FEATURES_OF_TWO_PROJECTS', 400),
+        (key(shelf['alpha']), 'FEATURE_REPLACED', 409)]
+    assert found[1].refused().response.status_code == 400
