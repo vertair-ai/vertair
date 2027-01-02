@@ -1,45 +1,18 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { MessageSquare, X } from 'lucide-react';
+import { useBottomBar } from '../platform/bottomBar';
+import { useVisibleViewport } from '../platform/visibleViewport';
 import { useQuestionOpen } from './openQuestion';
 import { useWide } from './wide';
-
-/** The top and the height of the visible part of the window, or null where the browser has no `visualViewport`. */
-type Viewport = { top: number; height: number };
-
-function readViewport(): Viewport | null {
-  const v = window.visualViewport;
-  return v ? { top: v.offsetTop, height: v.height } : null;
-}
-
-/**
- * The visible part of the window while `watch` is true. On a phone the on-screen keyboard shrinks it, and the panel
- * follows it so that the message box and "Send" stay above the keyboard.
- */
-function useViewport(watch: boolean): Viewport | null {
-  const [viewport, setViewport] = useState<Viewport | null>(() => (watch ? readViewport() : null));
-  useEffect(() => {
-    const v = window.visualViewport;
-    if (!watch || !v) {
-      setViewport(null);
-      return;
-    }
-    const update = () => setViewport(readViewport());
-    update();
-    v.addEventListener('resize', update);
-    v.addEventListener('scroll', update);
-    return () => {
-      v.removeEventListener('resize', update);
-      v.removeEventListener('scroll', update);
-    };
-  }, [watch]);
-  return viewport;
-}
 
 /**
  * The Chat button and the frame of its panel (Chat on every page, REQ-01, REQ-02). Closed, it draws the button at the
  * lower right; open, the panel stands over the button's place, beside the page's right edge in a wide window and over the
  * whole window on a phone. While a blocking question is open (`useQuestionOpen`) it draws neither. The children stay
  * mounted all the time, with `hidden` on their frame, so the chat's text and stream are untouched by closing or a question.
+ *
+ * Where a page draws a bar at its lower edge (`useBottomBar`, REQ-21), the button stands 1rem above that bar, and while
+ * the person types there with the keyboard open it is not drawn. An open panel stays as it is.
  *
  * Opening moves the focus to the element the children mark with `data-chat-focus`; closing gives it back to the button.
  * Escape closes the panel and stops there, so it never reaches the dialogs' handlers on `document`.
@@ -58,7 +31,8 @@ export function ChatDock({
   const question = useQuestionOpen();
   const wide = useWide();
   const shown = open && !question;
-  const viewport = useViewport(shown && !wide);
+  const viewport = useVisibleViewport(shown && !wide);
+  const bar = useBottomBar();
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
 
@@ -109,11 +83,12 @@ export function ChatDock({
 
   return (
     <>
-      {!open && !question && (
+      {!open && !question && !bar.typing && (
         <button
           ref={button}
           type="button"
           onClick={onOpen}
+          style={bar.height > 0 ? { bottom: `calc(1rem + ${bar.height}px)` } : undefined}
           className="fixed bottom-4 right-4 z-[60] flex h-10 cursor-pointer items-center gap-2 rounded-full border border-solid border-border bg-surface px-4 font-sans text-[13px] font-semibold text-foreground [box-shadow:var(--shadow-md)]"
         >
           <MessageSquare size={16} aria-hidden="true" />
