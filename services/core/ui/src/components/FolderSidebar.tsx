@@ -66,7 +66,7 @@ const Row = memo(function Row({ repo, entry, path, depth, state }: { repo: strin
     <li>
       <button
         type="button"
-        aria-current={current ? 'page' : undefined}
+        aria-current={current ? 'true' : undefined}
         onClick={() => state.onOpenFile(entry.ref)}
         title={path}
         style={pad}
@@ -185,7 +185,7 @@ export function FolderSidebar({ listing, currentRef, onOpenFile }: { listing: Li
                 <li key={a.id}>
                   <button
                     type="button"
-                    aria-current={a.id === currentRef ? 'page' : undefined}
+                    aria-current={a.id === currentRef ? 'true' : undefined}
                     onClick={() => onOpenFile(a.id)}
                     title={a.originalFilename}
                     className={`flex w-full cursor-pointer items-center gap-1.5 border-0 py-1 text-left text-[13px] text-foreground ${a.id === currentRef ? OPEN_ROW : 'bg-transparent hover:bg-surface'}`}

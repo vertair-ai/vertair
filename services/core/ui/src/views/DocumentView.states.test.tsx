@@ -123,6 +123,17 @@ describe('the error banner (REQ-12)', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  test('with no document open the focus stays in the area of the message', async () => {
+    mockApi({ files }).on((req) => (req.path.includes('a.md') ? { status: 500, body: { error: 'no answer' } } : undefined));
+    const user = renderApp(`#/documents?ref=${encodeURIComponent(OPEN)}`);
+    const alert = await screen.findByRole('alert');
+    const area = alert.parentElement;
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    await user.click(within(alert).getByRole('button', { name: 'Close message' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(document.activeElement).toBe(area);
+  });
+
   test('on a touch screen the focus goes to the title, so no keyboard opens', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({
       matches: query === '(pointer: coarse)',
