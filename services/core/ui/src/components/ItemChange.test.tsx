@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
+import type { Features } from '../platform/features';
 import { readWorkItem, type WorkItemDetail } from '../platform/workItems';
 import { mockApi, type Recorded } from '../testing/mockApi';
 import { agentSentence, ItemChange, ItemFeature, ITEM_CHANGED_TEXT, ITEM_CHANGED_UNREAD_TEXT, LOST_TEXT, LOST_UNREAD_TEXT } from './ItemChange';
@@ -500,5 +501,56 @@ describe('the keyboard focus after a refused or lost change', () => {
     await screen.findByRole('alert');
     await waitFor(() => expect(save()).toBeEnabled());
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  });
+});
+
+describe('the Feature field of a story in a shared library (Shared Library REQ-11)', () => {
+  const OWN = { id: 'spec-beta', name: 'Invoices of Beta' };
+  const answer = (project: string): Features => ({
+    projects: ['alpha', 'beta'],
+    project,
+    prds: [{ id: 'prd-shared', name: 'shared-lib/prds/billing.md', title: 'Billing' }],
+    features: [
+      {
+        key: `spec-${project}`,
+        name: project === 'beta' ? OWN.name : 'Invoices of Alpha',
+        document: { id: `spec-${project}`, name: `shared-lib/features/spec-${project}.md` },
+        prd: 'prd-shared',
+        state: 'planned',
+        stories: { done: 0, total: 0 },
+        needsAttention: false,
+        shippedIn: null,
+        replaced: false,
+      },
+    ],
+    unreadable: [],
+    storiesWithoutFeature: 0,
+  });
+  const REFUSAL = 'The story belongs to the project beta, and the specification spec-beta belongs to the project alpha.';
+
+  function storySetup(change: () => Answer) {
+    const api = mockApi({ features: (project) => (project === undefined ? undefined : answer(project)) });
+    api.on((req) => (req.path === `/api/work-items/${ID}/change` ? change() : undefined));
+    const user = userEvent.setup();
+    render(<ItemFeature item={item({ project: 'beta', type: 'story', feature: null })} onChanged={() => {}} onReread={() => {}} />);
+    return { api, user };
+  }
+
+  it("offers the features of the story's own project, under the shared PRD", async () => {
+    const { api, user } = storySetup(() => ({ status: 200, body: item() }));
+    await user.click(screen.getByRole('button', { name: 'Change feature' }));
+    await waitFor(() => expect(optionsOf('Feature')).toEqual(['No feature', OWN.name]));
+    expect(within(box('Feature')).getByRole('group', { name: 'Billing' })).toBeInTheDocument();
+    expect(api.requests.filter((r) => r.path.startsWith('/api/features')).map((r) => r.path)).toEqual(['/api/features?project=beta']);
+  });
+
+  it("shows Core's refusal of a specification of another project as Core words it, naming both projects", async () => {
+    const { user } = storySetup(() => ({ status: 409, body: { error: 'FEATURE_NOT_OFFERED', message: REFUSAL } }));
+    await user.click(screen.getByRole('button', { name: 'Change feature' }));
+    await waitFor(() => expect(optionsOf('Feature')).toContain(OWN.name));
+    await user.selectOptions(box('Feature'), OWN.name);
+    await user.click(save());
+    expect(await screen.findByRole('alert')).toHaveTextContent(REFUSAL);
+    expect(screen.getByRole('alert').textContent).toBe(REFUSAL);
   });
 });

@@ -209,6 +209,75 @@ test('with one project there is no project select', async () => {
   expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull();
 });
 
+describe('the projects of a shared library (Shared Library REQ-12)', () => {
+  // A library named after neither project: the view learns the project from Core's answer, never from a name.
+  const SHARED_PRD = { id: 'prd-shared', name: 'shared-lib/prds/billing.md', title: 'Billing' };
+  const spec = (key: string, name: string) => ({
+    key,
+    name,
+    document: { id: key, name: `shared-lib/features/${key}.md` },
+    prd: SHARED_PRD.id,
+    state: 'planned' as const,
+    stories: { done: 0, total: 0 },
+    needsAttention: false,
+    shippedIn: null,
+    replaced: false,
+  });
+  const answerOf = (project: string): Features => ({
+    projects: ['alpha', 'beta'],
+    project,
+    prds: [SHARED_PRD],
+    features: project === 'alpha' ? [spec('spec-alpha', 'Invoices of Alpha')] : [spec('spec-beta', 'Invoices of Beta')],
+    unreadable: [],
+    storiesWithoutFeature: 0,
+  });
+  // Without a project in the address, Core chooses beta, which is not the first of the list.
+  const core = (project: string | undefined) => (project === undefined ? answerOf('beta') : ['alpha', 'beta'].includes(project) ? answerOf(project) : undefined);
+
+  test("without a project in the address it shows the project that Core's answer names, in the select and in the links", async () => {
+    const { api } = await open('#/features', core);
+    expect(featureReads(api).map((r) => r.path)).toEqual(['/api/features']);
+    expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('beta');
+    expect(keysIn(group('planned'))).toEqual(['spec-beta']);
+    expect(screen.getByRole('link', { name: 'New PRD' })).toHaveAttribute('href', '#/new-prd?project=beta');
+  });
+
+  test('a project in the address is read and chosen', async () => {
+    const { api } = await open('#/features?project=alpha', core);
+    expect(featureReads(api).map((r) => r.path)).toEqual(['/api/features?project=alpha']);
+    expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('alpha');
+    expect(keysIn(group('planned'))).toEqual(['spec-alpha']);
+  });
+
+  test("a shared PRD stands under each project with only that project's features, as Core gives them", async () => {
+    const { user } = await open('#/features?project=alpha', core);
+    expect(within(card('spec-alpha')).getByRole('link', { name: 'Billing' })).toBeInTheDocument();
+    expect(document.querySelector('[data-feature="spec-beta"]')).toBeNull();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'beta');
+    await waitFor(() => expect(window.location.hash).toBe('#/features?project=beta'));
+    await screen.findByRole('link', { name: 'Invoices of Beta' });
+    expect(within(card('spec-beta')).getByRole('link', { name: 'Billing' })).toBeInTheDocument();
+    expect(document.querySelector('[data-feature="spec-alpha"]')).toBeNull();
+    expect(within(screen.getByRole('combobox', { name: 'PRD' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['All', 'Billing']);
+  });
+
+  test('the view filters nothing by project: each feature of the answer shows', async () => {
+    const both = (project: string | undefined) => {
+      const a = core(project);
+      return a === undefined ? a : { ...a, features: [spec('spec-alpha', 'Invoices of Alpha'), spec('spec-beta', 'Invoices of Beta')] };
+    };
+    await open('#/features?project=alpha', both);
+    expect(keysIn(group('planned'))).toEqual(['spec-alpha', 'spec-beta']);
+  });
+
+  test("with one project there is no select and no project's name on the page (REQ-15)", async () => {
+    await open('#/features', () => ({ ...answerOf('alpha'), projects: ['alpha'] }));
+    expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull();
+    expect(keysIn(group('planned'))).toEqual(['spec-alpha']);
+    expect(document.body.textContent).not.toMatch(/\balpha\b/);
+  });
+});
+
 test('a failed read shows the error with "Try again", which reads again', async () => {
   const api = mockApi();
   let fail = true;
