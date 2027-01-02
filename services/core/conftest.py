@@ -16,8 +16,47 @@ import os
 import sys
 from pathlib import Path
 
-os.environ.setdefault('PGHOST', 'localhost')
-os.environ.setdefault('PGPORT', '15432')
+
+def _address(environ, name):
+    """`<host>:<port>` from the setting `name`, split in two, or None when the
+    setting is unset or empty. A value of any other shape stops the run: a
+    suite pointed at the wrong address fails every test, and none of those
+    failures says why."""
+    value = environ.get(name, '')
+    if not value:
+        return None
+    host, _, port = value.rpartition(':')
+    if not host or not port.isdigit():
+        raise SystemExit(f"conftest.py: {name} must be <host>:<port>, and is {value!r}")
+    return host, port
+
+
+def apply_test_addresses(environ):
+    """Points the suite at its Postgres and Redis.
+
+    A test suite declared to the pipeline runs with its own services, and is
+    given their addresses in `TEST_POSTGRES` and `TEST_REDIS`, each
+    `<host>:<port>`. A set one replaces the address variables below. An unset
+    one leaves them as they always were — whatever the caller exported, else
+    the fixed ports of docker-compose.test.yml — so a developer's own run does
+    not change."""
+    postgres = _address(environ, 'TEST_POSTGRES')
+    if postgres:
+        environ['PGHOST'], environ['PGPORT'] = postgres
+    else:
+        environ.setdefault('PGHOST', 'localhost')
+        environ.setdefault('PGPORT', '15432')
+
+    redis_address = _address(environ, 'TEST_REDIS')
+    if redis_address:
+        environ['REDIS_TEST_URL'] = 'redis://%s:%s' % redis_address
+        environ['REDIS_URL'] = environ['REDIS_TEST_URL']
+    else:
+        environ.setdefault('REDIS_TEST_URL', 'redis://localhost:16399')
+        environ.setdefault('REDIS_URL', environ['REDIS_TEST_URL'])
+
+
+apply_test_addresses(os.environ)
 os.environ.setdefault('PGUSER', 'workitem')
 os.environ.setdefault('PGPASSWORD', 'workitem')
 os.environ.setdefault('PGDATABASE', 'workitem')
@@ -25,9 +64,6 @@ os.environ.setdefault('PGDATABASE', 'workitem')
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 os.environ.setdefault('VERTAIR_MODULES_PATH', str(_REPO_ROOT.parent / 'setup' / 'modules'))
 os.environ.setdefault('PROJECTS_CONFIG_PATH', str(_REPO_ROOT / 'scrummaster' / 'test' / 'fixtures' / 'projects.json'))
-
-os.environ.setdefault('REDIS_TEST_URL', 'redis://localhost:16399')
-os.environ.setdefault('REDIS_URL', os.environ['REDIS_TEST_URL'])
 
 import pytest  # noqa: E402
 import redis as redis_lib  # noqa: E402
