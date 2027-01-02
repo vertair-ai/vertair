@@ -1,12 +1,13 @@
 import { syntaxTree } from '@codemirror/language';
-import { type Extension, Facet, type Range, RangeSet } from '@codemirror/state';
+import { type EditorState, type Extension, Facet, type Range, RangeSet } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { OPEN_COMMENT_LABEL, RESOLVED_COMMENT_LABEL, parseCommentMarkerFragment, parseCommentMarkers } from '../comment-threads';
 import { ImageWidget } from './images';
 import { linkAt } from './linkAt';
 import { tables } from './tables';
-import { hideThreadBlocks, ThreadMarker } from './threads';
+import { activeThread, hideThreadBlocks, markerOrdinal, ThreadMarker } from './threads';
+import { threadKey } from '../components/threads';
 
 /**
  * Live preview: styles the Markdown constructs in place and hides their syntax characters
@@ -135,9 +136,13 @@ interface Built {
   atomic: DecorationSet;
 }
 
+/** The key of the thread shown in the Comments panel; a preview without the field (chat answers, cards) has none. */
+const activeOf = (state: EditorState): string | null => state.field(activeThread, false) ?? null;
+
 function build(view: EditorView): Built {
   const { state } = view;
   const doc = state.doc;
+  const shown = activeOf(state);
   const out: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const ranges = view.visibleRanges;
@@ -221,7 +226,10 @@ function build(view: EditorView): Built {
             const source = doc.sliceString(n.from, n.to);
             const found = [...parseCommentMarkers(source)];
             if (found.length === 1 && found[0][1][0].from === 0 && found[0][1][0].to === source.length) {
-              hide(n.from, n.to, Decoration.replace({ widget: new ThreadMarker(found[0][0], found[0][1][0].status === 'resolved' ? RESOLVED_COMMENT_LABEL : OPEN_COMMENT_LABEL) }));
+              const id = found[0][0];
+              // Only the marker of the thread the Comments panel shows is marked, even when others share its id.
+              const active = shown !== null && shown === threadKey(id, markerOrdinal(doc, id, n.from));
+              hide(n.from, n.to, Decoration.replace({ widget: new ThreadMarker(id, found[0][1][0].status === 'resolved' ? RESOLVED_COMMENT_LABEL : OPEN_COMMENT_LABEL, active) }));
             }
             return false;
           }
@@ -381,7 +389,7 @@ const plugin = ViewPlugin.fromClass(
       this.built = build(view);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.viewportChanged || u.selectionSet || syntaxTree(u.startState) !== syntaxTree(u.state)) this.built = build(u.view);
+      if (u.docChanged || u.viewportChanged || u.selectionSet || syntaxTree(u.startState) !== syntaxTree(u.state) || activeOf(u.startState) !== activeOf(u.state)) this.built = build(u.view);
     }
   },
   {

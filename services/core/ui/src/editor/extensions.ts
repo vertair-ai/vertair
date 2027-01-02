@@ -10,7 +10,7 @@ import { livePreview } from './livePreview';
 import { openLink } from './openLink';
 import { indentList, LIST_LINE } from './renumber';
 import { tocWidgets } from './toc';
-import { protectThreadBlocks, separateThreadBlocks } from './threads';
+import { activeThread, protectThreadBlocks, separateThreadBlocks } from './threads';
 
 export const PLACEHOLDER = 'Click here to start writing.';
 
@@ -85,6 +85,7 @@ const listIndent = (out: boolean): Command => {
 export function editorExtensions(raw: boolean, extra: Extension = [], options: MarkdownOptions = {}): Extension {
   return [
     history(),
+    activeThread,
     protectThreadBlocks,
     separateThreadBlocks,
     formatKeymap,

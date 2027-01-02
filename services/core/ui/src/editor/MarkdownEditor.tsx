@@ -11,7 +11,7 @@ import { createCommentThread, formatCommentMarker, normalizeAnchor, serializeCom
 import { commentThreadCreationChanges } from '../comment-threads/editor/codemirror';
 import { createEditorState, modeCompartment, modeExtension } from './extensions';
 import { editorHost } from './host';
-import { threadEdit } from './threads';
+import { activeThread, setActiveThread, threadEdit } from './threads';
 import { normalizeEol } from '../document/eol';
 
 export interface EditorChange {
@@ -41,8 +41,14 @@ export interface EditorHandle {
    * character is kept, and the line at the top of the window stays; the Formatted or Raw view is not touched.
    */
   replaceText(next: string): void;
-  /** Scrolls the text at `offset` to the top of the canvas; `select` also puts the caret there. */
+  /**
+   * Brings the text at `offset` into view. With `select` (a heading from the outline) it goes to the top of the canvas and
+   * the caret goes there; without it (a comment's marker) the text moves only when the offset is out of sight, and then
+   * only as far as needed, with 20 pixels of space.
+   */
   reveal(offset: number, select?: boolean): void;
+  /** Scrolls the caret into view: the focused table cell when one has the focus, else the editor's caret; nothing without the focus. */
+  scrollCaretIntoView(): void;
   /**
    * Opens a thread on the selection `{from, to}` or at a caret offset: the marker goes where `safeMarkerPosition`
    * puts it and the block (with the agent note, once per file) at the end, as one undoable change.
@@ -99,6 +105,8 @@ interface Props {
    * The address is passed as written, decoded; its scheme is not judged here.
    */
   onLink?: (address: string | null) => void;
+  /** The key (`threadKey(id, ordinal)`) of the thread the Comments panel shows, or null: its marker is marked. */
+  activeThreadKey?: string | null;
 }
 
 /** The focused table cell of `v` and the caret's offset into its text, or null when no cell has the focus. */
@@ -241,6 +249,13 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
     reportLink();
   }, [props.tabId, props.text, props.raw]);
 
+  // The active thread's marker. After the tab swap: a restored state carries the value it was parked with.
+  useLayoutEffect(() => {
+    const v = view.current;
+    const want = props.activeThreadKey ?? null;
+    if (v && v.state.field(activeThread) !== want) v.dispatch({ effects: setActiveThread.of(want) });
+  }, [props.activeThreadKey, props.tabId]);
+
   // Formatted / Raw: the same state, a different mode extension.
   useLayoutEffect(() => {
     const v = view.current;
@@ -320,8 +335,16 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
         const at = Math.min(Math.max(offset, 0), v.state.doc.length);
         v.dispatch({
           ...(select ? { selection: { anchor: at } } : {}),
-          effects: EditorView.scrollIntoView(at, { y: 'start', yMargin: 20 }),
+          effects: EditorView.scrollIntoView(at, { y: select ? 'start' : 'nearest', yMargin: 20 }),
         });
+      },
+      scrollCaretIntoView() {
+        const v = view.current;
+        if (!v) return;
+        const focused = v.root.activeElement;
+        // A table cell has its own focus and its own caret, so the editor does not know where the person writes.
+        if (focused instanceof HTMLElement && focused !== v.contentDOM && v.contentDOM.contains(focused)) focused.scrollIntoView({ block: 'nearest' });
+        else if (v.hasFocus) v.dispatch({ effects: EditorView.scrollIntoView(v.state.selection.main.head, { y: 'nearest', yMargin: 16 }) });
       },
       createThread(target, author, body) {
         const v = view.current;
