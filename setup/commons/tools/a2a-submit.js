@@ -93,6 +93,51 @@ function parseSettlesNothing(value) {
 // `completed`'s two pull-request flags) — SKILL.md already says "only with
 // --reference-file" and nothing enforced it (V5.0 audit row 49). Shared by the
 // four operations that take a reference at all.
+/**
+ * The checked text of an open decision or a record (the stem `description` or
+ * `record`). The agent printed the file with its SHA-256 and checked the
+ * printed text; this reads the file exactly once, as bytes, refuses it when
+ * its hash is not the one given, and decodes those same bytes, changing and
+ * dropping none of them. `args[stem]` is then the text that was checked, and
+ * nothing reads the file again, so a file another session overwrites after
+ * this point cannot change what is sent. Stops at the first refusal.
+ */
+function readChecked(stem, args, problems) {
+  const file = args[`${stem}-file`];
+  const given = args[`${stem}-sha256`];
+  if (!/^[0-9a-f]{64}$/i.test(String(given))) {
+    problems.push(`--${stem}-sha256 must be 64 hexadecimal digits`);
+    return;
+  }
+  let bytes;
+  try {
+    bytes = fs.readFileSync(file);
+  } catch (err) {
+    problems.push(`--${stem}-file ${file} could not be read: ${err.message}`);
+    return;
+  }
+  const actual = crypto.createHash('sha256').update(bytes).digest('hex');
+  if (actual !== given.toLowerCase()) {
+    problems.push(
+      `--${stem}-file ${file} is not the text that was checked: its SHA-256 is ${actual}, but --${stem}-sha256 is ${given}. ` +
+      'The file changed after the check. Write your text again, check it again and give the new SHA-256'
+    );
+    return;
+  }
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    problems.push(`--${stem}-file ${file} is not valid UTF-8`);
+    return;
+  }
+  if (text.trim() === '') {
+    problems.push(`--${stem}-file ${file} is empty`);
+    return;
+  }
+  args[stem] = text;
+}
+
 function checkReferencePair(args, problems) {
   if (args['reference-function'] !== undefined && args['reference-file'] === undefined) {
     problems.push('--reference-function names the context inside the file --reference-file names, which was not given');
@@ -285,7 +330,7 @@ const OPERATIONS = {
   // --record-task-description it is an open decision, and the gateway also
   // creates its record task, linked to it by `records`.
   'create-person-task': {
-    summary: "PM Agents only: create a person's work item (--user) under --parent; add --record-task-description for an open decision, with --settles-nothing naming the option numbers that settle nothing (for example 3,4).",
+    summary: "PM Agents only: create a person's work item (--user) under --parent with --description; for an open decision add --record-task-description, with --settles-nothing naming the option numbers that settle nothing (for example 3,4), and give the checked description with --description-file and --description-sha256 instead of --description. For an open decision the tool then waits up to 60 seconds and compares what Core stored with what it sent.",
     state: 'working',
     flags: {
       ...TEXT,
@@ -293,15 +338,34 @@ const OPERATIONS = {
       parent: { type: 'string' },
       'display-name': { type: 'string' },
       description: { type: 'string' },
+      'description-file': { type: 'string' },
+      'description-sha256': { type: 'string' },
       artifact: { type: 'string' },
       'record-task-description': { type: 'string' },
       'settles-nothing': { type: 'string' },
     },
-    required: ['user', 'parent', 'display-name', 'description'],
+    required: ['user', 'parent', 'display-name'],
+    // An open decision's description is the checked text of a file
+    // (`readChecked`); any other person's task keeps plain --description.
     // Decision Status REQ-02: an open decision names the options that settle
     // nothing, by the rule of REQ-01: 1 to 20 different whole numbers above zero.
     check(args, problems) {
       const withRecordTask = args['record-task-description'] !== undefined;
+      const hasFile = args['description-file'] !== undefined;
+      const hasHash = args['description-sha256'] !== undefined;
+      if (withRecordTask) {
+        if (args.description !== undefined) {
+          problems.push('--description is not accepted for an open decision: give the checked text with --description-file and --description-sha256');
+        } else if (!hasFile || !hasHash) {
+          problems.push('--description-file and --description-sha256 are required with --record-task-description: write the description to a file, print it with its SHA-256, check the printed text, and give both');
+        } else {
+          readChecked('description', args, problems);
+        }
+      } else if (hasFile || hasHash) {
+        problems.push('--description-file and --description-sha256 belong to an open decision and are given only with --record-task-description');
+      } else if (args.description === undefined || args.description === '') {
+        problems.push('--description is required for "create-person-task" without --record-task-description');
+      }
       const marks = args['settles-nothing'];
       if (withRecordTask && marks === undefined) {
         problems.push('--settles-nothing is required with --record-task-description: the option numbers that settle nothing, for example 3,4');
@@ -324,7 +388,12 @@ const OPERATIONS = {
         description: args.description,
       };
       if (args.artifact !== undefined) data.artifactId = args.artifact;
-      if (args['record-task-description'] !== undefined) data.recordTaskDescription = args['record-task-description'];
+      if (args['record-task-description'] !== undefined) {
+        data.recordTaskDescription = args['record-task-description'];
+        // The id the gateway gives the open decision, so that this tool can
+        // read it back from Core and compare it.
+        data.personTaskId = crypto.randomUUID();
+      }
       if (args['settles-nothing'] !== undefined) data.settlesNothing = parseSettlesNothing(args['settles-nothing']);
       return data;
     },
@@ -333,20 +402,23 @@ const OPERATIONS = {
   // PM Agents only (PM Agents REQ-15): Core's `recordDecision` command, its
   // fields given as one JSON object.
   'record-decision': {
-    summary: 'PM Agents only: write a decision record; --record is the record as a JSON object.',
+    summary: 'PM Agents only: write a decision record; --record-file is a file holding the record as a JSON object, and --record-sha256 the SHA-256 of the file as it was checked. The tool then waits up to 60 seconds and compares what Core stored with what it sent.',
     state: 'working',
-    flags: { ...TEXT, record: { type: 'string' } },
-    required: ['record'],
+    flags: { ...TEXT, 'record-file': { type: 'string' }, 'record-sha256': { type: 'string' } },
+    required: ['record-file', 'record-sha256'],
     check(args, problems) {
-      if (args.record === undefined) return;
+      if (args['record-file'] === undefined || args['record-sha256'] === undefined) return;
+      const before = problems.length;
+      readChecked('record', args, problems);
+      if (problems.length > before || args.record === undefined) return;
       let parsed;
       try {
         parsed = JSON.parse(args.record);
       } catch (err) {
-        problems.push(`--record is not JSON: ${err.message}`);
+        problems.push(`--record-file is not JSON: ${err.message}`);
         return;
       }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) problems.push('--record is a JSON object');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) problems.push('--record-file is a JSON object');
     },
     data: args => ({ operation: 'record_decision', record: JSON.parse(args.record) }),
   },
@@ -511,6 +583,7 @@ function usage(operationName) {
   lines.push(`  ${TOOL} completed --text "Done — PR open." --pull-request https://github.com/o/r/pull/7`);
   lines.push('');
   lines.push('A non-zero exit means nothing was published. The reason is on stderr.');
+  lines.push('One exception: exit code 3 means that the message was published, but what Core stored is not what was sent, or could not be read. Do not send it again.');
   return lines.join('\n');
 }
 
@@ -631,28 +704,209 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // The ids Core lists as children of the story, or an Error when Core cannot
 // be read: `GET /work-items?parentId=<story id>`, the query the Refinement
 // Agent's instructions use too.
-function listChildIds(taskId) {
-  const base = (process.env.VERTAIR_CORE_URL || 'http://core:9100').replace(/\/+$/, '');
-  const target = new URL(`${base}/work-items?parentId=${encodeURIComponent(taskId)}`);
+function coreBase() {
+  return (process.env.VERTAIR_CORE_URL || 'http://core:9100').replace(/\/+$/, '');
+}
+
+// One GET of Core's API, bounded by CORE_TIMEOUT_MS. Resolves with the status
+// and the body as text; rejects only when Core could not be reached or did not
+// answer in time.
+function coreGet(pathAndQuery) {
+  const target = new URL(`${coreBase()}${pathAndQuery}`);
   const lib = target.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
     const req = lib.get(target, { headers: { Accept: 'application/json' }, timeout: CORE_TIMEOUT_MS }, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
-      res.on('end', () => {
-        try {
-          if (res.statusCode < 200 || res.statusCode >= 300) throw new Error(`Core answered ${res.statusCode}`);
-          const rows = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          if (!Array.isArray(rows)) throw new Error('Core answered something that is not a list');
-          resolve(new Set(rows.map(row => String(row.id).toLowerCase())));
-        } catch (err) {
-          reject(err);
-        }
-      });
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', reject);
     });
     req.on('timeout', () => req.destroy(new Error(`Core did not answer within ${CORE_TIMEOUT_MS} ms`)));
     req.on('error', reject);
   });
+}
+
+function listChildIds(taskId) {
+  return coreGet(`/work-items?parentId=${encodeURIComponent(taskId)}`).then(res => {
+    if (res.status < 200 || res.status >= 300) throw new Error(`Core answered ${res.status}`);
+    const rows = JSON.parse(res.body);
+    if (!Array.isArray(rows)) throw new Error('Core answered something that is not a list');
+    return new Set(rows.map(row => String(row.id).toLowerCase()));
+  });
+}
+
+// --- The comparison after the creation --------------------------------------
+//
+// An open decision and a decision record are read back from Core once the
+// message is published, and compared with what was sent: the text in memory,
+// never the file, which another session may have overwritten since.
+
+const READ_BACK_DEFAULT_MS = 60000;
+const READ_BACK_INTERVAL_MS = 1000;
+
+function readBackMs() {
+  const raw = process.env.A2A_SUBMIT_READ_BACK_MS;
+  if (raw === undefined || !/^[0-9]+$/.test(raw.trim())) return READ_BACK_DEFAULT_MS;
+  const value = Number(raw.trim());
+  return Number.isSafeInteger(value) && value > 0 ? value : READ_BACK_DEFAULT_MS;
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Once per second until Core answers 200 or the time is up. 404 is "not there
+// yet"; any other failure is remembered as the reason, and the reading goes on.
+async function readBack(pathAndQuery, limitMs) {
+  const deadline = Date.now() + limitMs;
+  let reason = null;
+  for (;;) {
+    try {
+      const res = await coreGet(pathAndQuery);
+      if (res.status === 200) {
+        try {
+          return { item: JSON.parse(res.body) };
+        } catch (err) {
+          reason = `Core answered something that is not JSON: ${err.message}`;
+        }
+      } else if (res.status === 404) {
+        reason = null;
+      } else {
+        reason = `Core answered ${res.status}`;
+      }
+    } catch (err) {
+      reason = err.message;
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) return { reason };
+    await sleep(Math.min(READ_BACK_INTERVAL_MS, left));
+  }
+}
+
+function firstTextDifference(sent, stored) {
+  const a = Array.from(sent);
+  const b = Array.from(stored);
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
+  const cut = chars => JSON.stringify(chars.slice(i, i + 60).join(''));
+  return `First difference at character ${i + 1}: sent ${cut(a)}, stored ${cut(b)}.`;
+}
+
+const isBlank = v => v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+const orNull = v => (v === undefined ? null : v);
+const lower = v => (typeof v === 'string' ? v.toLowerCase() : v);
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function sameMoment(a, b) {
+  if (a == null && b == null) return true;
+  const x = Date.parse(a);
+  const y = Date.parse(b);
+  return !Number.isNaN(x) && x === y;
+}
+
+function normPremises(list) {
+  return (Array.isArray(list) ? list : []).map(p => ({
+    statement: p && p.statement,
+    kind: p && p.kind,
+    binding: orNull(p && p.binding),
+  }));
+}
+
+function normOptions(list, whatHappens) {
+  return (Array.isArray(list) ? list : [])
+    .map(o => ({
+      number: o && o.number,
+      whatHappens: o && o[whatHappens],
+      example: orNull(o && o.example),
+      cost: orNull(o && o.cost),
+    }))
+    .sort((x, y) => (x.number > y.number ? 1 : x.number < y.number ? -1 : 0));
+}
+
+function idSet(list) {
+  return [...new Set((Array.isArray(list) ? list : []).map(id => String(id).toLowerCase()))].sort();
+}
+
+// The fields of a decision record that are compared, in order: the name it
+// was sent under, the value sent, the value stored, and whether they are equal.
+function recordFields(sent, stored) {
+  const reason = v => (isBlank(v) ? 'no reason given' : v);
+  return [
+    ['id', sent.id, stored.id, (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase()],
+    ['question', sent.question, stored.question],
+    ['background', sent.background, stored.background],
+    ['decidedBy', sent.decidedBy, stored.decided_by],
+    ['menuPick', sent.menuPick, stored.menu_pick_number],
+    ['chosen', sent.chosen, stored.chosen_option_number],
+    ['reason', sent.reason, stored.reason, (a, b) => reason(a) === b],
+    ['decidedAt', sent.decidedAt, stored.decided_at, sameMoment],
+    ['sources', sent.sources, stored.sources, (a, b) => sameJson(a == null ? [] : a, b == null ? [] : b)],
+    ['supersedes', sent.supersedes, stored.supersedes, (a, b) => lower(orNull(a)) === lower(orNull(b))],
+    ['premises', sent.premises, stored.premises, (a, b) => sameJson(normPremises(a), normPremises(b))],
+    ['options', sent.options, stored.options, (a, b) => sameJson(normOptions(a, 'whatHappens'), normOptions(b, 'what_happens'))],
+    ['workItemIds', sent.workItemIds, stored.work_item_ids, (a, b) => sameJson(idSet(a), idSet(b))],
+  ];
+}
+
+function showValue(value) {
+  const text = value === undefined ? 'undefined' : JSON.stringify(value);
+  return text.length > 200 ? text.slice(0, 200) : text;
+}
+
+function firstRecordDifference(sent, stored) {
+  for (const [name, a, b, equal] of recordFields(sent, stored || {})) {
+    const same = equal ? equal(a, b) : sameJson(a, b);
+    if (!same) return `Field ${name}: sent ${showValue(a)}, stored ${showValue(b)}.`;
+  }
+  return null;
+}
+
+// What this submission asks to read back, or null.
+function readBackTarget(created) {
+  if (!created) return null;
+  if (created.operation === 'create_person_task' && created.personTaskId) {
+    const id = created.personTaskId;
+    return {
+      thing: `open decision ${id}`,
+      checked: `person task ${id}`,
+      path: `/work-items/${encodeURIComponent(id)}`,
+      difference: stored => {
+        const have = stored && typeof stored.description === 'string' ? stored.description : null;
+        if (have === created.description) return null;
+        return firstTextDifference(created.description, have === null ? '' : have);
+      },
+    };
+  }
+  if (created.operation === 'record_decision' && created.record && typeof created.record.id === 'string') {
+    const id = created.record.id;
+    return {
+      thing: `decision record ${id}`,
+      checked: `decision record ${id}`,
+      path: `/decision-records/${encodeURIComponent(id)}`,
+      difference: stored => firstRecordDifference(created.record, stored),
+    };
+  }
+  return null;
+}
+
+async function compareWithCore(target) {
+  const limit = readBackMs();
+  const seconds = Math.round(limit / 1000);
+  const result = await readBack(target.path, limit);
+  if (!result.item) {
+    if (result.reason) {
+      console.error(`${TOOL}: ${target.thing} was published, but Core could not be read within ${seconds} seconds (${result.reason}). Do not send it again before you have looked for it.`);
+    } else {
+      console.error(`${TOOL}: ${target.thing} was published, but Core did not show it within ${seconds} seconds. Do not send it again before you have looked for it.`);
+    }
+    process.exitCode = 3;
+    return;
+  }
+  const difference = target.difference(result.item);
+  if (difference) {
+    console.error(`${TOOL}: ${target.thing} was published, but Core holds another text. ${difference} Do not send it again.`);
+    process.exitCode = 3;
+    return;
+  }
+  console.log(`Checked: Core holds the text that was sent (${target.checked}).`);
 }
 
 // REQ-02: a blocker is a sibling, a subtask of this story. An id this session
@@ -810,6 +1064,7 @@ async function main() {
   const client = createClient({ url: redisUrl, socket: boundedSocket(redisUrl) });
   client.on('error', err => console.error(`[${TOOL}] Redis error:`, err.message));
 
+  let published = false;
   try {
     await client.connect();
     const entryId = await client.xAdd(stream, '*', toStreamFields(envelope));
@@ -832,6 +1087,7 @@ async function main() {
       );
     }
     const subtaskId = created && created.operation === 'create_subtask' ? created.subtaskId : undefined;
+    const personTaskId = created && created.operation === 'create_person_task' ? created.personTaskId : undefined;
     if (subtaskId) {
       try {
         recordSubtask(subtasksFile(context.commonsDir), context.taskId, subtaskId);
@@ -845,14 +1101,21 @@ async function main() {
     console.log(
       `Accepted: ${first} on task ${context.taskId} — ${stream} entry ${entryId} ` +
       `(message ${payload.message.messageId}, envelope ${envelope.messageId}` +
-      `${subtaskId ? `, subtask ${subtaskId}` : ''})`
+      `${subtaskId ? `, subtask ${subtaskId}` : ''}` +
+      `${personTaskId ? `, person task ${personTaskId}` : ''})`
     );
+    published = true;
   } catch (err) {
     console.error(`[${TOOL}] Failed to durably enqueue the "${first}" submission:`, err.message);
     process.exitCode = 1;
   } finally {
     await client.quit().catch(() => {});
   }
+
+  // Outside the `try` above: the message is published by now, so "Failed to
+  // durably enqueue" would be false here.
+  const target = published ? readBackTarget(created) : null;
+  if (target) await compareWithCore(target);
 }
 
 main().catch(err => {
