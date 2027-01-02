@@ -23,7 +23,7 @@ import { MarkdownEditor, type EditorHandle, type EditorSelection } from '../edit
 import { setLinkHandler } from '../editor/openLink';
 import { useDocument } from '../document/useDocument';
 import { guardClose } from '../platform/lifecycle';
-import { GateError } from '../platform/api';
+import { GateError, NoAnswerError } from '../platform/api';
 import { resolveLibraryRef } from '../platform/images';
 import { AGENT_SKILL, AGENT_SKILL_FILENAME } from '../agent-skill/skill';
 import {
@@ -40,6 +40,9 @@ import {
   type TreeEntry,
 } from '../platform/library';
 import { formatRoute, itemHref, parseHash, type Route } from '../route';
+
+/** What the error banner says when a save got no answer. */
+const NO_ANSWER_TEXT = 'Vertair did not answer, so it is not known whether this save arrived. Your text is still on this page. Press Save again.';
 
 /** The open document's place in the library: its ref, its record's id (null when it has none) and its repository. */
 interface Opened {
@@ -282,7 +285,11 @@ export function DocumentView({
           break;
         } catch (e) {
           if (!(e instanceof SaveConflictError)) {
-            if (isOpen()) failed(e);
+            // With no answer the save may or may not have arrived; the text stays unsaved and Save can be pressed again.
+            if (isOpen()) {
+              if (e instanceof NoAnswerError) setError(NO_ANSWER_TEXT);
+              else failed(e);
+            }
             return false;
           }
           if (!isOpen()) return false;
