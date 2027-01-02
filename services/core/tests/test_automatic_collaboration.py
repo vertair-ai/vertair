@@ -26,6 +26,7 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
+from artifacts.models import PRD_TYPE, Artifact
 from library import collaboration, gitrepo
 from tests.artifacts_support import give_second_factor
 from tests.test_library_app_git import _host_commit
@@ -386,10 +387,10 @@ def test_a_look_alike_does_not_stop_that_commits_task(acme, monkeypatch):
     original = collaboration._create_task
     seen = []
 
-    def with_decoys(repo, commit, documents):
+    def with_decoys(repo, commit, documents, **kwargs):
         seen.append(commit)
         _decoys(collaboration.task_name(commit))
-        original(repo, commit, documents)
+        original(repo, commit, documents, **kwargs)
 
     monkeypatch.setattr(collaboration, '_create_task', with_decoys)
     acme.merge()
@@ -454,3 +455,143 @@ def test_six_qualifying_merges_make_five_tasks_and_the_cap_lifts_after_sixty_min
     repo.write('docs/d5.md', thread_doc(extra='third try\n'))
     commit = repo.merge().json()['commit']
     assert f'Answer waiting threads: {commit}' in [t.display_name for t in repo.tasks()]
+
+
+# ------------------------------------------------- Shared Library REQ-08
+#
+# One library repository with a name of its own, which no project carries
+# unless a test registers it (the brief's rule 6). With one library
+# repository every registered project is connected to it (REQ-01).
+
+SHELF = 'oak-shelf'
+NORTH = 'north-app'
+SOUTH = 'south-app'
+BRIEF = 'Build Brief'
+
+
+def register(settings, tmp_path, *names):
+    """The registry of the neighbours' form, with these projects, each
+    naming the agent; read again as at a restart."""
+    (tmp_path / 'projects.json').write_text(json.dumps({'projects': [
+        {'name': name, 'jiraProjectKey': f'K{i}', 'agents': [AGENT, OTHER_AGENT]} for i, name in enumerate(names)
+    ]}))
+    settings.PROJECTS_CONFIG_PATH = str(tmp_path / 'projects.json')
+    registry.load(force=True)
+
+
+@pytest.fixture
+def shelf(lib, settings, tmp_path, catalog_with_the_agent):  # noqa: F811
+    """The shelf with a PRD of NORTH, a PRD of SOUTH, a PRD of SOUTH and
+    NORTH in that order, and a build brief; the feature on for both
+    projects."""
+    register(settings, tmp_path, NORTH, SOUTH)
+    repo = Repo(lib, SHELF)
+    repo.import_files({'north/PRD.md': PLAIN, 'south/PRD.md': PLAIN, 'both/PRD.md': PLAIN, 'brief.md': PLAIN})
+    for path, projects in (('north/PRD.md', [NORTH]), ('south/PRD.md', [SOUTH]), ('both/PRD.md', [SOUTH, NORTH])):
+        shelf_record(path).update(document_type_id=PRD_TYPE, projects=projects)
+    shelf_record('brief.md').update(document_type_id=BRIEF)
+    turn_on(NORTH)
+    turn_on(SOUTH)
+    return repo
+
+
+def shelf_record(path: str):
+    return Artifact.objects.filter(file=f'git/{SHELF}/docs/{path}')
+
+
+def tasks_of(project: str):
+    return list(collaboration._own_tasks(project))
+
+
+def linked(task) -> list[str]:
+    return sorted(link.artifact.path for link in WorkItemArtifactLink.objects.filter(work_item=task))
+
+
+def test_one_merge_with_a_comment_in_a_document_of_each_project_makes_one_task_in_each(shelf):
+    shelf.write('docs/north/PRD.md', WAITING)
+    shelf.write('docs/south/PRD.md', thread_doc(thread_id='t2'))
+    commit = shelf.merge().json()['commit']
+    (north,) = tasks_of(NORTH)
+    (south,) = tasks_of(SOUTH)
+    assert north.display_name == south.display_name == f'Answer waiting threads: {commit}'
+    assert linked(north) == [f'git/{SHELF}/docs/north/PRD.md']
+    assert linked(south) == [f'git/{SHELF}/docs/south/PRD.md']
+    # Each description names only the documents of its project; the address stays the repository's.
+    assert 'Path: docs/north/PRD.md' in north.description and 'south' not in north.description
+    assert 'Path: docs/south/PRD.md' in south.description and 'north' not in south.description
+    assert f'Repository: {SHELF}' in north.description
+    assert f'Working tree: /var/lib/vertair/library-work/{SHELF}/docs/south/PRD.md' in south.description
+    assert WorkItem.objects.filter(project=SHELF).count() == 0
+
+
+def test_with_the_second_projects_switch_off_only_the_first_gets_its_task(shelf):
+    ProjectConfig.objects.filter(project=SOUTH).update(automatic_collaboration=False)
+    shelf.write('docs/north/PRD.md', WAITING)
+    shelf.write('docs/south/PRD.md', WAITING)
+    shelf.merge()
+    assert len(tasks_of(NORTH)) == 1
+    assert tasks_of(SOUTH) == []
+
+
+def test_a_failure_while_the_first_task_is_created_leaves_the_next_projects_task(shelf, monkeypatch, caplog):
+    original = store.create_work_item
+
+    def fail_for_north(payload, **kwargs):
+        if payload['project'] == NORTH:
+            original(payload, **kwargs)  # written, then undone with its project's transaction
+            raise RuntimeError('the task write failed')
+        return original(payload, **kwargs)
+
+    monkeypatch.setattr(store, 'create_work_item', fail_for_north)
+    shelf.write('docs/north/PRD.md', WAITING)
+    shelf.write('docs/south/PRD.md', WAITING)
+    with caplog.at_level(logging.ERROR):
+        body = shelf.merge().json()
+    assert body['result'] == 'merged'
+    assert tasks_of(NORTH) == []
+    (south,) = tasks_of(SOUTH)
+    assert linked(south) == [f'git/{SHELF}/docs/south/PRD.md']
+    assert any(body['commit'] in r.getMessage() and 'task not created' in r.getMessage() and NORTH in r.getMessage()
+               for r in caplog.records)
+
+
+def test_a_prd_of_both_projects_counts_for_its_first_project(shelf):
+    shelf.write('docs/both/PRD.md', WAITING)
+    shelf.merge()
+    (south,) = tasks_of(SOUTH)
+    assert linked(south) == [f'git/{SHELF}/docs/both/PRD.md']
+    assert tasks_of(NORTH) == []
+
+
+def test_a_build_brief_has_no_project_and_counts_for_the_project_the_repository_is_named_after(
+        shelf, settings, tmp_path):
+    # No project carries the repository's name: the brief makes no task anywhere.
+    shelf.write('docs/brief.md', WAITING)
+    shelf.write('docs/north/PRD.md', WAITING)
+    shelf.merge()
+    (north,) = tasks_of(NORTH)
+    assert linked(north) == [f'git/{SHELF}/docs/north/PRD.md']
+    assert WorkItem.objects.filter(display_name__startswith=collaboration.NAME_PREFIX).count() == 1
+
+    # A project of the repository's name: the brief's task is that project's, and NORTH's is its own.
+    register(settings, tmp_path, NORTH, SOUTH, SHELF)
+    turn_on(SHELF)
+    shelf.write('docs/brief.md', thread_doc(extra='again\n'))
+    shelf.write('docs/north/PRD.md', thread_doc(extra='again\n'))
+    commit = shelf.merge().json()['commit']
+    (brief,) = tasks_of(SHELF)
+    assert brief.display_name == f'Answer waiting threads: {commit}'
+    assert linked(brief) == [f'git/{SHELF}/docs/brief.md']
+    assert [linked(t) for t in tasks_of(NORTH) if t.display_name == brief.display_name] == [
+        [f'git/{SHELF}/docs/north/PRD.md']]
+
+
+def test_the_same_merge_twice_creates_no_second_task_in_a_project(shelf):
+    shelf.write('docs/north/PRD.md', WAITING)
+    shelf.write('docs/south/PRD.md', WAITING)
+    commit = shelf.merge().json()['commit']
+    assert (len(tasks_of(NORTH)), len(tasks_of(SOUTH))) == (1, 1)
+    with gitrepo.git_lock():
+        collaboration.after_merge(gitrepo.Repo(SHELF), commit=commit, added=[],
+                                  changed=['docs/north/PRD.md', 'docs/south/PRD.md'])
+    assert (len(tasks_of(NORTH)), len(tasks_of(SOUTH))) == (1, 1)
