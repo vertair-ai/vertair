@@ -11,6 +11,11 @@ Gamma, and briefs that the tests type when they need them. Agent execution
 is not started: the task is only created. The tests with two requests at the
 same moment use real transactions (``committed_lib``), one thread and so one
 database connection for each request, and a limit on every wait.
+
+Shared Library REQ-08, at the end of this file: two projects share the one
+library SHELF, whose name is its own (the brief's rule 6), with a registry
+of the form of ``test_document_projects.projects`` in which both projects
+have the drafting agent.
 """
 
 from __future__ import annotations
@@ -27,15 +32,16 @@ from django.test import Client
 from django.test.utils import CaptureQueriesContext
 
 from artifacts import in_progress
-from artifacts.models import FEATURE_TYPE, Artifact, ArtifactStatusChange, ArtifactSupersession
+from artifacts.models import FEATURE_TYPE, PRD_TYPE, Artifact, ArtifactStatusChange, ArtifactSupersession
 from library import announce, build_brief, feature_start, gitrepo, reshape_accept
 from library.prd_reviews import Refused
 from tests.jira_fixture import permissive_jira  # noqa: F401 - a fixture
+from tests.test_document_projects import NAMED, OTHER, SHELF
 from tests.test_feature_requests import FOLDER as REQUESTS_FOLDER, _make_library
 from tests.test_features_list import FOLDER, _add_features, story, typed
 from tests.test_features_single import (  # noqa: F401 - briefed and briefed_without_agent are fixtures
-    APPROVED_BY_ANN, READY, START_FILES, _brief_text, _make_start_library, briefed, briefed_without_agent,
-    no_drafting_agent, story_task,
+    APPROVED_BY_ANN, READY, START_FILES, _brief_text, _make_start_library, brief_entry, briefed,
+    briefed_without_agent, briefs, no_drafting_agent, story_task,
 )
 from tests.test_library_app_support import committed_lib, csrf, lib, merge, person  # noqa: F401 - fixtures
 from tests.test_library_decision_put import manager, pm_agents  # noqa: F401 - pm_agents is a fixture
@@ -44,7 +50,7 @@ from tests.test_library_work_item import PROJECT
 from tests.test_library_work_item_comment import WAIT_S, in_thread, wait_for_a_blocked_backend
 from tests.test_reshape_accept_checks import drafted, the_manager
 from tests.test_v82_audit_story_support import DRAFTING
-from workitems import assignment, project_config, store, write_gate
+from workitems import assignment, project_config, registry, store, write_gate
 from workitems.models import OutboxEvent, WorkItem, WorkItemArtifactLink, WorkItemHistory
 
 REPLACED = 'This build brief was replaced.'
@@ -810,3 +816,218 @@ def test_req15_a_start_and_a_library_merge_of_the_brief_and_a_specification_at_t
     assert response.json()['result'] == 'merged' and response.json()['coreNotified'] == 'yes'
     assert status_of(briefed['alpha']) == 'In Progress'
     assert Artifact.objects.get(id=briefed['alpha'].id).document_type_id == FEATURE_TYPE
+
+
+# ---------------------------------------------------- Shared Library REQ-08
+
+SHELF_TABLE = (
+    '| Capability | Classification | Detailed specification |\n'
+    '| --- | --- | --- |\n'
+    + ''.join(f'| {name.title()} | Required | [{name}.md](features/{name}.md) |\n'
+              for name in ('alpha', 'beta', 'gamma', 'delta', 'epsilon'))
+)
+SHELF_FILES = {
+    'two/PRD.md': ('# Two projects\n\n' + SHELF_TABLE).encode(),
+    **{f'two/features/{name}.md': f'# Feature Specification: {name.title()}\n'.encode()
+       for name in ('alpha', 'beta', 'gamma', 'delta', 'epsilon')},
+    'two/brief-other.md': _brief_text(APPROVED_BY_ANN, '[beta.md](features/beta.md) REQ-01',
+                                      '[gamma.md](features/gamma.md) REQ-01'),
+    'two/brief-both.md': _brief_text(APPROVED_BY_ANN, '[alpha.md](features/alpha.md) REQ-01',
+                                     '[beta.md](features/beta.md) REQ-01'),
+    'two/brief-missing-one.md': _brief_text(APPROVED_BY_ANN, '[beta.md](features/beta.md) REQ-01',
+                                            '[delta.md](features/delta.md) REQ-01'),
+    'two/brief-missing-two.md': _brief_text(APPROVED_BY_ANN, '[delta.md](features/delta.md) REQ-01',
+                                            '[epsilon.md](features/epsilon.md) REQ-01'),
+    'two/brief-three.md': _brief_text(APPROVED_BY_ANN, '[alpha.md](features/alpha.md) REQ-01',
+                                      '[beta.md](features/beta.md) REQ-01', '[delta.md](features/delta.md) REQ-01'),
+}
+
+
+def _registry(settings, tmp_path, drafting: dict):
+    """The registry with NAMED and OTHER, read again as at a restart, and the
+    present one restored after the test. ``drafting`` says for each project
+    whether it has the drafting agent."""
+    path = tmp_path / 'projects-shared-start.json'
+    path.write_text(json.dumps({'projects': [
+        {'name': name, 'jiraProjectKey': key,
+         'agents': ['backend-agent', DRAFTING] if drafting[name] else ['backend-agent']}
+        for name, key in ((NAMED, 'AT'), (OTHER, 'BO'))]}))
+    original = settings.PROJECTS_CONFIG_PATH
+    settings.PROJECTS_CONFIG_PATH = str(path)
+    registry.load(force=True)
+    yield
+    settings.PROJECTS_CONFIG_PATH = original
+    registry.load(force=True)
+
+
+@pytest.fixture
+def drafting_projects(settings, tmp_path):
+    yield from _registry(settings, tmp_path, {NAMED: True, OTHER: True})
+
+
+@pytest.fixture
+def other_without_drafting(settings, tmp_path):
+    yield from _registry(settings, tmp_path, {NAMED: True, OTHER: False})
+
+
+def shelf(path: str, document_type: str, *, prd: Artifact | None = None, projects=(),
+          status: str | None = None) -> Artifact:
+    Artifact.objects.filter(file=f'git/{SHELF}/{FOLDER}/{path}').update(
+        document_type_id=document_type, governing_prd=prd, projects=list(projects), status=status)
+    return Artifact.objects.get(file=f'git/{SHELF}/{FOLDER}/{path}')
+
+
+def _make_shelf(env) -> dict:
+    """A PRD of OTHER and NAMED; Alpha of NAMED, Beta and Gamma of OTHER,
+    Delta and Epsilon without a project (their project is missing), each
+    Ready for Audit; five approved briefs."""
+    import_into(env, SHELF, SHELF_FILES, folder=FOLDER)
+    prd = shelf('two/PRD.md', PRD_TYPE, projects=[OTHER, NAMED])
+    made = {'prd': prd}
+    for name, projects in (('alpha', [NAMED]), ('beta', [OTHER]), ('gamma', [OTHER]), ('delta', []),
+                           ('epsilon', [])):
+        made[name] = shelf(f'two/features/{name}.md', FEATURE_TYPE, prd=prd, projects=projects, status=READY)
+    for name in ('other', 'both', 'missing-one', 'missing-two', 'three'):
+        made[f'brief_{name.replace("-", "_")}'] = shelf(f'two/brief-{name}.md', feature_start.BRIEF_TYPE)
+    return made
+
+
+@pytest.fixture
+def shelved(lib, drafting_projects):  # noqa: F811
+    return _make_shelf(lib)
+
+
+@pytest.fixture
+def shelved_without_drafting(lib, other_without_drafting):  # noqa: F811
+    return _make_shelf(lib)
+
+
+SEVERAL = ('This build brief covers specifications of the projects {}. '
+           'Write one build brief for each project, and have each approved.')
+
+
+def shelf_story(document: Artifact, project: str) -> str:
+    item_id = str(uuid.uuid4())
+    store.create_work_item({'id': item_id, 'project': project, 'type': 'story', 'displayName': 'a story',
+                            'status': 'proposed',
+                            'specificationLink': {'artifactId': str(document.id), 'requirementId': 'REQ-01'}},
+                           actor='tester')
+    return item_id
+
+
+def test_shared_req08_a_brief_for_features_of_the_second_project_gives_its_task(shelved):
+    brief = shelved['brief_other']
+    assert read(brief) == {
+        'offered': True, 'missing': None, 'approval': 'Ann, December 30',
+        'covers': [entry(shelved['beta'], 'Beta'), entry(shelved['gamma'], 'Gamma')], 'task': None,
+    }
+    response = start(manager('starter'), brief)
+    assert response.status_code == 201, response.content
+    task = WorkItem.objects.get(id=response.json()['task'])
+    # The project of the specifications; neither the library's name nor the
+    # first registered project.
+    assert task.project == OTHER
+    assert task.display_name == 'Write stories: A Build Brief'
+    assert status_of(shelved['beta']) == status_of(shelved['gamma']) == 'In Progress'
+
+
+def test_shared_req08_a_brief_for_both_projects_is_not_offered_and_covers_both(shelved):
+    brief = shelved['brief_both']
+    answer = read(brief)
+    refused_with(answer, SEVERAL.format(f'{NAMED}, {OTHER}'))
+    assert answer['covers'] == [entry(shelved['alpha'], 'Alpha'), entry(shelved['beta'], 'Beta')]
+    before = state()
+    _refused(start(manager('starter'), brief, shelved['alpha'], shelved['beta']), 409, 'NOT_OFFERED',
+             SEVERAL.format(f'{NAMED}, {OTHER}'))
+    assert state() == before
+
+
+def test_shared_req08_a_replaced_specification_does_not_count(shelved):
+    brief = shelved['brief_both']
+    ArtifactSupersession.objects.create(superseding=shelved['gamma'], superseded=shelved['alpha'],
+                                        actor='tester')
+    answer = read(brief)
+    assert answer['offered'] is True, answer
+    assert answer['covers'] == [entry(shelved['beta'], 'Beta')]
+    response = start(manager('starter'), brief)
+    assert response.status_code == 201, response.content
+    assert WorkItem.objects.get(id=response.json()['task']).project == OTHER
+
+
+def test_shared_req08_the_missing_project_of_one_covered_specification(shelved):
+    brief = shelved['brief_missing_one']
+    sentence = 'The project of this specification is missing: Delta. Choose its project there.'
+    answer = read(brief)
+    refused_with(answer, sentence)
+    assert answer['covers'] == [entry(shelved['beta'], 'Beta'), entry(shelved['delta'], 'Delta')]
+    before = state()
+    _refused(start(manager('starter'), brief, shelved['beta'], shelved['delta']), 409, 'NOT_OFFERED', sentence)
+    assert state() == before
+
+
+def test_shared_req08_the_missing_project_of_two_covered_specifications(shelved):
+    brief = shelved['brief_missing_two']
+    sentence = ('The project of these specifications is missing: Delta, Epsilon. '
+                'Choose the project of each there.')
+    answer = read(brief)
+    refused_with(answer, sentence)
+    assert answer['covers'] == [entry(shelved['delta'], 'Delta'), entry(shelved['epsilon'], 'Epsilon')]
+    _refused(start(manager('starter'), brief, shelved['delta'], shelved['epsilon']), 409, 'NOT_OFFERED',
+             sentence)
+
+
+def test_shared_req08_the_missing_project_is_checked_before_the_projects(shelved):
+    # Alpha and Beta are of two projects, and the project of Delta is missing.
+    answer = read(shelved['brief_three'])
+    refused_with(answer, 'The project of this specification is missing: Delta. Choose its project there.')
+    assert answer['covers'] == [entry(shelved['alpha'], 'Alpha'), entry(shelved['beta'], 'Beta'),
+                                entry(shelved['delta'], 'Delta')]
+
+
+def test_shared_req08_row_6_comes_before_a_new_check(shelved):
+    shelf_story(shelved['alpha'], NAMED)
+    refused_with(read(shelved['brief_both']), 'This feature already has stories: Alpha.')
+
+
+def test_shared_req08_a_new_check_comes_before_row_7(shelved):
+    set_status(shelved['beta'], 'Draft')
+    refused_with(read(shelved['brief_both']), SEVERAL.format(f'{NAMED}, {OTHER}'))
+    set_status(shelved['delta'], 'Draft')
+    refused_with(read(shelved['brief_missing_one']),
+                 'The project of this specification is missing: Delta. Choose its project there.')
+
+
+def test_shared_req08_row_8_checks_the_project_of_the_specifications(shelved_without_drafting):
+    refused_with(read(shelved_without_drafting['brief_other']),
+                 f'The agent {DRAFTING} is not enabled in the project {OTHER}. You cannot start a build there.')
+
+
+def test_shared_req08_a_project_that_changes_between_the_read_and_the_press(shelved):
+    brief = shelved['brief_other']
+    client = manager('starter')
+    assert read(brief, client)['offered'] is True
+    Artifact.objects.filter(id=shelved['gamma'].id).update(projects=[NAMED])
+    before = state()
+    _refused(start(client, brief, shelved['beta'], shelved['gamma']), 409, 'NOT_OFFERED',
+             SEVERAL.format(f'{OTHER}, {NAMED}'))
+    assert state() == before
+    Artifact.objects.filter(id=shelved['beta'].id).update(projects=[NAMED])
+    response = start(client, brief, shelved['beta'], shelved['gamma'])
+    assert response.status_code == 201, response.content
+    assert WorkItem.objects.get(id=response.json()['task']).project == NAMED
+
+
+def test_shared_req08_a_project_missing_between_the_read_and_the_press(shelved):
+    brief = shelved['brief_other']
+    client = manager('starter')
+    assert read(brief, client)['offered'] is True
+    Artifact.objects.filter(id=shelved['gamma'].id).update(projects=[])
+    _refused(start(client, brief, shelved['beta'], shelved['gamma']), 409, 'NOT_OFFERED',
+             'The project of this specification is missing: Gamma. Choose its project there.')
+
+
+def test_shared_req08_the_briefs_of_a_feature_of_the_second_project_and_of_one_without_a_project(shelved):
+    assert briefs(shelved['beta']) == [brief_entry(shelved[name]) for name in (
+        'brief_both', 'brief_missing_one', 'brief_other', 'brief_three')]
+    assert briefs(shelved['delta']) == [brief_entry(shelved[name]) for name in (
+        'brief_missing_one', 'brief_missing_two', 'brief_three')]
