@@ -196,10 +196,18 @@ export function FeaturesView({ route, go }: { route: FeaturesRoute; go: (next: R
 
   return (
     <div className="px-4 py-6 md:px-6">
-      {/* The feature modal puts the focus here when it closes with no control to give it back to (REQ-12). */}
-      <h1 id="features-heading" tabIndex={-1} className="score-title m-0 mb-4 outline-none">
-        Features
-      </h1>
+      {/* The title, and "New PRD" in its row (R14 of "Workflow moves into Tasks and Ontology"). The link does not wait for the
+          read, so it shows while the page loads, after a failed read and in a project without features. It opens the form with
+          the chosen project: the project of the answer once it came, else the project of the address. The row wraps on a phone. */}
+      <div className="mb-4 flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-2">
+        {/* The feature modal puts the focus here when it closes with no control to give it back to (REQ-12). */}
+        <h1 id="features-heading" tabIndex={-1} className="score-title m-0 outline-none">
+          Features
+        </h1>
+        <a href={formatRoute({ view: 'new-prd', project: project ?? route.project })} className={`${button} inline-flex items-center text-foreground no-underline`}>
+          New PRD
+        </a>
+      </div>
       {error !== null && (
         <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 rounded-control border border-destructive px-3 py-2 text-destructive">
           <span>{error}</span>
