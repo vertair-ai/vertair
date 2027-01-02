@@ -163,7 +163,7 @@ const conflict = (id, dispatchId = nextId()) => redispatchImplementationOwner(id
 function reportOf(w, id, sent = w.sentTo(id).at(-1), status = 'completed') {
   return {
     kind: 'task_status', project: PROJECT, messageId: nextId(), taskId: id, contextId: 'ctx', correlationId: sent.envelopeId,
-    payload: { status, ticket_key: id, agent_name: 'backend-agent' },
+    payload: { status, ticket_key: id, agent_name: PROJECT },
   };
 }
 const deliver = report => dispatchGatewayOperation(report, PROJECT);
@@ -1106,9 +1106,21 @@ test('Session Recovery REQ-02: a report that is not for the latest dispatch has 
   assert.deepEqual(await judgeReport(PROJECT, failedReportOf(w, 'A', 'exit_code_1'), reader('A')), { silent: false, repeated: false, recovery: null, ownPath: null });
 });
 
+// A reassignment as Core records it: the item's agent, and one row of its history.
+function reassigned(w, id, agent) {
+  const item = w.items[id];
+  const newest = Math.max(...item.history.map(row => Date.parse(row.occurred_at)));
+  item.history.push({
+    id: randomUUID(), field: 'assignee_agent_id', old_value: item.assignee_agent_id, new_value: agent,
+    occurred_at: new Date(Math.max(newest, Date.parse(w.flight(id).latestDispatch.at)) + 1).toISOString(),
+  });
+  item.assignee_agent_id = agent;
+}
+
 const CHANGED_DURING_THE_SESSION = {
   'moved by a person': w => w.move('A', 'in-review'),
-  'reassigned to another agent': w => { w.items.A.assignee_agent_id = 'refinement-agent'; },
+  'reassigned to another agent': w => reassigned(w, 'A', 'refinement-agent'),
+  'reassigned and given back': w => { reassigned(w, 'A', 'refinement-agent'); reassigned(w, 'A', 'backend-agent'); },
   'given to a person': w => { Object.assign(w.items.A, { assignee_agent_id: null, assignee_user: 'pat' }); },
   cancelled: w => w.move('A', 'cancelled'),
   finished: w => w.move('A', 'done'),
@@ -1129,16 +1141,15 @@ test('Session Recovery REQ-02: the dispatch\'s own move to in-progress is the on
   const { at } = w.flight('A').latestDispatch;
   const after = w.items.A.history.filter(row => Date.parse(row.occurred_at) > Date.parse(at));
   assert.deepEqual(after.map(row => row.new_value), ['in-progress'], 'the test sees the dispatch\'s own move');
-  assert.equal(itemStillWaits(w.items.A, 'backend-agent', at), true);
-  assert.equal(itemStillWaits(w.items.A, 'backend-agent', Date.parse(at)), true);
-  // The report names another agent than the item's.
-  assert.equal(itemStillWaits(w.items.A, 'refinement-agent', at), false);
-  assert.equal(itemStillWaits(w.items.A, undefined, at), false);
-  assert.equal(itemStillWaits(null, 'backend-agent', at), false);
-  assert.equal(itemStillWaits(w.items.A, 'backend-agent', 'not a time'), false);
+  assert.equal(itemStillWaits(w.items.A, at), true);
+  assert.equal(itemStillWaits(w.items.A, Date.parse(at)), true);
+  assert.equal(itemStillWaits({ ...w.items.A, assignee_agent_id: null }, at), false);
+  assert.equal(itemStillWaits(null, at), false);
+  assert.equal(itemStillWaits(w.items.A, 'not a time'), false);
+  // The runtime puts the name that its container shows into the report, never the agent's id.
   const report = failedReportOf(w, 'A', 'exit_code_SIGKILL');
-  report.payload.agent_name = 'refinement-agent';
-  assert.equal((await judgeReport(PROJECT, report, reader('A'))).recovery, null);
+  report.payload.agent_name = PROJECT;
+  assert.equal((await judgeReport(PROJECT, report, reader('A'))).recovery, 'process');
 });
 
 test('Session Recovery REQ-02: itemStillWaits counts every status row after the dispatch but its own move to in-progress', () => {
@@ -1146,14 +1157,16 @@ test('Session Recovery REQ-02: itemStillWaits counts every status row after the 
   const item = rows => ({ id: 'A', status: 'in-progress', baseline: 'in-progress', assignee_agent_id: 'backend-agent', history: rows });
   const AT = '2026-01-01T00:01:30Z';
   const before = [row('r1', 'proposed', 'ready', 0), row('r2', 'ready', 'in-progress', 1)];
-  assert.equal(itemStillWaits(item(before), 'backend-agent', AT), true, 'no row after the dispatch: a re-prompt');
-  assert.equal(itemStillWaits(item([before[0], row('r2', 'ready', 'in-progress', 2)]), 'backend-agent', AT), true);
-  assert.equal(itemStillWaits(item([before[0], row('r2', 'in-review', 'in-progress', 2)]), 'backend-agent', AT), true, 'the gate\'s own move from review');
-  assert.equal(itemStillWaits(item([...before, row('r3', 'in-progress', 'ready', 2), row('r4', 'ready', 'in-progress', 3)]), 'backend-agent', AT), false);
-  assert.equal(itemStillWaits(item([...before, row('r3', 'in-progress', 'in-review', 2)]), 'backend-agent', AT), false);
-  assert.equal(itemStillWaits(item([before[0], row('r2', 'ready', 'in-progress', 2), row('r3', 'in-progress', 'blocked', 3)]), 'backend-agent', AT), false);
+  assert.equal(itemStillWaits(item(before), AT), true, 'no row after the dispatch: a re-prompt');
+  assert.equal(itemStillWaits(item([before[0], row('r2', 'ready', 'in-progress', 2)]), AT), true);
+  assert.equal(itemStillWaits(item([before[0], row('r2', 'in-review', 'in-progress', 2)]), AT), true, 'the gate\'s own move from review');
+  assert.equal(itemStillWaits(item([...before, row('r3', 'in-progress', 'ready', 2), row('r4', 'ready', 'in-progress', 3)]), AT), false);
+  assert.equal(itemStillWaits(item([...before, row('r3', 'in-progress', 'in-review', 2)]), AT), false);
+  assert.equal(itemStillWaits(item([before[0], row('r2', 'ready', 'in-progress', 2), row('r3', 'in-progress', 'blocked', 3)]), AT), false);
   // Rows of other fields do not count.
-  assert.equal(itemStillWaits(item([...before, { id: 'r5', field: 'assignee', old_value: 'x', new_value: 'backend-agent', occurred_at: '2026-01-01T00:05:00Z' }]), 'backend-agent', AT), true);
+  assert.equal(itemStillWaits(item([...before, { id: 'r5', field: 'assignee_user', old_value: 'x', new_value: 'pat', occurred_at: '2026-01-01T00:05:00Z' }]), AT), true);
+  // A reassignment does, also back to the same agent.
+  assert.equal(itemStillWaits(item([...before, { id: 'r6', field: 'assignee_agent_id', old_value: 'x', new_value: 'backend-agent', occurred_at: '2026-01-01T00:05:00Z' }]), AT), false);
 });
 
 for (const path of ['re-prompt', 'recovery']) {
@@ -1171,7 +1184,7 @@ for (const path of ['re-prompt', 'recovery']) {
     const report = failedReportOf(w, 'A', 'exit_code_1');
     const read = reader('A');
     assert.deepEqual(await judgeReport(PROJECT, report, read), { silent: false, repeated: false, recovery: null, ownPath: path });
-    assert.equal(itemStillWaits(await read(), 'backend-agent', w.flight('A').latestDispatch.at), true, 'only the path stands in the way');
+    assert.equal(itemStillWaits(await read(), w.flight('A').latestDispatch.at), true, 'only the path stands in the way');
     assert.deepEqual(w.flight('A').reports.at(-1), { id: report.messageId, silent: false, recovery: null, ownPath: path });
   });
 }

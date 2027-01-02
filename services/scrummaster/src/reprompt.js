@@ -59,22 +59,24 @@ function recoveryCause(reason) {
 // The paths of a dispatch's second session. Its failure gets no new attempt.
 const SECOND_SESSION_PATHS = ['re-prompt', 'recovery'];
 
-// Session Recovery REQ-02's fifth condition: the item still waits for `agent`.
-// It is assigned to that agent, is at no baseline that waits for nobody, and
-// has no status row after `dispatchTime` but the dispatch's own move to
-// `in-progress`. As isWanted sees it, that move is no dispatching one; it can
-// only be the first row after the dispatch, because the item then is in
-// progress, and a later move there follows another row. A time that cannot be
-// read waits for nothing.
-function itemStillWaits(item, agent, dispatchTime) {
-  if (!item || !agent || item.assignee_agent_id !== agent) return false;
+// Session Recovery REQ-02's fifth condition: the item still waits for the agent
+// of the dispatch. It has an agent and was not reassigned after `dispatchTime`,
+// is at no baseline that waits for nobody, and has no status row after that time
+// but the dispatch's own move to `in-progress`. As isWanted sees it, that move
+// is no dispatching one; it can only be the first row after the dispatch,
+// because the item then is in progress, and a later move there follows another
+// row. A time that cannot be read waits for nothing. The report cannot say who
+// the agent is: its `agent_name` is the name that the container shows, which is
+// the project's.
+function itemStillWaits(item, dispatchTime) {
+  if (!item || !item.assignee_agent_id) return false;
   if (NOT_WAITING_FOR_AN_AGENT.includes(admission.baselineStatus(item))) return false;
   const since = typeof dispatchTime === 'number' ? dispatchTime : Date.parse(dispatchTime);
   if (Number.isNaN(since)) return false;
-  const later = (item.history || [])
-    .filter(row => row.field === 'status' && Date.parse(row.occurred_at) > since);
-  if (later.length === 0) return true;
-  return later.length === 1 && later[0].new_value === 'in-progress';
+  const later = (item.history || []).filter(row => Date.parse(row.occurred_at) > since);
+  if (later.some(row => row.field === 'assignee_agent_id')) return false;
+  const moves = later.filter(row => row.field === 'status');
+  return moves.length === 0 || (moves.length === 1 && moves[0].new_value === 'in-progress');
 }
 
 // Judge a report of any outcome, once, and clear the mark. Returns the verdict
@@ -117,14 +119,14 @@ function judgeReport(project, envelope, readItem) {
 // REQ-02's five conditions, read in judgeReport's section before the mark is
 // cleared. The item is read last, and only when the rest hold.
 async function recoveryOf(envelope, flight, ownPath, readItem) {
-  const { status, reason, agent_name: agent } = envelope.payload || {};
+  const { status, reason } = envelope.payload || {};
   if (status !== 'failed') return null;
   const cause = recoveryCause(reason);
   if (!cause) return null;
   if (ownPath === null || SECOND_SESSION_PATHS.includes(ownPath)) return null;
   if (flight.submitted) return null;
   if (typeof readItem !== 'function') return null;
-  return itemStillWaits(await readItem(), agent, flight.latestDispatch.at) ? cause : null;
+  return itemStillWaits(await readItem(), flight.latestDispatch.at) ? cause : null;
 }
 
 // ---------------------------------------------------------------------------
