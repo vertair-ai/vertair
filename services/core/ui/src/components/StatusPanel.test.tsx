@@ -167,7 +167,7 @@ describe('the section "Facts in Vertair" on its own (Facts about a Document REQ-
 /** The projects beside the type and the status (Shared Library REQ-05, REQ-15). Each library here has a name of its own. */
 describe('the projects of the document', () => {
   const prd = (s: Partial<DocumentStatus> = {}) =>
-    status({ severalProjects: true, projects: ['alpha', 'beta'], projectMissing: false, projectChoices: ['alpha', 'beta', 'gamma'], projectsHistory: [], ...s });
+    status({ documentType: 'Major-version PRD', severalProjects: true, projects: ['alpha', 'beta'], projectMissing: false, projectChoices: ['alpha', 'beta', 'gamma'], projectsHistory: [], ...s });
   const spec = (s: Partial<DocumentStatus> = {}) =>
     status({ documentType: 'Feature Specification', severalProjects: true, projects: ['alpha'], projectMissing: false, projectChoices: ['alpha', 'beta'], projectsHistory: [], ...s });
   const shown = () => panel().querySelector('[data-field="projects"]');

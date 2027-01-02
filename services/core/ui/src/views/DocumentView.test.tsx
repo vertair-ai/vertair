@@ -1051,7 +1051,7 @@ describe('the facts in Vertair and the open approval requests (Facts about a Doc
 /** The projects saved with the status route (Shared Library REQ-05). The library here has a name of its own in the names. */
 describe('the projects of the open document', () => {
   const shared = (s: Partial<DocumentStatus> = {}) =>
-    status({ severalProjects: true, projects: ['alpha', 'beta'], projectMissing: false, projectChoices: ['alpha', 'beta'], projectsHistory: [], ...s });
+    status({ documentType: 'Major-version PRD', severalProjects: true, projects: ['alpha', 'beta'], projectMissing: false, projectChoices: ['alpha', 'beta'], projectsHistory: [], ...s });
   const panel = () => screen.getByRole('region', { name: 'Facts in Vertair' });
   const projects = () => panel().querySelector('[data-field="projects"]');
   const posts = (api: ReturnType<typeof mockApi>, answer: (body: Record<string, unknown>) => { status: number; body: object }) => {

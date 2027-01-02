@@ -15,7 +15,7 @@ const file = (name: string, e: Partial<Extract<TreeEntry, { type: 'file' }>> = {
 });
 
 const entries = (): TreeEntry[] => [
-  file('shared.md', { documentType: 'PRD', projects: ['alpha', 'beta'], projectMissing: false }),
+  file('shared.md', { documentType: 'Major-version PRD', projects: ['alpha', 'beta'], projectMissing: false }),
   file('spec.md', { documentType: 'Feature Specification', projects: ['beta'], projectMissing: false }),
   file('lost.md', { documentType: 'Feature Specification', projects: [], projectMissing: true }),
   file('note.md', { documentType: 'Decision' }),
@@ -51,7 +51,7 @@ test('a row that is neither a PRD nor a specification shows no project', () => {
 
 test('the names are plain text', () => {
   const name = '<i>odd</i>';
-  render(<FolderSidebar listing={listing(true, [file('x.md', { documentType: 'PRD', projects: [name] })])} currentRef={null} onOpenFile={() => undefined} />);
+  render(<FolderSidebar listing={listing(true, [file('x.md', { documentType: 'Major-version PRD', projects: [name] })])} currentRef={null} onOpenFile={() => undefined} />);
   expect(projectsOf('x.md')).toBe(name);
   expect(row('x.md').querySelector('i')).toBeNull();
 });

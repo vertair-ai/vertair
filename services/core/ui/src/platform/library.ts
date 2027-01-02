@@ -158,6 +158,9 @@ export type MergeResult =
 /** The statuses Core lets a person set (`SETTABLE_BY_CALLER`, REQ-10). */
 export const PERSON_STATUSES = ['Draft', 'WIP', 'Ready for Audit'] as const;
 
+/** The name of the document type of a PRD, as Core sends it. */
+export const PRD_TYPE = 'Major-version PRD';
+
 /** The words that stand where a missing project's name would be (Shared Library REQ-05). */
 export const PROJECT_MISSING = 'project missing';
 

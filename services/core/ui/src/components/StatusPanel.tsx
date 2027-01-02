@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { PERSON_STATUSES, PROJECT_MISSING, type DocumentStatus, type FactsWrite } from '../platform/library';
+import { PERSON_STATUSES, PRD_TYPE, PROJECT_MISSING, type DocumentStatus, type FactsWrite } from '../platform/library';
 import { DocumentFacts } from './DocumentFacts';
 import { useSendFocus } from './useSendFocus';
 
@@ -43,7 +43,7 @@ function DocumentProjects({ status, busy, onSave }: { status: DocumentStatus; bu
   const names = status.projects ?? [];
   const missing = status.projectMissing === true;
   const choices = status.projectChoices ?? null;
-  const isPrd = status.documentType === 'PRD';
+  const isPrd = status.documentType === PRD_TYPE;
   const [draft, setDraft] = useState<string[] | null>(null);
   const groupId = useId();
   if (status.severalProjects !== true || (names.length === 0 && !missing && (choices === null || onSave === undefined))) return null;
