@@ -12,6 +12,7 @@ import { useReportOpen } from '../chat/openThing';
 import { FolderSidebar } from '../components/FolderSidebar';
 import { StatusPanel } from '../components/StatusPanel';
 import { StartBuild } from '../components/StartBuild';
+import { ApprovalNotice } from '../components/ApprovalNotice';
 import { LibraryTray, type TrayClose } from '../components/LibraryTray';
 import { MergePanel, type RepoMergeState } from '../components/MergePanel';
 import { DocumentsByStatus } from '../components/DocumentsByStatus';
@@ -36,6 +37,8 @@ import {
   refusalText,
   saveDocument,
   setStatus as setDocumentStatus,
+  setFacts as setDocumentFacts,
+  type FactsWrite,
   type DocumentStatus,
   type Listing,
   type TreeEntry,
@@ -155,10 +158,19 @@ export function DocumentView({
   const activeId = session.activeId;
   const [listing, setListing] = useState<Listing | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
+  // The open document's id as of the last render, so that the answer of a facts save for another document changes nothing.
+  const openedId = useRef<string | null>(null);
+  openedId.current = opened?.id ?? null;
   const [binary, setBinary] = useState<Binary | null>(null);
   const [status, setStatus] = useState<DocumentStatus | null>(null);
   const [statusRefusal, setStatusRefusal] = useState<string | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
+  // The last status read for the open document, for its facts and its open approval requests (Facts about a Document REQ-11,
+  // REQ-12). Unlike `status` it is kept while the status is read again for the same document, so that an open facts form and
+  // the notice stay on the page; opening another document and a failed read clear it, as they clear the status.
+  const [factsStatus, setFactsStatus] = useState<DocumentStatus | null>(null);
+  const [factsBusy, setFactsBusy] = useState(false);
+  const [factsRefusal, setFactsRefusal] = useState<string | null>(null);
   // The id of the open document when its last read status says it is a Build Brief (Reshape Features REQ-16). It is kept while
   // a status is read again, so that the start stays on the page, and an open confirmation with it.
   const [briefId, setBriefId] = useState<string | null>(null);
@@ -222,13 +234,16 @@ export function DocumentView({
     setStatus(null);
     if (id === null) {
       setBriefId(null);
+      setFactsStatus(null);
       return;
     }
     try {
       const read = await readStatus(id);
       setStatus(read);
+      setFactsStatus(read);
       setBriefId(read.documentType === BUILD_BRIEF ? id : null);
     } catch (e) {
+      setFactsStatus(null);
       failed(e);
     }
   }, []);
@@ -252,6 +267,8 @@ export function DocumentView({
         if (activeId !== null) session.close(activeId);
         setError(null);
         setStatusRefusal(null);
+        setFactsRefusal(null);
+        setFactsStatus(null);
         setOpened(where);
         if (decoded === null) setBinary({ ref: where.ref, name: where.name, bytes });
         else {
@@ -468,6 +485,35 @@ export function DocumentView({
       await refreshStatus(opened.id);
     },
     [opened, refreshListing, refreshStatus, reloadByStatus],
+  );
+
+  /**
+   * Saves the facts of the open document (Facts about a Document REQ-11) and shows Core's answer as its status; true when
+   * Core took them. A refusal stays in the form. The facts are in no list, so nothing else is read again.
+   */
+  const saveFacts = useCallback(
+    async (values: FactsWrite): Promise<boolean> => {
+      if (opened?.id == null) return false;
+      const id = opened.id;
+      setFactsBusy(true);
+      setFactsRefusal(null);
+      try {
+        const next = await setDocumentFacts(id, values);
+        if (openedId.current === id) {
+          // The answer of a write has no content hint; the text did not change, so the hint read before stays.
+          const merged = (prev: DocumentStatus | null) => (next.contentHint === undefined && prev?.contentHint !== undefined ? { ...next, contentHint: prev.contentHint } : next);
+          setStatus(merged);
+          setFactsStatus(merged);
+        }
+        return true;
+      } catch (e) {
+        if (!(e instanceof GateError)) setFactsRefusal(refusalText(e));
+        return false;
+      } finally {
+        setFactsBusy(false);
+      }
+    },
+    [opened],
   );
 
   const merge = useCallback(
@@ -700,7 +746,24 @@ export function DocumentView({
             </>
           )}
         </div>
-        {opened !== null && opened.id !== null && <StatusPanel status={status} refusal={statusRefusal} busy={statusBusy} onSet={(s) => void setDocStatus(s)} />}
+        {opened !== null && opened.id !== null && (
+          <StatusPanel
+            key={opened.ref}
+            status={status}
+            refusal={statusRefusal}
+            busy={statusBusy}
+            onSet={(s) => void setDocStatus(s)}
+            facts={factsStatus}
+            factsBusy={factsBusy}
+            factsRefusal={factsRefusal}
+            onSaveFacts={saveFacts}
+          />
+        )}
+        {opened !== null && opened.id !== null && (factsStatus?.openApprovals?.length ?? 0) > 0 && (
+          <div className="score-ui min-w-0 px-6 py-2">
+            <ApprovalNotice openApprovals={factsStatus?.openApprovals} />
+          </div>
+        )}
         {opened !== null && opened.id !== null && opened.id === briefId && (
           <StartBuild
             key={opened.id}

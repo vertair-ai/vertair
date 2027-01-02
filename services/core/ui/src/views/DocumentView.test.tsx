@@ -90,7 +90,7 @@ describe('status (REQ-10, REQ-11)', () => {
 
   test('shows the recorded status, offers the three a person sets, and sets one with the person as actor', async () => {
     const { user, api } = await openDocument('', { username: 'alice', files: registered() });
-    const panel = screen.getByRole('region', { name: 'Document status' });
+    const panel = screen.getByRole('region', { name: 'Facts in Vertair' });
     expect(within(panel).getByText('Draft', { selector: '[data-field="status"]' })).toBeInTheDocument();
     const choices = within(panel).getAllByRole('option').map((o) => o.textContent);
     expect(choices).toEqual(['Draft', 'WIP', 'Ready for Audit']);
@@ -114,7 +114,7 @@ describe('status (REQ-10, REQ-11)', () => {
     api.on((req) =>
       req.method === 'POST' ? { status: 400, body: { error: 'not-a-specification', message: 'A Build Brief has no status a person sets.' } } : undefined,
     );
-    const panel = screen.getByRole('region', { name: 'Document status' });
+    const panel = screen.getByRole('region', { name: 'Facts in Vertair' });
     await user.click(within(panel).getByRole('button', { name: 'Set status' }));
     expect(await within(panel).findByRole('alert')).toHaveTextContent('A Build Brief has no status a person sets.');
     expect(panel.querySelector('[data-field="status"]')).toHaveTextContent('No status');
@@ -126,7 +126,7 @@ describe('status (REQ-10, REQ-11)', () => {
     typeText('!');
     await save();
     expect(api.requests.filter((r) => r.method === 'POST')).toHaveLength(0);
-    expect(screen.getByRole('region', { name: 'Document status' }).querySelector('[data-field="status"]')).toHaveTextContent('Ready for Audit');
+    expect(screen.getByRole('region', { name: 'Facts in Vertair' }).querySelector('[data-field="status"]')).toHaveTextContent('Ready for Audit');
   });
 
   test('a hint that differs shows its message beside the status, and nothing is set because of it', async () => {
@@ -159,7 +159,7 @@ describe('status (REQ-10, REQ-11)', () => {
     const { user, api } = await openDocument('', { files: registered({ status: 'WIP', contentHint: hint }) });
     expect(document.querySelector('[data-hint]')).toHaveTextContent('Draft suggested');
     api.on((req) => (req.method === 'GET' && req.path.endsWith('/status') ? { status: 503, body: { error: 'memory is down' } } : undefined));
-    const panel = screen.getByRole('region', { name: 'Document status' });
+    const panel = screen.getByRole('region', { name: 'Facts in Vertair' });
     await user.click(within(panel).getByRole('button', { name: 'Set status' }));
     await vi.waitFor(() => expect(document.querySelector('[data-hint]')).toBeNull());
     expect(screen.getAllByRole('alert').some((a) => a.textContent?.includes('memory is down'))).toBe(true);
@@ -167,7 +167,7 @@ describe('status (REQ-10, REQ-11)', () => {
 
   test('an unregistered document offers no status control', async () => {
     await openDocument('Plain\n');
-    expect(screen.queryByRole('region', { name: 'Document status' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Facts in Vertair' })).toBeNull();
   });
 });
 
@@ -811,7 +811,7 @@ describe('Documents opens with the list by status (Documents by Status REQ-11, R
     const user = renderApp(`#/documents?ref=${encodeURIComponent(REF)}`);
     await screen.findByTestId('editor');
     await vi.waitFor(() => expect(byStatusReads(api)).toBe(1));
-    const panel = screen.getByRole('region', { name: 'Document status' });
+    const panel = screen.getByRole('region', { name: 'Facts in Vertair' });
     await user.selectOptions(within(panel).getByRole('combobox'), 'WIP');
     await user.click(within(panel).getByRole('button', { name: 'Set status' }));
     await vi.waitFor(() => expect(byStatusReads(api)).toBe(2));
@@ -862,7 +862,7 @@ describe('the start of a build on the page of its brief (Reshape Features REQ-16
   test('an approved brief shows the list and "Start this build" directly under the document status', async () => {
     const { api } = await open(APPROVED);
     const button = await screen.findByRole('button', { name: START_LABEL });
-    const status = screen.getByRole('region', { name: 'Document status' });
+    const status = screen.getByRole('region', { name: 'Facts in Vertair' });
     expect(status.nextElementSibling).toBe(start());
     expect(start()).toContainElement(button);
     expect(within(start()!).getByRole('link', { name: 'First Feature' })).toHaveAttribute('href', '#/features?open=f1');
@@ -878,7 +878,7 @@ describe('the start of a build on the page of its brief (Reshape Features REQ-16
     expect(screen.queryByRole('button', { name: START_LABEL })).toBeNull();
     await user.click(screen.getByRole('button', { name: /spec\.md/ }));
     await vi.waitFor(() => expect(docText()).toBe('Spec\n'));
-    await vi.waitFor(() => expect(screen.getByRole('region', { name: 'Document status' }).querySelector('[data-field="status"]')).toHaveTextContent('Audited'));
+    await vi.waitFor(() => expect(screen.getByRole('region', { name: 'Facts in Vertair' }).querySelector('[data-field="status"]')).toHaveTextContent('Audited'));
     expect(start()).toBeNull();
     expect(screen.queryByRole('button', { name: START_LABEL })).toBeNull();
     expect(reads(api, 's1')).toBe(0);
@@ -886,7 +886,7 @@ describe('the start of a build on the page of its brief (Reshape Features REQ-16
 
   test('a document without a record shows no start and reads none', async () => {
     const { api } = await open(REF, { files: { ...files, [REF]: 'Plain\n' } });
-    expect(screen.queryByRole('region', { name: 'Document status' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Facts in Vertair' })).toBeNull();
     expect(start()).toBeNull();
     expect(api.requests.some((r) => r.path.startsWith('/api/build-briefs/'))).toBe(false);
   });
@@ -906,7 +906,7 @@ describe('the start of a build on the page of its brief (Reshape Features REQ-16
     const { user, api } = await open(APPROVED);
     await user.click(await screen.findByRole('button', { name: START_LABEL }));
     expect(reads(api)).toBe(1);
-    const panel = screen.getByRole('region', { name: 'Document status' });
+    const panel = screen.getByRole('region', { name: 'Facts in Vertair' });
     await user.click(within(panel).getByRole('button', { name: 'Set status' }));
     await vi.waitFor(() => expect(reads(api)).toBe(2));
     await user.click(within(screen.getByRole('region', { name: 'Merge to main' })).getByRole('button', { name: 'Merge library to main' }));
@@ -932,5 +932,118 @@ describe('the start of a build on the page of its brief (Reshape Features REQ-16
     typeText('!');
     await user.click(screen.getByRole('button', { name: 'Save document' }));
     await vi.waitFor(() => expect(api.lastSave(APPROVED)).toBe('Approved!\n'));
+  });
+});
+
+describe('the facts in Vertair and the open approval requests (Facts about a Document REQ-11, REQ-12)', () => {
+  const OTHER = 'git/library/docs/b.md';
+  const registered = (s: Partial<DocumentStatus> = {}) => ({
+    [REF]: { bytes: enc('Body\n'), id: 'd1', status: status(s) },
+    [OTHER]: { bytes: enc('Other\n'), id: 'd2', status: status({ id: 'd2' }) },
+  });
+  const panel = () => screen.getByRole('region', { name: 'Facts in Vertair' });
+  const notice = () => screen.queryByRole('region', { name: 'Open approval requests' });
+  const statusReads = (api: { requests: { method: string; path: string }[] }) => api.requests.filter((r) => r.method === 'GET' && r.path === '/api/documents/d1/status').length;
+  const WAITING = 'An approval of this document is waiting for anna. A change makes the request unusable.';
+  const CHANGED = 'This document changed after the approval was requested. A new approval request is needed.';
+
+  test('a saved fact appears without a second open', async () => {
+    const { user, api } = await openDocument('', { files: registered() });
+    const reads = statusReads(api);
+    await user.click(within(panel()).getByRole('button', { name: 'Edit facts' }));
+    await user.type(within(panel()).getByLabelText('Target version'), 'v11.1');
+    await user.click(within(panel()).getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(within(panel()).getByText('v11.1')).toBeInTheDocument());
+    expect(api.factSets).toEqual([{ id: 'd1', body: { targetVersion: 'v11.1' } }]);
+    expect(within(panel()).queryByRole('form', { name: 'Edit facts' })).toBeNull();
+    // Core's answer is the status: nothing is read again, and the status and the history show it.
+    expect(statusReads(api)).toBe(reads);
+    await user.click(within(panel()).getByRole('button', { name: 'History' }));
+    expect(within(panel()).getByRole('list', { name: 'Status history' })).toHaveTextContent('Target version: v11.1 — by');
+  });
+
+  test("a refusal keeps the typed value and shows Core's text in the form", async () => {
+    const { user } = await openDocument('', {
+      files: registered(),
+      factsRefusal: () => ({ status: 409, error: 'DOCUMENT_ID_IN_USE', message: 'Another document has the Document ID FEATURE-SAMPLE.' }),
+    });
+    await user.click(within(panel()).getByRole('button', { name: 'Edit facts' }));
+    await user.type(within(panel()).getByLabelText('Document ID'), 'FEATURE-SAMPLE');
+    await user.click(within(panel()).getByRole('button', { name: 'Save' }));
+    const form = await within(panel()).findByRole('form', { name: 'Edit facts' });
+    await vi.waitFor(() => expect(within(panel()).getByRole('alert')).toHaveTextContent('Another document has the Document ID FEATURE-SAMPLE.'));
+    expect(within(form).getByLabelText('Document ID')).toHaveValue('FEATURE-SAMPLE');
+  });
+
+  test('the notice shows after the open, says the other sentence after a save, and goes after the next read; saving stays possible', async () => {
+    let answer: Partial<DocumentStatus> = { openApprovals: [{ workItem: 'w1', assignee: 'anna', changed: false }] };
+    const { user, api, save } = await openDocument('', { files: registered(answer) });
+    expect(notice()).toHaveTextContent(WAITING);
+    expect(within(notice()!).getByRole('link', { name: 'Open the request' })).toHaveAttribute('href', expect.stringContaining('w1'));
+    api.on((req) => (req.method === 'GET' && req.path === '/api/documents/d1/status' ? { status: 200, body: status(answer) } : undefined));
+    answer = { openApprovals: [{ workItem: 'w1', assignee: 'anna', changed: true }] };
+    caretAt('Body');
+    typeText('!');
+    expect(await save()).toBe('Body!\n');
+    await vi.waitFor(() => expect(notice()).toHaveTextContent(CHANGED));
+    expect(within(notice()!).getByRole('link', { name: 'Open the request' })).toBeInTheDocument();
+    // The request is answered; the next read, after a set status here, ends the notice.
+    answer = { openApprovals: [] };
+    await user.click(within(panel()).getByRole('button', { name: 'Set status' }));
+    await vi.waitFor(() => expect(notice()).toBeNull());
+  });
+
+  test('several open requests show one line each, the oldest first', async () => {
+    await openDocument('', {
+      files: registered({ openApprovals: [{ workItem: 'w1', assignee: 'anna', changed: false }, { workItem: 'w2', assignee: 'bob', changed: true }] }),
+    });
+    const items = within(notice()!).getAllByRole('listitem');
+    expect(items.map((i) => i.textContent)).toEqual([`${WAITING} Open the request`, `${CHANGED} Open the request`]);
+  });
+
+  test('another document closes the facts again', async () => {
+    const { user } = await openDocument('', { files: registered({ targetVersion: 'v11.1' }) });
+    const toggle = () => within(panel()).getByRole('button', { name: /^Facts in Vertair: / });
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle());
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+    await showFolders(user);
+    await user.click(screen.getByRole('button', { name: /b\.md/ }));
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('b.md'));
+    await vi.waitFor(() => expect(toggle()).toHaveAttribute('aria-expanded', 'false'));
+    expect(within(panel()).queryByText('v11.1')).toBeNull();
+  });
+
+  test('a document without a record has neither the line nor the notice', async () => {
+    await openDocument('Plain\n');
+    expect(screen.queryByRole('region', { name: 'Facts in Vertair' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Facts in Vertair/ })).toBeNull();
+    expect(notice()).toBeNull();
+  });
+
+  test('with the facts form open and a value typed, a save of the text keeps the form and the value, and the notice stays during the read', async () => {
+    const { user, api, save } = await openDocument('', { files: registered({ openApprovals: [{ workItem: 'w1', assignee: 'anna', changed: false }] }) });
+    await user.click(within(panel()).getByRole('button', { name: 'Edit facts' }));
+    await user.type(within(panel()).getByLabelText('Target version'), 'v12');
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    let reading = false;
+    api.on(async (req) => {
+      if (req.method !== 'GET' || req.path !== '/api/documents/d1/status') return undefined;
+      reading = true;
+      await held;
+      return { status: 200, body: status({ openApprovals: [{ workItem: 'w1', assignee: 'anna', changed: true }] }) };
+    });
+    caretAt('Body');
+    typeText('!');
+    await save();
+    await vi.waitFor(() => expect(reading).toBe(true));
+    // The status is read again: the status shows "…", while the notice, the form and the typed value stay.
+    expect(panel().querySelector('[data-field="status"]')).toHaveTextContent('…');
+    expect(notice()).toHaveTextContent(WAITING);
+    expect(within(panel()).getByLabelText('Target version')).toHaveValue('v12');
+    release();
+    await vi.waitFor(() => expect(notice()).toHaveTextContent(CHANGED));
+    expect(within(panel()).getByLabelText('Target version')).toHaveValue('v12');
   });
 });
