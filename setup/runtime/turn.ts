@@ -109,6 +109,19 @@ function signalAsSessionUser(user: SessionUser) {
   };
 }
 
+// Removes the temporary folders of the agent's sessions that have ended
+// (services/pm-agents/session --sweep): each session has one of its own, named
+// by its process id and start time, which its exec'd harness cannot remove.
+// Called once a turn's processes are confirmed ended. It never throws: a
+// folder left behind goes with the next session or sweep.
+async function sweepSessionFolders(user: SessionUser): Promise<void> {
+  try {
+    await runFile('sudo', ['-n', '-u', user.name, '--', user.launcher, '--sweep'], { timeout: 5000, env: envFor(user) });
+  } catch (err: any) {
+    console.error(`[runtime] Could not remove the session folders of ${user.name}: ${err?.message ?? err}`);
+  }
+}
+
 // The processes started from one dispatch directory, found by the
 // VERTAIR_COMMONS_DIR every process of its turn inherits. The process tree
 // cannot find these once the turn's root is gone: a process in a session of
@@ -198,12 +211,14 @@ export async function endLeftTurn(
   graceMs: number,
 ): Promise<KillResult> {
   const running = left.root !== null && snapshots.processStart(left.root.pid) === left.root.start;
-  const end = await endProcesses(running ? left.root!.pid : null, left.dispatchDir, sessionUser(left.user, left.agentId), graceMs);
+  const user = sessionUser(left.user, left.agentId);
+  const end = await endProcesses(running ? left.root!.pid : null, left.dispatchDir, user, graceMs);
   if (end.found) {
     console.log(`[runtime] Thread ${left.threadId ?? 'unknown'} had a turn left running by an earlier runtime: `
       + `${end.found} processes found, ${end.survivors.length} still running after ${end.elapsedMs} ms`);
   }
   if (end.confirmed && left.user) await removeLeftTurnFiles(left.dispatchDir, left.threadId);
+  if (end.confirmed && user?.launcher) await sweepSessionFolders(user);
   return end;
 }
 
@@ -681,6 +696,9 @@ export function runTurn(spec: TurnSpec): Turn {
             console.error(`[runtime] Could not remove snapshot ${snapshot.dispatchDir}: ${err.message}`);
           }
         }
+        // Each session's temporary folder goes once its processes are
+        // confirmed ended; with processes that may still run, it stays.
+        if (started && !left && user?.launcher) await sweepSessionFolders(user);
       }
     } finally {
       if (port !== null && !left) ports.giveBack(port);

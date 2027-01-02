@@ -653,6 +653,12 @@ lines.on('line', (line) => {
 lines.on('close', () => core.close().then(() => process.exit(0)));
 """
 
+# The words in a prompt that make the stand-in harness end with an error.
+HARNESS_FAILS = 'End this turn with an error.'
+
+# The name of a session's temporary folder: its process id and start time.
+SESSION_FOLDER = re.compile(r'[0-9]+\.[0-9]+')
+
 HARNESS_STAND_IN = """#!/usr/bin/env bash
 # Records what the session was started with, as one JSON line.
 prompt="$(cat)"
@@ -669,6 +675,8 @@ node -e '
     dispatchDir, skills: fs.readdirSync(skills).filter(name => fs.existsSync(`${skills}/${name}/SKILL.md`)).sort(),
   }) + "\\n");
 ' "$TEST_RECORD" "$prompt" "$dispatch_dir" "$@"
+# A turn whose harness ends with an error, once what it was started with is recorded.
+case "$prompt" in *"$HARNESS_FAILS"*) exit 3 ;; esac
 """
 
 SUDO_STAND_IN = """#!/usr/bin/env bash
@@ -738,6 +746,7 @@ class Runtime:
             'TEST_AGENT_DOCS': str(SETUP),
             'TEST_RECORD': str(self.record),
             'TEST_SUDO_LOG': str(self.sudo_log),
+            'HARNESS_FAILS': HARNESS_FAILS,
             'PM_AGENTS_SESSION_ROOT': str(self.sessions),
             'PM_AGENTS_HARNESS_DIR': str(harness_dir),
             'PM_AGENTS_AGENT_DOCS': str(SETUP),
@@ -886,10 +895,16 @@ def test_each_pm_agent_session_runs_as_its_own_user_with_its_own_home(pm_runtime
     # Quota-Aware Dispatch REQ-01: the output entry's flags select the format.
     flags = ' '.join(_tables()['output']['flags'])
     calls = pm_runtime.harness_calls()
+    # After each turn, the runtime has the agent's ended sessions' temporary
+    # folders removed, through the launcher as that agent.
     assert pm_runtime.sudo_calls() == [
-        f'-n -u {agent} -- {launcher} {HARNESS} --print --dangerously-skip-permissions {flags} --model {model} '
-        f'--add-dir={call["dispatchDir"]}/session-skills -'
+        line
         for call, agent in zip(calls, ['pm-drafting-agent', 'pm-adjudicating-agent'])
+        for line in (
+            f'-n -u {agent} -- {launcher} {HARNESS} --print --dangerously-skip-permissions {flags} --model {model} '
+            f'--add-dir={call["dispatchDir"]}/session-skills -',
+            f'-n -u {agent} -- {launcher} --sweep',
+        )
     ]
 
     assert [call['env']['VERTAIR_AGENT_ID'] for call in calls] == ['pm-drafting-agent', 'pm-adjudicating-agent']
@@ -898,7 +913,10 @@ def test_each_pm_agent_session_runs_as_its_own_user_with_its_own_home(pm_runtime
         env = call['env']
         own = pm_runtime.sessions / agent / pm_runtime.project
         assert env['HOME'] == str(own / 'home')
-        assert env['TMPDIR'] == str(own / 'tmp')
+        # One temporary folder for each session, named by its process id
+        # and start time, directly under the agent's own.
+        assert Path(env['TMPDIR']).parent == own / 'tmp'
+        assert SESSION_FOLDER.fullmatch(Path(env['TMPDIR']).name)
         assert env['HOME'] != str(pm_runtime.home)
         homes.add(env['HOME'])
         # The dispatch's effective skills, in the session's own dispatch
@@ -919,6 +937,22 @@ def test_each_pm_agent_session_runs_as_its_own_user_with_its_own_home(pm_runtime
         assert int(call['stateMode'], 8) & 0o070 == 0o070
         assert int(call['definitionMode'], 8) & 0o070 == 0o040
     assert len(homes) == 2
+    # Each session's folder is gone once its turn has ended.
+    for agent in ['pm-drafting-agent', 'pm-adjudicating-agent']:
+        assert list((pm_runtime.sessions / agent / pm_runtime.project / 'tmp').iterdir()) == []
+
+
+def test_the_temporary_folder_of_a_session_whose_harness_fails_is_removed(pm_runtime):
+    """A turn whose harness ends with an error has its session's folder
+    removed, as one that completes does."""
+    task = pm_runtime.dispatch('pm-drafting', _dispatch_prompt('pm-drafting-agent') + '\n' + HARNESS_FAILS)
+    assert pm_runtime.status(task)['status'] == 'failed'
+    (call,) = pm_runtime.harness_calls()
+    own = pm_runtime.sessions / 'pm-drafting-agent' / pm_runtime.project
+    assert Path(call['env']['TMPDIR']).parent == own / 'tmp'
+    assert list((own / 'tmp').iterdir()) == []
+    launcher = str(PM_AGENTS / 'session')
+    assert pm_runtime.sudo_calls()[-1] == f'-n -u pm-drafting-agent -- {launcher} --sweep'
 
 
 def test_a_dispatch_naming_no_agent_starts_no_session_in_the_pm_agents_container(pm_runtime):

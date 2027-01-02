@@ -10,10 +10,16 @@
 # their memory, environment or files.
 #
 # Before the harness starts it:
-#   - gives the session a home and temporary directory of the agent's own,
-#     one per project, under the agent's directory (mode 0700, the image), so
-#     what the harness keeps there, a transcript holding the credential it
-#     read among it, is the agent's alone;
+#   - gives the session a home of the agent's own, one per project, under the
+#     agent's directory (mode 0700, the image), so what the harness keeps
+#     there, a transcript holding the credential it read among it, is the
+#     agent's alone;
+#   - gives the session a temporary folder of its own, one per session:
+#     <home's project directory>/tmp/<process id>.<start time>, mode 0700, as
+#     TMPDIR, so two sessions of one agent on one project never share a file
+#     there. exec keeps the process id and start time, so whether a folder's
+#     owner still runs can be read from /proc. Each start first removes the
+#     folders of sessions that have ended;
 #   - puts the snapshot's tools first on PATH, in case sudo reset it;
 #   - exports the harness's credential from /run/secrets/harness.
 # The session's skills are in its own dispatch directory, which the harness's
@@ -21,25 +27,75 @@
 # umask 002 keeps what the session writes in the library group-writable, as
 # the library's other writers do (Agent Document Access REQ-05, REQ-07).
 #
+# `session --sweep` only removes the temporary folders of the sessions of
+# this agent and project that have ended, and starts nothing: the runtime
+# runs it once a turn's processes are confirmed ended (setup/runtime/turn.ts).
+#
 # PM_AGENTS_SESSION_ROOT and PM_AGENTS_HARNESS_DIR default to the image's
 # paths; a test points them at a checkout.
 set -eu
 umask 002
 
+# Each function has arguments of its own, so none changes the script's.
+
+# The start time of process $1, or nothing when it has ended. The process
+# name in /proc/<id>/stat can hold spaces and brackets, so the text after the
+# last ") " is read: its first word is the state, field 3; field 22 is the
+# start time.
+started() {
+  { IFS= read -r stat < "/proc/$1/stat"; } 2>/dev/null || return 0
+  set -- ${stat##*) }
+  case "$1" in Z | X) return 0 ;; esac
+  shift 19
+  echo "$1"
+}
+
+# Removes each folder directly under $dir/tmp named <digits>.<digits> whose
+# process has ended or is another process now. Every other name stays.
+sweep() {
+  for folder in "$dir/tmp"/*; do
+    name="${folder##*/}"
+    case "$name" in
+      *[!0-9.]* | .* | *. | *.*.*) continue ;;
+      *.*) ;;
+      *) continue ;;
+    esac
+    [ -d "$folder" ] && [ ! -L "$folder" ] || continue
+    [ "$(started "${name%%.*}")" = "${name#*.}" ] && continue
+    rm -rf -- "$folder" 2>/dev/null || echo "session: could not remove $folder" >&2
+  done
+}
+
 : "${PROJECT_NAME:?PROJECT_NAME is required}"
+
+session_root="${PM_AGENTS_SESSION_ROOT:-/var/lib/pm-agents/sessions}"
+harness_dir="${PM_AGENTS_HARNESS_DIR:-/run/secrets/harness}"
+dir="$session_root/$(id -un)/$PROJECT_NAME"
+
+if [ "$#" -eq 1 ] && [ "$1" = --sweep ]; then
+  sweep
+  exit 0
+fi
+
 : "${VERTAIR_COMMONS_DIR:?VERTAIR_COMMONS_DIR is required}"
 if [ "$#" -eq 0 ]; then
   echo "usage: session <harness command> [argument ...]" >&2
   exit 64
 fi
 
-session_root="${PM_AGENTS_SESSION_ROOT:-/var/lib/pm-agents/sessions}"
-harness_dir="${PM_AGENTS_HARNESS_DIR:-/run/secrets/harness}"
-
-dir="$session_root/$(id -un)/$PROJECT_NAME"
 mkdir -p "$dir/home" "$dir/tmp"
+sweep
+start="$(started "$$")"
+if [ -z "$start" ]; then
+  echo "session: the start time of process $$ could not be read" >&2
+  exit 70
+fi
+# A folder of this exact name can only be left from an earlier start of the host.
+own="$dir/tmp/$$.$start"
+rm -rf -- "$own"
+mkdir -m 0700 "$own"
 HOME="$dir/home"
-TMPDIR="$dir/tmp"
+TMPDIR="$own"
 export HOME TMPDIR
 
 case "$PATH" in
