@@ -499,7 +499,12 @@ export function DocumentView({
           following.current = false;
           return;
         }
-        where = fresh === null ? null : locate(fresh, target.ref);
+        // The list could not be read, and its message is shown: nothing says that the document is missing.
+        if (fresh === null) {
+          following.current = false;
+          return;
+        }
+        where = locate(fresh, target.ref);
       }
       if (where === null) {
         following.current = false;

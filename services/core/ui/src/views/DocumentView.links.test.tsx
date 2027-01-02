@@ -137,6 +137,17 @@ describe('links in a document open (Document UI Improvement REQ-07)', () => {
     expect(decodeURIComponent(window.location.hash)).toContain('ref=git/library/docs/a.md');
   });
 
+  test('a list that cannot be read calls no document missing, and the next link is still followed', async () => {
+    const { api } = await openDocument('See [gone](gone.md) and [b](b.md).\n', { files: OTHER });
+    api.on((req) => (req.method === 'GET' && req.path === '/api/documents' ? { status: 500, body: { error: 'the library is away' } } : undefined));
+    press(linkNamed('gone'), { ctrlKey: true });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('the library is away');
+    expect(alert).not.toHaveTextContent('is not in the library');
+    press(linkNamed('b'), { ctrlKey: true });
+    await editorShows('Other\n');
+  });
+
   test('7.6: a plain click on a link opens nothing', async () => {
     await openDocument('See [b](b.md) and [web](https://example.org).\n', { files: OTHER });
     const tabs = watchTabs();
