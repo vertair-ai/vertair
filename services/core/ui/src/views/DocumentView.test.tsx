@@ -316,11 +316,11 @@ describe('moving between documents', () => {
     expect(screen.getByLabelText('unsaved changes')).toBeInTheDocument();
   });
 
-  test('a link to a library document opens it here; any other link is refused', async () => {
-    const { api } = await openDocument('See [b](b.md) and [x](https://example.com).\n', { files: two });
+  test('a link to a library document opens it here; a link that is no web address and no document is refused', async () => {
+    const { api } = await openDocument('See [b](b.md) and [x](javascript:alert(1)).\n', { files: two });
     const { openLink } = await import('../editor/openLink');
-    openLink('https://example.com');
-    expect(await screen.findByRole('alert')).toHaveTextContent('https://example.com is not a document in the library');
+    openLink('javascript:alert(1)');
+    expect(await screen.findByRole('alert')).toHaveTextContent('javascript:alert(1) is not a web address, a mail address or a document in the library');
     openLink('b.md');
     await vi.waitFor(() => expect(docText()).toBe('Other\n'));
     for (const r of api.requests) expect(r.path.startsWith('/api/')).toBe(true);
