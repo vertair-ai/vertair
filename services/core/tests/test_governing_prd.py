@@ -34,6 +34,7 @@ from tests.test_library_access_support import (
 from tests.test_library_app_support import (  # noqa: F401 - lib and committed_lib are fixtures
     committed_lib, csrf, git, head, import_folder, lib, merge, person, record_for,
 )
+from tests.test_document_projects_write import ONE, projects_registry  # noqa: F401 - projects_registry is a fixture
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 
 PRD = 'Major-version PRD'
@@ -389,6 +390,34 @@ def test_req04_a_prd_retyped_after_the_first_check_refuses_the_registration_and_
     assert json.loads(response.content)['error'] == models.PRD_WRONG_TYPE
     assert Artifact.objects.count() == count
     assert (world.root / incoming).read_bytes() == b'# Mine\n'
+
+
+# ------------------------------------- Shared Library REQ-04, one project
+
+@pytest.mark.parametrize('named', [False, True])
+def test_a_specification_of_a_prd_of_one_project_is_merged_and_registered_as_before(world, projects_registry, named):
+    """A PRD of one project (Shared Library REQ-04): a merge that names that
+    project, or none, and a registration give the result they gave before
+    the shared library, and the specification stores no project."""
+    Artifact.objects.filter(pk=world.prd.pk).update(projects=[ONE])
+    add(world, SPEC_PATH)
+    body = {'documentTypes': {SPEC_PATH: FEATURE}, 'governingPrds': {SPEC_PATH: PRD_PATH}}
+    if named:
+        body['documentProjects'] = {SPEC_PATH: [ONE]}
+
+    response = merge(world.client, body, token=world.token)
+
+    assert response.status_code == 200, response.content
+    assert (response.json()['result'], response.json()['failed']) == ('merged', [])
+    spec = record_for(SPEC_PATH)
+    assert (spec.document_type_id, spec.governing_prd_id, spec.projects) == (FEATURE, world.prd.id, [])
+    assert history(spec) == [(None, str(world.prd.id), 'alice')]
+    assert not models.ArtifactProjectsChange.objects.filter(artifact=spec).exists()
+
+    registered = register(issue(AGENT).token, write_incoming(world, AGENT, 'spec.md'), documentType=FEATURE,
+                          governingPrd=str(world.prd.id))
+    assert registered.status_code == 201, registered.content
+    assert record(json.loads(registered.content)['id'])['governingPrd'] == str(world.prd.id)
 
 
 # ------------------------------------------------------------------- REQ-05

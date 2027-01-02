@@ -135,11 +135,12 @@ from artifacts.models import CALLER_PERSON, SCOPE_MERGE, UNSET, Artifact, Metada
 from artifacts.views import delivered_keys, governing_prd_key, refusal_response
 
 from . import auth, content_hints, documents, gitrepo
-from .merge import MergeRefused, merge as merge_working_tree, validate_document_types, validate_governing_prds
+from .merge import (MergeRefused, merge as merge_working_tree, validate_document_projects, validate_document_types,
+                    validate_governing_prds)
 
 # REQ-12: a body may name an actor; it is never read.
 IGNORED_ACTOR_KEY = 'actor'
-MERGE_KEYS = {'repo', 'documentTypes', 'governingPrds', 'sessionId', IGNORED_ACTOR_KEY}
+MERGE_KEYS = {'repo', 'documentTypes', 'governingPrds', 'documentProjects', 'sessionId', IGNORED_ACTOR_KEY}
 STATUS_KEYS = {'status', 'governingPrd', 'taskId', 'basis', IGNORED_ACTOR_KEY}
 CONTENT_TYPE = 'application/octet-stream'
 
@@ -285,7 +286,9 @@ def merge(request, caller):
     repository), ``documentTypes`` (optional ``{path: type}`` for files the
     merge adds), ``governingPrds`` (``{path: PRD}``, the PRD's path in the
     repository or its artifact id, required for each added Feature
-    Specification; Governing PRD Link REQ-03), ``sessionId`` (an agent's session, required with an agent
+    Specification; Governing PRD Link REQ-03), ``documentProjects``
+    (optional ``{path: [project, ...]}`` for an added PRD or Feature
+    Specification; Shared Library REQ-04), ``sessionId`` (an agent's session, required with an agent
     token), ``actor`` (ignored).
 
     A chat session's token (Chat Panel REQ-05) may omit ``sessionId``, and
@@ -315,8 +318,9 @@ def merge(request, caller):
         repo = gitrepo.Repo(name)
         document_types = validate_document_types(body.get('documentTypes'))
         governing_prds = validate_governing_prds(body.get('governingPrds'))
+        document_projects = validate_document_projects(body.get('documentProjects'))
         result = merge_working_tree(repo, actor=caller.actor(session_id), document_types=document_types,
-                                    governing_prds=governing_prds,
+                                    governing_prds=governing_prds, document_projects=document_projects,
                                     on_behalf_of=chat_session['username'] if chat_session is not None else None)
     except gitrepo.BadPath as err:
         return JsonResponse({'error': str(err)}, status=400)
