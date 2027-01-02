@@ -70,7 +70,8 @@
 /* Read-only preview in a dialog. */
 
 /* GFM tables: a real table whose cells edit the Markdown source. */
-.doc-editor .cm-table-wrap { overflow-x: auto; margin: 8px 0; }
+/* Padding, not margin: the editor's height map does not count a block widget's margin, so clicks below would miss. */
+.doc-editor .cm-table-wrap { overflow-x: auto; padding: 8px 0; }
 .doc-editor .cm-table { border-collapse: collapse; min-width: 50%; }
 .doc-editor .cm-table th, .doc-editor .cm-table td { border: 1px solid var(--border); padding: 6px 12px; min-width: 4em; }
 .doc-editor .cm-table th { background: var(--surface); font-weight: 600; text-align: left; }
