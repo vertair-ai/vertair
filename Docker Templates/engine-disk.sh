@@ -3,12 +3,17 @@
 # first time (Pull Request Verification REQ-08). The file is the limit on what
 # the engine can store. The `engine-disk` service runs this and ends before the
 # engine starts, at each `docker compose up`: the attachment is lost when the
-# host restarts.
+# host restarts. ENGINE_DISK_BYTES sets the size of a new file, 6 GiB when it
+# is unset (the pipeline's test engine sets it, Pipeline Test Suites REQ-06); a
+# file that exists keeps its size.
 set -eu
 device=$1
 file=${2:-/disk/engine.img}
-size=6442450944
+size=${ENGINE_DISK_BYTES:-6442450944}
 fail() { echo "engine-disk: $1. The engine does not start." >&2; exit 1; }
+case $size in
+  '' | *[!0-9]* | 0*) fail "ENGINE_DISK_BYTES is '$size', not a whole number of bytes" ;;
+esac
 
 if [ ! -e "$file" ]; then
   # Reserved in full, so the host cannot run out of it later.
