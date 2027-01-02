@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Pencil, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowDown, ArrowUp, Pencil, Trash2, X } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -44,7 +44,6 @@ function ThreadList({
 }) {
   return (
     <>
-      <h2 className="m-0 px-4 pb-3 pt-4 text-sm font-semibold">Comments</h2>
       <div className="px-4 pb-3">
         <button
           type="button"
@@ -85,14 +84,19 @@ function ThreadList({
 
 function ReplyBox({
   status,
+  body,
+  onBody,
   onReply,
   onToggleStatus,
 }: {
   status: 'open' | 'resolved';
+  /** The reply being written; the panel keeps it per thread, so a step to another thread and back keeps it. */
+  body: string;
+  onBody: (body: string) => void;
   onReply: (body: string) => void;
   onToggleStatus: () => void;
 }) {
-  const [body, setBody] = useState('');
+  const setBody = onBody;
   return (
     <div className="flex flex-col gap-2">
       <textarea
@@ -130,8 +134,22 @@ function ReplyBox({
 const iconButton =
   'flex h-6 w-6 cursor-pointer items-center justify-center rounded-control border-0 bg-transparent p-0 text-muted-foreground hover:bg-surface';
 
-function EditBox({ initial, onCancel, onSave }: { initial: string; onCancel: () => void; onSave: (body: string) => void }) {
+function EditBox({
+  initial,
+  onCancel,
+  onSave,
+  onChanged,
+}: {
+  initial: string;
+  onCancel: () => void;
+  onSave: (body: string) => void;
+  /** Told whether the box holds a change; told false again when the box goes. */
+  onChanged: (changed: boolean) => void;
+}) {
   const [body, setBody] = useState(initial);
+  const changed = body !== initial;
+  useEffect(() => onChanged(changed), [changed, onChanged]);
+  useEffect(() => () => onChanged(false), [onChanged]);
   return (
     <div className="flex flex-col gap-2">
       <textarea
@@ -186,6 +204,9 @@ function DeleteDialog({ item, onChoose }: { item: ThreadItem; onChoose: (confirm
 
 function SingleThread({
   item,
+  reply,
+  onReplyText,
+  onEditChanged,
   onClose,
   onReply,
   onSetStatus,
@@ -193,6 +214,9 @@ function SingleThread({
   onDelete,
 }: {
   item: ThreadItem;
+  reply: string;
+  onReplyText: (body: string) => void;
+  onEditChanged: (changed: boolean) => void;
   onClose: () => void;
   onReply: (body: string) => void;
   onSetStatus: (status: 'open' | 'resolved') => void;
@@ -223,6 +247,7 @@ function SingleThread({
       {editing ? (
         <EditBox
           initial={thread.messages[0]?.body ?? ''}
+          onChanged={onEditChanged}
           onCancel={() => setEditing(false)}
           onSave={(b) => {
             onEdit(b);
@@ -244,6 +269,8 @@ function SingleThread({
           <ReplyBox
             key={item.key}
             status={thread.status}
+            body={reply}
+            onBody={onReplyText}
             onReply={onReply}
             onToggleStatus={() => onSetStatus(thread.status === 'open' ? 'resolved' : 'open')}
           />
@@ -298,6 +325,20 @@ function Draft({ anchor, onCancel, onSubmit }: { anchor?: string; onCancel: () =
   );
 }
 
+/** Where the shown thread stands among the open threads in the order of the text (REQ-14). */
+export interface OpenPlace {
+  /** The open threads that have a marker in the text. */
+  total: number;
+  /** The shown thread's place among them, from 0; null in the list or for a resolved thread or one without a marker. */
+  index: number | null;
+}
+
+function placeText({ total, index }: OpenPlace): string {
+  if (index !== null) return `Open comment ${index + 1} of ${total}`;
+  if (total === 0) return 'No open comments';
+  return total === 1 ? '1 open comment' : `${total} open comments`;
+}
+
 /** Lists threads, shows one, and drafts a new one; writing the document is the caller's. */
 export function CommentsSidebar({
   threads,
@@ -314,6 +355,8 @@ export function CommentsSidebar({
   onSetStatus,
   onEdit,
   onDelete,
+  place,
+  onStep,
 }: {
   threads: ThreadItem[];
   selectedKey: string | null;
@@ -333,15 +376,75 @@ export function CommentsSidebar({
   onEdit?: (key: string, body: string) => void;
   /** Removes the thread; the sidebar has already confirmed. */
   onDelete?: (key: string) => void;
+  /** Given with `onStep`, the head shows Previous and Next open comment and the place among the open comments. */
+  place?: OpenPlace;
+  /** Shows the previous or next open comment; the focus stays on the pressed button. */
+  onStep?: (direction: 'next' | 'previous') => void;
 }) {
   const selected = selectedKey === null ? undefined : threads.find((t) => t.key === selectedKey);
+  // The reply being written to each thread, by its key. The panel is mounted afresh for each document, which empties it.
+  const [replies, setReplies] = useState<Record<string, string>>({});
+  const setReply = (key: string, body: string) =>
+    setReplies((r) => {
+      if (body === '') {
+        const { [key]: _gone, ...rest } = r;
+        return rest;
+      }
+      return { ...r, [key]: body };
+    });
+  // An open edit box with a change stops the steps, so the change is not dropped.
+  const [editChanged, setEditChanged] = useState(false);
+  const stepping = draft === null && place !== undefined && onStep !== undefined;
+  const stepDisabled = place === undefined || place.total === 0 || (selected !== undefined && editChanged);
   return (
     // Narrower than 768 pixels the panel lies over the document from the right edge, never wider than the window.
     <aside aria-label="Comments" className="absolute inset-y-0 right-0 z-30 flex w-[340px] max-w-full shrink-0 overflow-hidden bg-background shadow-lg md:static md:z-auto md:bg-transparent md:shadow-none">
       <div className="w-px shrink-0" style={{ background: 'var(--brass-hairline-v)' }} />
       {/* The scrolling list ends with the space under the Chat button. */}
       <div className={`min-w-0 flex-1 overflow-y-auto ${CHAT_SPACE}`}>
-        {onDismiss !== undefined && (
+        {/* One head for the list and for one thread, so the step buttons stay mounted and keep the focus (REQ-14). */}
+        {draft === null && (
+          <div className="flex flex-col gap-1 px-4 pb-3 pt-4">
+            <div className="flex items-center gap-1">
+              <h2 className="m-0 mr-auto text-sm font-semibold">Comments</h2>
+              {stepping && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Previous open comment"
+                    title="Previous open comment"
+                    disabled={stepDisabled}
+                    onClick={() => onStep('previous')}
+                    className={`${iconButton} disabled:cursor-default disabled:opacity-50`}
+                  >
+                    <ArrowUp size={16} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next open comment"
+                    title="Next open comment"
+                    disabled={stepDisabled}
+                    onClick={() => onStep('next')}
+                    className={`${iconButton} disabled:cursor-default disabled:opacity-50`}
+                  >
+                    <ArrowDown size={16} aria-hidden="true" />
+                  </button>
+                </>
+              )}
+              {onDismiss !== undefined && (
+                <button type="button" aria-label="Close comments" onClick={onDismiss} className={`${iconButton} md:hidden`}>
+                  <X size={18} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            {stepping && (
+              <p role="status" className="m-0 text-[12px] text-muted-foreground">
+                {placeText(place)}
+              </p>
+            )}
+          </div>
+        )}
+        {draft !== null && onDismiss !== undefined && (
           <div className="flex justify-end px-2 pt-2 md:hidden">
             <button type="button" aria-label="Close comments" onClick={onDismiss} className={iconButton}>
               <X size={18} aria-hidden="true" />
@@ -354,6 +457,9 @@ export function CommentsSidebar({
           <SingleThread
             key={selected.key}
             item={selected}
+            reply={replies[selected.key] ?? ''}
+            onReplyText={(b) => setReply(selected.key, b)}
+            onEditChanged={setEditChanged}
             onClose={onClose}
             onReply={(b) => onReply?.(selected.key, b)}
             onSetStatus={(st) => onSetStatus?.(selected.key, st)}
