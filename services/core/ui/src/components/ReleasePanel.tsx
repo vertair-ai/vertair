@@ -19,6 +19,27 @@ export const RULES: Record<string, string> = {
 
 const NONE = 'none yet';
 
+/** Pipeline Test Suites REQ-14, word for word. */
+export const TEST_RUN_TEXT = 'Full test run of the release commit';
+
+/** The link to the release commit's full test run, or nothing when the candidate job sent no address. */
+function TestRun({ href }: { href: string | null | undefined }) {
+  if (href === null || href === undefined || href.trim() === '') return null;
+  return (
+    <Value label="Test run" field="test-run">
+      {isWebAddress(href) ? (
+        <a href={href} target="_blank" rel="noreferrer noopener" className="break-all text-primary">
+          {TEST_RUN_TEXT}
+        </a>
+      ) : (
+        <span className="break-all">
+          {TEST_RUN_TEXT}: {href}
+        </span>
+      )}
+    </Value>
+  );
+}
+
 function Value({ label, field, children }: { label: string; field: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-2">
@@ -240,6 +261,7 @@ export function ReleasePanel({ itemId, status, onChanged }: { itemId: string; st
         <Value label="Preview address" field="preview">
           {r.previewUrl === null ? NONE : <Address href={r.previewUrl} />}
         </Value>
+        <TestRun href={r.testRunUrl} />
         <Value label="Notes" field="notes">
           {r.notes === null || r.notes.trim() === '' ? NONE : <span className="whitespace-pre-wrap">{r.notes}</span>}
         </Value>

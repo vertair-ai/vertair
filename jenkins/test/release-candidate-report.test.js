@@ -104,5 +104,10 @@ test('report body key names match the body.get(...) calls in the core release-ca
   assert.ok(VIEWS.includes("body['candidateSha']"), 'views.py no longer reads candidateSha');
   read.add('candidateSha');
   const sent = new Set(Object.keys(buildBody({ NATIVE_BUILD_STATUS: 'SUCCESS', NATIVE_BUILD_URL: 'u' })));
-  assert.deepEqual([...sent].sort(), [...read].sort());
+  // The link of a release to its full test run (Pipeline Test Suites REQ-14): Core reads it before the job sends it, and the
+  // job sends it only for a commit that declares its suites.
+  const optional = new Set(['testRunUrl']);
+  const required = (names) => [...names].filter((n) => !optional.has(n)).sort();
+  assert.deepEqual(required(sent), required(read));
+  for (const n of optional) assert.ok(read.has(n), `core no longer reads ${n}`);
 });

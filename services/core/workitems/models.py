@@ -197,6 +197,10 @@ class WorkItemReleaseDetail(models.Model):
     candidate_sha = models.TextField(null=True, blank=True)
     build_identifier = models.TextField(null=True, blank=True)
     preview_url = models.TextField(null=True, blank=True)
+    # The address of the release commit's full test run, which the candidate
+    # job sends as `testRunUrl` when the commit holds a declaration of test
+    # suites (Pipeline Test Suites REQ-14). Empty when it sends none.
+    test_run_url = models.TextField(null=True, blank=True)
     base_sha = models.TextField(null=True, blank=True)
     contents = models.JSONField(null=True, blank=True)
     criteria = models.JSONField(null=True, blank=True)
