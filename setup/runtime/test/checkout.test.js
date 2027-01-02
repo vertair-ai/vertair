@@ -498,6 +498,27 @@ test('Writer Working Trees REQ-05, REQ-06: a cancelled writer whose process will
   assert.deepEqual(working(tree), { ignored: false, untracked: true, subject: 'work' });
 });
 
+test('Session Recovery REQ-03: a failed turn\'s new session on the same thread finds the commit it did not push and the file it left uncommitted, and not the file that git ignores', async () => {
+  const ctx = setup('srtree');
+  const home = cancelHome();
+  const runtime = await runtimeFor(ctx, home);
+  const failed = await turn(ctx, home, runtime, [COMMIT, UNTRACKED, IGNORED, 'DO exit 1']);
+  const first = await failed.started();
+  assert.equal((await failed.ended()).reason, 'exit_code_1');
+  assert.equal(gitIn(ctx.repo.origin, 'for-each-ref', 'refs/heads/agent'), '', 'the failed turn pushed nothing');
+
+  // The item stays in flight: the new attempt is one more turn on its thread.
+  const again = await turn(ctx, home, runtime, [
+    'DO sh git rev-parse --abbrev-ref HEAD; git log -1 --format=%s; git status --porcelain; cat note.txt; if test -e out; then echo ignored-found; else echo ignored-gone; fi',
+  ], { taskId: failed.taskId });
+  const second = await again.started();
+  assert.equal((await again.ended()).status, 'completed', runtime.log());
+  assert.equal(second.cwd, first.cwd, 'the same working tree');
+  assert.equal(second.cwd, ctx.tree(failed.taskId));
+  assert.equal(lastSh(home, failed.taskId).out, 'agent/work\nwork\n?? note.txt\nuntracked\nignored-gone');
+  assert.equal(gitIn(ctx.repo.origin, 'for-each-ref', 'refs/heads/agent'), '', 'the commit is still not on the remote');
+});
+
 // Makes the next write of a tree's record that names the turn's root fail, as
 // a full disk does. `root` is that process; `atRelease` says whether it still
 // ran when the tree's record was removed.
