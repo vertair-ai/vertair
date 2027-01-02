@@ -196,7 +196,8 @@ function cellEdit(doc: Text, t: { from: number; to: number }, td: HTMLElement): 
   const cell = parseDoc(doc, t.from, t.to).rows[Number(td.dataset.row)]?.[Number(td.dataset.col)];
   if (!cell) return null;
   const next = escapeCell(td.textContent ?? '');
-  if (next === cell.text) return null;
+  // Compared with the source as written: `cell.text` has its escaped pipes undone, `next` has them escaped.
+  if (next === doc.sliceString(cell.from, cell.to)) return null;
   // A trailing backslash would escape the pipe that closes the cell when nothing separates them.
   const guard = next.endsWith('\\') && !/\s/.test(doc.sliceString(cell.to, cell.to + 1)) ? ' ' : '';
   return { from: cell.from, to: cell.to, insert: next + guard };
@@ -605,14 +606,51 @@ function focusCell(view: EditorView, tablePos: number, r: number, c: number) {
   findCell(view, tablePos, r, c)?.focus();
 }
 
+/** The drawn cell of the table the caret lies in; null when the caret is in no table or the cell is not on the page. */
+export function caretCell(view: EditorView): HTMLElement | null {
+  const pos = view.state.selection.main.head;
+  const t = tableAt(view, pos);
+  if (!t || pos < t.from || pos > t.to) return null;
+  const [r, c] = cellAtPos(view.state.doc, t, pos);
+  return findCell(view, t.from, r, c);
+}
+
 /** Moves the focus into the table cell the caret lies in (after Raw -> Formatted); false when it is not in a table. */
 export function focusCaretCell(view: EditorView): boolean {
   const pos = view.state.selection.main.head;
   const t = tableAt(view, pos);
   if (!t || pos < t.from || pos > t.to) return false;
-  const [r, c] = cellAtPos(view.state.doc, t, pos);
-  focusCell(view, t.from, r, c);
+  caretCell(view)?.focus();
   return true;
+}
+
+/**
+ * Where the caret of the focused cell `td` lies in the source, for the way from Formatted to Raw: the cell's pending
+ * edit is written first (the person's own edit, its own undo step), then `offset` characters of the cell's text as
+ * drawn are counted off its source, where an escaped pipe draws as one character. Its end when `offset` is null; null when the
+ * cell's table is gone.
+ */
+export function cellSourcePos(view: EditorView, td: HTMLElement, offset: number | null): number | null {
+  const wrap = td.closest<HTMLElement>('.cm-table-wrap');
+  if (!wrap || !wrap.isConnected) return null;
+  const r = Number(td.dataset.row);
+  const c = Number(td.dataset.col);
+  let tablePos: number;
+  try {
+    tablePos = view.posAtDOM(wrap);
+  } catch {
+    return null;
+  }
+  const written = write(view, wrap, td);
+  if (written) tablePos = written.mapPos(tablePos);
+  const t = tableAt(view, tablePos);
+  const cell = t && parseDoc(view.state.doc, t.from, t.to).rows[r]?.[c];
+  if (!cell) return null;
+  if (offset === null) return cell.to;
+  const src = view.state.doc.sliceString(cell.from, cell.to);
+  let i = 0;
+  for (let n = 0; n < offset && i < src.length; n++) i += src[i] === '\\' && src[i + 1] === '|' ? 2 : 1;
+  return cell.from + i;
 }
 
 /**
