@@ -98,8 +98,14 @@ function firstLine(text) {
   const line = String(text || '')
     .split('\n')
     .map((l) => l.trim())
-    .find((l) => l !== '');
+    // The client says this before each pull; the error follows it.
+    .find((l) => l !== '' && !/^Unable to find image '.*' locally$/.test(l));
   return line || 'no error was reported';
+}
+
+function isFile(file) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  return stat !== undefined && stat.isFile();
 }
 
 function idOf(result) {
@@ -229,7 +235,9 @@ async function runAttempt({ engine, suite, commit, number, labels, cwd = process
     fs.mkdirSync(path.dirname(resultFile), { recursive: true });
     fs.rmSync(resultFile, { force: true });
     const out = await engine.docker(['cp', `${container}:${RESULTS_FILE_IN_CONTAINER}`, resultFile]);
-    outcome.results = out.code === 0 ? readResults(resultFile) : null;
+    // The suite made this path. Only a real file is read: a link could lead to
+    // a file of the controller.
+    outcome.results = out.code === 0 && isFile(resultFile) ? readResults(resultFile) : null;
     return outcome;
   } finally {
     for (const id of containers) {

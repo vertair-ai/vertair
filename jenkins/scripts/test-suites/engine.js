@@ -14,6 +14,7 @@ const { spawn } = require('node:child_process');
 
 const TEST_ENGINE_ADDRESS = 'tcp://test-engine:2376';
 const TEST_ENGINE_CERT_PATH = '/test-engine-certs/client';
+const NO_CONFIG = '/nonexistent/docker-config';
 const TEST_ENGINE_CONTAINER = 'vertair-test-engine';
 const LABEL_RUN = 'dev.vertair.test-run';
 const LABEL_EXPIRES = 'dev.vertair.test-expires';
@@ -26,6 +27,9 @@ function engineEnv(target) {
     env.DOCKER_HOST = TEST_ENGINE_ADDRESS;
     env.DOCKER_TLS_VERIFY = '1';
     env.DOCKER_CERT_PATH = TEST_ENGINE_CERT_PATH;
+    // Images are pulled without credentials, also when the controller's home
+    // folder holds a client configuration with a registry login.
+    env.DOCKER_CONFIG = NO_CONFIG;
   }
   return env;
 }

@@ -156,11 +156,12 @@ test("(c) the controller's settings reach no call's environment and no argument"
     await runAttempt({ engine, suite: suite(), commit, number: 1, labels: LABELS, cwd: repo.dir, clock: fakeClock() });
     assert.ok(fake.calls.length > 0);
     for (const c of fake.calls) {
-      const expected = ['DOCKER_CERT_PATH', 'DOCKER_HOST', 'DOCKER_TLS_VERIFY', ...['HOME', 'PATH'].filter((k) => k in process.env)];
+      const expected = ['DOCKER_CERT_PATH', 'DOCKER_CONFIG', 'DOCKER_HOST', 'DOCKER_TLS_VERIFY', ...['HOME', 'PATH'].filter((k) => k in process.env)];
       assert.deepEqual(Object.keys(c.env).sort(), expected.sort());
       assert.equal(c.env.DOCKER_HOST, 'tcp://test-engine:2376');
       assert.equal(c.env.DOCKER_TLS_VERIFY, '1');
       assert.equal(c.env.DOCKER_CERT_PATH, '/test-engine-certs/client');
+      assert.equal(c.env.DOCKER_CONFIG, '/nonexistent/docker-config', 'no registry login of the controller');
       const text = JSON.stringify([c.argv, c.env]);
       for (const v of values) assert.ok(!text.includes(v), `${v} in ${text}`);
       for (const n of names) assert.ok(!(n in c.env));
@@ -228,7 +229,7 @@ test("(e) a failing service image and a failing copy each give REQ-07's cause, a
   });
   try {
     const out = await runAttempt({ engine: s1.engine, suite: suite(), commit: s1.commit, number: 1, labels: LABELS, cwd: s1.repo.dir, clock: fakeClock() });
-    assert.equal(out.infra, "image redis:7 could not be started: Unable to find image 'redis:7' locally");
+    assert.equal(out.infra, 'image redis:7 could not be started: Error response from daemon: pull access denied');
     const rm = s1.fake.calls.filter((c) => isCmd(c, 'rm', '-f', '-v')).map((c) => c.argv[3]);
     assert.deepEqual(rm, ['fake-service-0002']);
     assert.equal(s1.fake.calls.filter((c) => isCmd(c, 'network', 'rm')).length, 1);
@@ -339,6 +340,23 @@ test('(g) the exit code, the counts and the log; nothing of the output reaches t
     process.stderr.write = origErr;
     s1.repo.cleanup();
     s2.repo.cleanup();
+  }
+});
+
+test('(g) a result path that is a link or a folder is not read', async () => {
+  for (const make of [(to) => fs.symlinkSync('/etc/hostname', to), (to) => fs.mkdirSync(to)]) {
+    const s = setup((argv) => {
+      if (argv[0] !== 'cp' || !argv[1].endsWith(':/vertair-results/results.txt')) return undefined;
+      make(argv[2]);
+      return { code: 0 };
+    });
+    try {
+      const out = await runAttempt({ engine: s.engine, suite: suite(), commit: s.commit, number: 1, labels: LABELS, cwd: s.repo.dir, clock: fakeClock() });
+      assert.equal(out.exitCode, 0);
+      assert.equal(out.results, null);
+    } finally {
+      s.repo.cleanup();
+    }
   }
 });
 
