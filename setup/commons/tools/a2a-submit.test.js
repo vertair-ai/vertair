@@ -1249,7 +1249,7 @@ test('RB REQ-01 to REQ-03: the usage text and the skill document the three flags
  * each request, `count` being the number of earlier requests to that path.
  * Every request is recorded in `requests`.
  */
-async function standInCore(handler) {
+async function answeringCore(handler) {
   const requests = [];
   const counts = new Map();
   const server = http.createServer((req, res) => {
@@ -1318,7 +1318,7 @@ test('Y2 (f): an open decision sends the checked text, its personTaskId, and is 
   const dispatch = newDispatch();
   const text = 'Question key: k-1\n### Decision 1: Which store?';
   const checked = checkedFile(dispatch, 'block.md', text);
-  const core = await standInCore(holding(text));
+  const core = await answeringCore(holding(text));
   try {
     const result = await submit(dispatch, openDecisionArgs(checked, { extra: ['--artifact', 'artifact-9'] }),
       { env: { VERTAIR_CORE_URL: core.url } });
@@ -1344,7 +1344,7 @@ test('Y2 (f): an open decision sends the checked text, its personTaskId, and is 
 test('Y2 (f): an open decision with one mark, spaced', async () => {
   const dispatch = newDispatch();
   const checked = checkedFile(dispatch, 'block.md', 'Question key: k-3');
-  const core = await standInCore(holding('Question key: k-3'));
+  const core = await answeringCore(holding('Question key: k-3'));
   try {
     const result = await submit(dispatch, [
       'create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Decide the store',
@@ -1368,7 +1368,7 @@ test('Y2 (f): an open decision with one mark, spaced', async () => {
 test('Y2 (f): a record is sent as checked and compared with what Core stored', async () => {
   const dispatch = newDispatch();
   const checked = checkedFile(dispatch, 'record.json', JSON.stringify(DECISION_RECORD));
-  const core = await standInCore(pathname => (
+  const core = await answeringCore(pathname => (
     pathname === `/decision-records/${DECISION_RECORD.id}` ? { status: 200, body: storedRecord(DECISION_RECORD) } : null
   ));
   try {
@@ -1415,7 +1415,7 @@ test('Y2 (b): a record file that changed after its hash was taken is refused, na
 test('Y2 (c): Core storing another description exits 3, naming the id and the first difference', async () => {
   const dispatch = newDispatch();
   const checked = checkedFile(dispatch, 'block.md', 'Question key: k-1\nOption 1: use A');
-  const core = await standInCore(holding('Question key: k-1\nOption 1: use B'));
+  const core = await answeringCore(holding('Question key: k-1\nOption 1: use B'));
   try {
     const result = await submit(dispatch, openDecisionArgs(checked), { env: { VERTAIR_CORE_URL: core.url } });
     assert.equal(result.code, 3, result.stderr);
@@ -1434,7 +1434,7 @@ test('Y2 (d): a file that changes after the tool published is not read again', a
   const dispatch = newDispatch();
   const text = 'Question key: k-1\nthe checked menu';
   const checked = checkedFile(dispatch, 'block.md', text);
-  const core = await standInCore((pathname, count) => {
+  const core = await answeringCore((pathname, count) => {
     if (!pathname.startsWith('/work-items/')) return null;
     if (count === 0) {
       fs.writeFileSync(checked.file, 'another session overwrote this');
@@ -1458,7 +1458,7 @@ test('Y2 (e): Core holding another option text in a record exits 3, naming Field
   const checked = checkedFile(dispatch, 'record.json', JSON.stringify(DECISION_RECORD));
   const stored = storedRecord(DECISION_RECORD);
   stored.options[1].what_happens = 'Use C';
-  const core = await standInCore(pathname => (pathname.startsWith('/decision-records/') ? { status: 200, body: stored } : null));
+  const core = await answeringCore(pathname => (pathname.startsWith('/decision-records/') ? { status: 200, body: stored } : null));
   try {
     const result = await submit(dispatch, ['record-decision', '--record-file', checked.file, '--record-sha256', checked.hash],
       { env: { VERTAIR_CORE_URL: core.url } });
@@ -1474,7 +1474,7 @@ test('Y2 (e): Core holding another option text in a record exits 3, naming Field
 test('Y2 (g): Core answering 404 twice and then the item exits 0', async () => {
   const dispatch = newDispatch();
   const checked = checkedFile(dispatch, 'block.md', 'Question key: k-1');
-  const core = await standInCore((pathname, count) => (
+  const core = await answeringCore((pathname, count) => (
     pathname.startsWith('/work-items/')
       ? (count < 2 ? { status: 404, body: {} } : { status: 200, body: { description: 'Question key: k-1' } })
       : null
@@ -1493,7 +1493,7 @@ test('Y2 (g): Core answering 404 twice and then the item exits 0', async () => {
 test('Y2 (h): Core never showing the item, and Core down, each exit 3 with its own message', async () => {
   const dispatch = newDispatch();
   const checked = checkedFile(dispatch, 'block.md', 'Question key: k-1');
-  const core = await standInCore(() => ({ status: 404, body: {} }));
+  const core = await answeringCore(() => ({ status: 404, body: {} }));
   try {
     const result = await submit(dispatch, openDecisionArgs(checked),
       { env: { VERTAIR_CORE_URL: core.url, A2A_SUBMIT_READ_BACK_MS: '1500' } });
@@ -1505,7 +1505,7 @@ test('Y2 (h): Core never showing the item, and Core down, each exit 3 with its o
   }
 
   await client.del(STREAM);
-  const down = await standInCore(() => null);
+  const down = await answeringCore(() => null);
   await down.close();
   const again = newDispatch();
   const second = checkedFile(again, 'block.md', 'Question key: k-1');
@@ -1528,7 +1528,7 @@ test('Y2 (i): final line breaks, a byte order mark and letters outside ASCII are
     await client.del(STREAM);
     const dispatch = newDispatch();
     const checked = checkedFile(dispatch, 'block.md', text);
-    const core = await standInCore(holding(text));
+    const core = await answeringCore(holding(text));
     try {
       const result = await submit(dispatch, openDecisionArgs(checked), { env: { VERTAIR_CORE_URL: core.url } });
       const published = await onlyEntry(result);
@@ -1614,7 +1614,7 @@ test('Y2 (k): a record whose absent fields Core stored with their defaults is eq
     work_item_ids: [],
   };
   const checked = checkedFile(dispatch, 'record.json', JSON.stringify(record));
-  const core = await standInCore(pathname => (pathname.startsWith('/decision-records/') ? { status: 200, body: stored } : null));
+  const core = await answeringCore(pathname => (pathname.startsWith('/decision-records/') ? { status: 200, body: stored } : null));
   try {
     const result = await submit(dispatch, ['record-decision', '--record-file', checked.file, '--record-sha256', checked.hash],
       { env: { VERTAIR_CORE_URL: core.url } });
@@ -1627,7 +1627,7 @@ test('Y2 (k): a record whose absent fields Core stored with their defaults is eq
 
 // (l)
 test('Y2 (l): a task that asks for a fact sends the same data as today and asks Core nothing', async () => {
-  const core = await standInCore(() => ({ status: 500, body: {} }));
+  const core = await answeringCore(() => ({ status: 500, body: {} }));
   try {
     const result = await submit(newDispatch(), ['create-person-task', '--user', 'owner', '--parent', 'step-2',
       '--display-name', 'Which port?', '--description', 'Question key: k-2\nAnswer on the adjudication task.'],

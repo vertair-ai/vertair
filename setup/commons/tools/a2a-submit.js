@@ -86,13 +86,6 @@ function parseSettlesNothing(value) {
   return numbers;
 }
 
-// `--reference-function` is the context *inside* the file `--reference-file`
-// names, so on its own it reaches nothing: `withReference` below drops it, and
-// the agent is never told. Refused instead, the same way the other two
-// paired-flag cases are (`create-subtask`'s two specification flags,
-// `completed`'s two pull-request flags) — SKILL.md already says "only with
-// --reference-file" and nothing enforced it (V5.0 audit row 49). Shared by the
-// four operations that take a reference at all.
 /**
  * The checked text of an open decision or a record (the stem `description` or
  * `record`). The agent printed the file with its SHA-256 and checked the
@@ -138,6 +131,13 @@ function readChecked(stem, args, problems) {
   args[stem] = text;
 }
 
+// `--reference-function` is the context *inside* the file `--reference-file`
+// names, so on its own it reaches nothing: `withReference` below drops it, and
+// the agent is never told. Refused instead, the same way the other two
+// paired-flag cases are (`create-subtask`'s two specification flags,
+// `completed`'s two pull-request flags) — SKILL.md already says "only with
+// --reference-file" and nothing enforced it (V5.0 audit row 49). Shared by the
+// four operations that take a reference at all.
 function checkReferencePair(args, problems) {
   if (args['reference-function'] !== undefined && args['reference-file'] === undefined) {
     problems.push('--reference-function names the context inside the file --reference-file names, which was not given');
