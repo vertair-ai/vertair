@@ -172,7 +172,7 @@ const MAP = {
   },
   'decision-sent-back': {
     'the recording agent sends the decision back with sendBack': [
-      { file: 'pmAgents.gateway.test.js', name: 'Decision Status REQ-04: update_open_decision with sendBack comments, then moves the decision from ready to needs-clarification' },
+      { file: 'pmAgents.gateway.test.js', name: 'Decision Status REQ-04: update_open_decision with sendBack comments, then moves a decision at ready or in-progress to needs-clarification, expecting the status it read' },
     ],
   },
 };

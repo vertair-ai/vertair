@@ -1850,6 +1850,10 @@ async function recordsLinkTarget(workItemId) {
   return link ? String(link.to_work_item_id) : null;
 }
 
+// The statuses from which `sendBack` moves a decision to
+// `needs-clarification` (Decision Status REQ-04, "The move").
+const SEND_BACK_FROM = new Set(['ready', 'in-progress']);
+
 // PM Agents REQ-17: a comment on the open decision this record task's
 // `records` link names, and, with `sendBack`, its way back to the asker, both
 // with `<agentId>:<sessionId>` as actor. No message closes a decision. A failed read raises, so the entry is
@@ -1867,17 +1871,36 @@ async function handleUpdateOpenDecision(data, body, { workItemId, pmActor, ctx }
   }
   await postComment(target, ctx, pmActor, `[${pmActor}] ${body}\nTicket: ${target}`, null);
   // Decision Status REQ-04: an answer that settles nothing sends the decision
-  // back to the asker. `expectedStatus` leaves a decision that moved meanwhile.
-  const sentBack = data.sendBack === true;
-  if (sentBack) {
-    await canonicalWorkItems.publishCommand(ctx.projectName, {
-      command: 'transitionStatus', actor: pmActor, workItemId: target,
-      status: 'needs-clarification', expectedStatus: 'ready',
-    }, { dedupeKey: `${ctx.messageId}:send-back-open-decision` });
+  // back to the asker, from the status it stands at: `ready`, or `in-progress`
+  // when an answer had already settled it. The status is read after the
+  // comment, and a failed read raises like the others here, so the entry is
+  // redelivered; the comment is not posted twice, because Core keys it on
+  // `sourceMessageId`. Core's read can be older than the last event, so
+  // `expectedStatus` leaves a decision that moved meanwhile.
+  let sentBack = false;
+  let moveNote = '';
+  if (data.sendBack === true) {
+    const decision = await canonicalWorkItems.getWorkItem(target);
+    const status = decision ? decision.status : null;
+    if (SEND_BACK_FROM.has(status)) {
+      await canonicalWorkItems.publishCommand(ctx.projectName, {
+        command: 'transitionStatus', actor: pmActor, workItemId: target,
+        status: 'needs-clarification', expectedStatus: status,
+      }, { dedupeKey: `${ctx.messageId}:send-back-open-decision` });
+      sentBack = true;
+      moveNote = ` and sent it back to the asker from "${status}"`;
+    } else if (status === 'needs-clarification') {
+      sentBack = true;
+      moveNote = '; the decision already stands at "needs-clarification", so it counts as sent back';
+    } else {
+      moveNote = status === null
+        ? '; the decision was not moved, because Core has no record of it'
+        : `; the decision was not moved, because its status is "${status}"`;
+    }
   }
   console.log(
     `[gateway] update_open_decision from ${workItemId}: commented on ${target}` +
-    (sentBack ? ' and sent it back to the asker' : '')
+    moveNote
   );
   const result = { openDecisionId: target };
   if (sentBack) result.sentBack = true;
