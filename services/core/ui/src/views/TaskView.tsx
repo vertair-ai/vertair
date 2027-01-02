@@ -8,6 +8,8 @@ import { onWorkItemChanged, parkedOf, readWorkItems, type GoverningDocument, typ
 import { formatRoute, itemHref, type Route } from '../route';
 import { projectsOf, statusOrder } from './counts';
 import { StatusStrip, type StripStatus } from './StatusStrip';
+import { StatusEditor } from './StatusEditor';
+import { Modal } from '../components/ui/Modal';
 import { sidewaysScroll } from '../components/ui/sidewaysScroll';
 import { button } from '../components/WorkItemModal';
 import { useSendFocus } from '../components/useSendFocus';
@@ -210,6 +212,10 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
   const [own, setOwn] = useState<{ project: string; custom: CustomStatus[]; error: string | null } | null>(null);
   // Counts the reads asked for by a create, so that the board and the types are read again.
   const [reads, setReads] = useState(0);
+  // Counts the reads of the own statuses asked for by a write in the editor (R5), so that the strip and the columns follow it.
+  const [ownReads, setOwnReads] = useState(0);
+  // Whether the editor of the own statuses is open (R5).
+  const [editing, setEditing] = useState(false);
   const project = route.project ?? projects?.[0];
 
   useEffect(() => {
@@ -268,7 +274,7 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
     return () => {
       live = false;
     };
-  }, [project]);
+  }, [project, ownReads]);
 
   // An item that a control in the page changed, such as Resume in the modal, shows changed without a new read.
   useEffect(
@@ -412,27 +418,42 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
         </a>
       </div>
       {ready && (
+        <NewRelease
+          project={project}
+          onCreated={(id) => {
+            setReads((n) => n + 1);
+            // The new release's modal opens, as a card's link opens one.
+            set({ item: id });
+          }}
+          onLost={() => setReads((n) => n + 1)}
+        />
+      )}
+      {/* "Edit statuses" (R5) sits beside the strip and opens the editor of the project's own statuses. It needs one chosen
+          project, and it stays after a failed read of the own statuses. The strip wraps (R11), and on a
+          phone it goes under the button; the board below keeps its own sideways scroll. */}
+      <div className="mb-3 flex min-w-0 max-w-full flex-wrap items-start gap-2">
+        <button type="button" disabled={!ready} onClick={() => setEditing(true)} className={button}>
+          Edit statuses
+        </button>
+        {ready && (strip !== null || ownStatuses?.error) && (
+          <div className="min-w-0 max-w-full flex-1 basis-64">
+            {strip !== null && <StatusStrip statuses={strip} parked={parkedOnly} disabled={current === null} onToggle={toggleStatus} />}
+            {ownStatuses?.error && (
+              <p role="alert" className="m-0 mt-1 break-words text-[13px] text-destructive">
+                The project's own statuses could not be read: {ownStatuses.error}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+      {ready && (
+        <Modal title={`Statuses of ${project}`} open={editing} onOpenChange={setEditing}>
+          {/* A key per project, so that a write for one project never reaches another. */}
+          <StatusEditor key={project} project={project} onChanged={() => setOwnReads((n) => n + 1)} />
+        </Modal>
+      )}
+      {ready && (
         <>
-          <NewRelease
-            project={project}
-            onCreated={(id) => {
-              setReads((n) => n + 1);
-              // The new release's modal opens, as a card's link opens one.
-              set({ item: id });
-            }}
-            onLost={() => setReads((n) => n + 1)}
-          />
-          {/* The strip wraps (R11); the board below keeps its own sideways scroll. */}
-          {(strip !== null || ownStatuses?.error) && (
-            <div className="mb-3 min-w-0 max-w-full">
-              {strip !== null && <StatusStrip statuses={strip} parked={parkedOnly} disabled={current === null} onToggle={toggleStatus} />}
-              {ownStatuses?.error && (
-                <p role="alert" className="m-0 mt-1 break-words text-[13px] text-destructive">
-                  The project's own statuses could not be read: {ownStatuses.error}
-                </p>
-              )}
-            </div>
-          )}
           {board === null ? (
             <p className="text-muted-foreground">Loading…</p>
           ) : (

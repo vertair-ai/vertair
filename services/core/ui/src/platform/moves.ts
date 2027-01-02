@@ -34,10 +34,27 @@ export interface PathMove {
   to: string;
 }
 
+/**
+ * A place on a path where a person accepts or refuses a result (R19 to R22). It names only the move that passes it and
+ * the move that fails it; their sentences are those of the rows with the same ids in `moves`. When a failure ends the
+ * item, `ends_at` is the end status and `returns_to` the status at which the new item starts.
+ */
+export interface StatusGate {
+  decides: string;
+  pass: PathMove;
+  fail: PathMove;
+  returns_to: string;
+  ends_at: string | null;
+  /** Where a failure leads, in words, such as "Returns to in-progress." */
+  words: string;
+}
+
 export interface StatusStep {
   type: 'status';
   statuses: string[];
   waits_for_person: boolean;
+  /** The gate at this status; `null`, or no key, when it has none. */
+  gate?: StatusGate | null;
 }
 
 export interface MovesStep {

@@ -1,16 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
 import { GateError } from '../../platform/api';
 import { refusalText } from '../../platform/library';
-import { readMoves, type EventStep, type MoveRow, type OnTheWay as OnTheWayPart, type PathMove, type PathStep, type WorkItemMoves, type WorkItemPath } from '../../platform/moves';
+import {
+  readMoves,
+  type EventStep,
+  type MoveRow,
+  type OnTheWay as OnTheWayPart,
+  type PathMove,
+  type PathStep,
+  type StatusGate,
+  type WorkItemMoves,
+  type WorkItemPath,
+} from '../../platform/moves';
 import { button } from '../../components/WorkItemModal';
 import { AllMoves } from './AllMoves';
+import { Gate, GateText, Loop } from './Gate';
 import { SelectedEvent, SelectedMove } from './SelectedMove';
 
 /*
  * The second part of the Lifecycle tab (work-item paths REQ-13, REQ-14): the six paths of a work item, drawn from
  * Core's `GET /api/work-item-moves`. Every text of a path, a move, an event or a group comes from that answer; this
  * view holds none. Each move, event and exception is a button whose text (SelectedMove, REQ-15) opens directly below
- * it; a status is plain text. Below the paths stand "What can happen on the way" and "All moves" (REQ-16). It takes no
+ * it; a status is plain text. A status with a gate (R19 to R23) has the gate directly below it, a button whose text
+ * (GateText) opens below it, and the line of its failure at the side of the list, back to the step where the work goes
+ * on. The gate, its sentences and where it leads come from the answer too. Below the paths stand "What can happen on the way" and "All moves" (REQ-16). It takes no
  * project, so it is the same whichever project is chosen. Read-only.
  */
 
@@ -147,20 +160,135 @@ function Step({ step, index, path, rows, sel }: { step: PathStep; index: number;
   );
 }
 
+/** The gate of a status step, or null when it has none. */
+function gateOf(step: PathStep): StatusGate | null {
+  return step.type === 'status' ? (step.gate ?? null) : null;
+}
+
+/**
+ * A gate below its status (R20): the button, the end status when a failure ends the item, and the open text. The two
+ * sentences are those of the rows of the two moves, with their statuses, as a move's button is named.
+ */
+function GateBlock({ gate, rows, detailId, sel, selKey }: { gate: StatusGate; rows: Map<string, MoveRow>; detailId: string; sel: Selection; selKey: string }) {
+  const open = sel.selected === selKey;
+  return (
+    <div data-gate-of={gate.fail.from} className="min-w-0">
+      <div className="flex min-w-0 flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <Gate open={open} onToggle={() => sel.select(selKey)} detailId={detailId} leads={[gate.words]} />
+        </div>
+        {gate.ends_at !== null && (
+          // The gate's words say that the item ends; this is where the line starts, so a screen reader skips it.
+          <span data-field="ends-at" aria-hidden="true" className="min-w-0 self-center rounded-control border border-border px-2 py-1 [overflow-wrap:anywhere]">
+            <code className="font-semibold">{gate.ends_at}</code>
+          </span>
+        )}
+      </div>
+      {open && (
+        <GateText
+          id={detailId}
+          decides={gate.decides}
+          passed={moveName(gate.pass, rows.get(gate.pass.id))}
+          failures={[{ text: moveName(gate.fail, rows.get(gate.fail.id)), leads: gate.words }]}
+        />
+      )}
+    </div>
+  );
+}
+
+type LoopPart = { id: string; part: 'start' | 'middle' | 'end'; lane: number };
+
+/**
+ * The parts of the lines of the failures of a path's gates (R21), by the place beside which each stands: `<i>:top` is
+ * the row of step i, and `<i>:gate` the row of its gate. A line runs from
+ * its gate back to the first step that holds the status where the work goes on; a gate whose status no step before it
+ * holds draws no line, and its words still say where a failure leads.
+ */
+function loopsOf(path: WorkItemPath): { parts: Map<string, LoopPart[]>; lanes: number } {
+  const parts = new Map<string, LoopPart[]>();
+  const add = (place: string, p: LoopPart) => parts.set(place, [...(parts.get(place) ?? []), p]);
+  let lanes = 0;
+  path.steps.forEach((step, at) => {
+    const gate = gateOf(step);
+    if (gate === null) return;
+    const target = path.steps.findIndex((s) => s.type === 'status' && s.statuses.includes(gate.returns_to));
+    if (target === -1 || target > at) return;
+    const loop = { id: `${gate.fail.from}->${gate.returns_to}`, lane: lanes };
+    lanes += 1;
+    if (target === at) {
+      add(`${at}:top`, { ...loop, part: 'end' });
+      add(`${at}:gate`, { ...loop, part: 'start' });
+      return;
+    }
+    add(`${target}:top`, { ...loop, part: 'end' });
+    if (gateOf(path.steps[target]) !== null) add(`${target}:gate`, { ...loop, part: 'middle' });
+    for (let j = target + 1; j < at; j++) {
+      add(`${j}:top`, { ...loop, part: 'middle' });
+      if (gateOf(path.steps[j]) !== null) add(`${j}:gate`, { ...loop, part: 'middle' });
+    }
+    add(`${at}:top`, { ...loop, part: 'middle' });
+    add(`${at}:gate`, { ...loop, part: 'start' });
+  });
+  return { parts, lanes };
+}
+
+/** The width of one lane of a loop in rem, as Gate.tsx draws it. */
+const LANE = 0.75;
+
+/** The place at the side of the list beside one row, which holds the parts of the lines that pass it. */
+function Gutter({ parts, row, beside }: { parts: LoopPart[] | undefined; row: string; beside: 'step' | 'gate' }) {
+  return (
+    <div data-gutter={beside} aria-hidden="true" className="relative" style={{ gridColumn: '1', gridRow: row }}>
+      {(parts ?? []).map((p) => (
+        <Loop key={`${p.id}:${p.lane}`} id={p.id} part={p.part} lane={p.lane} />
+      ))}
+    </div>
+  );
+}
+
 function PathDetail({ path, rows, sel }: { path: WorkItemPath; rows: Map<string, MoveRow>; sel: Selection }) {
+  const { parts, lanes } = loopsOf(path);
+  const side = lanes > 0;
+  // A gate shows its failure, so an exception that is the fail move of a gate of the path is not drawn again below it.
+  const shown = new Set(path.steps.flatMap((s) => {
+    const gate = gateOf(s);
+    return gate === null ? [] : [gate.fail.id];
+  }));
+  const exceptions = path.exceptions.map((e, i) => ({ e, i })).filter(({ e }) => e.type !== 'move' || !shown.has(e.id));
+  // With a line at the side, the rows stand without a gap between them, so each line runs on unbroken.
+  const cell = side ? 'min-w-0 py-1' : 'min-w-0';
   return (
     <div id={`path-${path.id}`} data-path-detail={path.id} className="mt-2 min-w-0">
-      <ol data-testid={`path-steps-${path.id}`} className="m-0 flex list-none flex-col gap-2 p-0">
-        {path.steps.map((step, i) => (
-          <li key={i} data-step-type={step.type} className="min-w-0">
-            <Step step={step} index={i} path={path} rows={rows} sel={sel} />
-          </li>
-        ))}
+      <ol data-testid={`path-steps-${path.id}`} className={`m-0 flex list-none flex-col p-0 ${side ? '' : 'gap-2'}`}>
+        {path.steps.map((step, i) => {
+          const gate = gateOf(step);
+          return (
+            <li
+              key={i}
+              data-step-type={step.type}
+              className={side ? 'grid min-w-0 gap-x-1' : 'flex min-w-0 flex-col gap-2'}
+              style={side ? { gridTemplateColumns: `${(lanes + 1) * LANE}rem minmax(0, 1fr)` } : undefined}
+            >
+              {side && <Gutter parts={parts.get(`${i}:top`)} row="1" beside="step" />}
+              <div className={cell} style={side ? { gridColumn: '2', gridRow: '1' } : undefined}>
+                <Step step={step} index={i} path={path} rows={rows} sel={sel} />
+              </div>
+              {gate !== null && (
+                <>
+                  {side && <Gutter parts={parts.get(`${i}:gate`)} row="2" beside="gate" />}
+                  <div className={cell} style={side ? { gridColumn: '2', gridRow: '2' } : undefined}>
+                    <GateBlock gate={gate} rows={rows} detailId={`gate-${path.id}-step-${i}`} sel={sel} selKey={`gate-${i}`} />
+                  </div>
+                </>
+              )}
+            </li>
+          );
+        })}
       </ol>
       {path.note !== null && <p className="m-0 mt-3">{path.note}</p>}
-      {path.exceptions.length > 0 && (
+      {exceptions.length > 0 && (
         <ul data-testid={`path-exceptions-${path.id}`} className="m-0 mt-3 flex list-none flex-col gap-2 p-0">
-          {path.exceptions.map((e, i) => {
+          {exceptions.map(({ e, i }) => {
             const key = `exception-${i}`;
             const detailId = `selected-${path.id}-${key}`;
             return (
