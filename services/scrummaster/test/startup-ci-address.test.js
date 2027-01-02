@@ -14,7 +14,7 @@
 //
 //  - JENKINS_URL set: ScrumMaster starts whether or not the CI server
 //    answers. These start the full service, so they need the test Redis
-//    (REDIS_TEST_HOST/REDIS_TEST_PORT, as every integration test here). Their
+//    (TEST_REDIS, as every integration test here). Their
 //    names carry "(needs the test Redis)" so a run without one can skip them
 //    with --test-skip-pattern.
 //
@@ -153,8 +153,7 @@ for (const [label, value] of [['unset', undefined], ['empty', ''], ['blank', '  
 
 // --- Set: starts whether or not the CI server answers (needs the test Redis) ---
 
-const REDIS_TEST_HOST = process.env.REDIS_TEST_HOST || 'localhost';
-const REDIS_TEST_PORT = process.env.REDIS_TEST_PORT || '16399';
+const { host: REDIS_TEST_HOST, port: REDIS_TEST_PORT } = require('../scripts/check-test-redis.js').testRedisAddress();
 
 async function startsWith(jenkinsUrl) {
   const session = spawnIndex({

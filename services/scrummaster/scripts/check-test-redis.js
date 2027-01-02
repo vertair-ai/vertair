@@ -18,31 +18,61 @@ const net = require('node:net');
 
 const CONNECT_TIMEOUT_MS = 1500;
 
-// The two ways the test files resolve where Redis is — test/streams.test.js
-// and test/idempotency.test.js read REDIS_TEST_URL, the integration tests
-// read REDIS_TEST_HOST/REDIS_TEST_PORT — so that whatever a caller has set,
-// this checks the address the tests will actually dial.
-function targets() {
+// The default for a developer's own run: the test compose file's Redis
+// (services/core/docker-compose.test.yml).
+const DEFAULT_TEST_REDIS = 'localhost:16399';
+
+// TEST_REDIS, `<host>:<port>`, is the setting a suite declares to say where
+// its Redis is. When it is unset, the older per-variable overrides still
+// apply, and then the default.
+function parseTestRedis(value) {
+  const match = /^([^\s:]+):(\d+)$/.exec(value);
+  const port = match ? Number(match[2]) : NaN;
+  if (!match || port < 1 || port > 65535) {
+    throw new Error(`TEST_REDIS must be <host>:<port>, such as localhost:16399; it is "${value}"`);
+  }
+  return { host: match[1], port: String(port) };
+}
+
+// The address the host/port test files dial, as { host, port } with the port
+// a string (the form REDIS_PORT takes in a child's environment).
+function testRedisAddress(env = process.env) {
+  if (env.TEST_REDIS) return parseTestRedis(env.TEST_REDIS);
+  const fallback = parseTestRedis(DEFAULT_TEST_REDIS);
+  return {
+    host: env.REDIS_TEST_HOST || fallback.host,
+    port: env.REDIS_TEST_PORT || fallback.port,
+  };
+}
+
+// The address the URL test files dial (test/streams.test.js,
+// test/idempotency.test.js), which also honour REDIS_TEST_URL when TEST_REDIS
+// is unset.
+function testRedisUrl(env = process.env) {
+  if (env.TEST_REDIS) {
+    const { host, port } = parseTestRedis(env.TEST_REDIS);
+    return `redis://${host}:${port}`;
+  }
+  return env.REDIS_TEST_URL || `redis://${DEFAULT_TEST_REDIS}`;
+}
+
+// Every address the test files will dial, so that whatever a caller has set,
+// this checks the addresses the tests will actually use.
+function targets(env = process.env) {
   const found = new Map();
 
-  const url = process.env.REDIS_TEST_URL;
-  if (url) {
-    try {
-      const parsed = new URL(url);
-      found.set(`${parsed.hostname}:${parsed.port || 6379}`, {
-        host: parsed.hostname, port: Number(parsed.port) || 6379,
-      });
-    } catch {
-      console.error(`REDIS_TEST_URL is not a URL: ${url}`);
-      process.exit(1);
-    }
-  } else {
-    found.set('localhost:16399', { host: 'localhost', port: 16399 });
+  const url = testRedisUrl(env);
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`REDIS_TEST_URL is not a URL: ${url}`);
   }
+  const urlPort = Number(parsed.port) || 6379;
+  found.set(`${parsed.hostname}:${urlPort}`, { host: parsed.hostname, port: urlPort });
 
-  const host = process.env.REDIS_TEST_HOST || 'localhost';
-  const port = Number(process.env.REDIS_TEST_PORT) || 16399;
-  found.set(`${host}:${port}`, { host, port });
+  const { host, port } = testRedisAddress(env);
+  found.set(`${host}:${Number(port)}`, { host, port: Number(port) });
 
   return [...found.values()];
 }
@@ -62,8 +92,15 @@ function canConnect({ host, port }) {
 }
 
 async function main() {
+  let addresses;
+  try {
+    addresses = targets();
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
   const unreachable = [];
-  for (const target of targets()) {
+  for (const target of addresses) {
     if (!(await canConnect(target))) unreachable.push(`${target.host}:${target.port}`);
   }
   if (unreachable.length === 0) return;
@@ -80,4 +117,6 @@ async function main() {
   process.exit(1);
 }
 
-main();
+module.exports = { DEFAULT_TEST_REDIS, testRedisAddress, testRedisUrl, targets };
+
+if (require.main === module) main();

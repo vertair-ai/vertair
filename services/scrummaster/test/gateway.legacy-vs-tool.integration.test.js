@@ -46,8 +46,9 @@ const assert = require('node:assert/strict');
 require('./support/agentDocs').useAgentDocs();
 process.env.PROJECTS_CONFIG_PATH = path.join(__dirname, '..', 'config', 'projects.json');
 process.env.MEMORY_API_URL = ''; // no memory-api in this suite: dispatch records retrieval as skipped
-process.env.REDIS_HOST = process.env.REDIS_TEST_HOST || 'localhost';
-process.env.REDIS_PORT = process.env.REDIS_TEST_PORT || '16399';
+const TEST_REDIS = require('../scripts/check-test-redis.js').testRedisAddress();
+process.env.REDIS_HOST = TEST_REDIS.host;
+process.env.REDIS_PORT = TEST_REDIS.port;
 
 const registry = require('../src/registry');
 const streams = require('../src/streams');
