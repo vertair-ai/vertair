@@ -74,7 +74,7 @@ function DocumentProjects({ status, busy, onSave }: { status: DocumentStatus; bu
       {editable && draft !== null && (
         <div role="group" aria-labelledby={groupId} className="flex min-w-0 flex-col gap-1">
           <span id={groupId} className="text-muted-foreground">
-            {isPrd ? 'Projects, the first first' : 'Project'}
+            {isPrd ? 'Projects, in their order' : 'Project'}
           </span>
           {isPrd ? (
             <ul className="m-0 flex list-none flex-col gap-1 p-0">
