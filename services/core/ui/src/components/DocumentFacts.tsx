@@ -45,6 +45,10 @@ export function DocumentFacts({
   const documentIdentifier = present(status.documentIdentifier);
   const approval = status.approval ?? null;
   const [draft, setDraft] = useState<{ targetVersion: string; documentIdentifier: string } | null>(null);
+  // The values the form opened with. A status that arrives while the form is open never makes an untouched field a change.
+  const [opened, setOpened] = useState({ targetVersion: '', documentIdentifier: '' });
+  // Whether this opening of the form has sent a save: only then does a refusal belong to it.
+  const [sent, setSent] = useState(false);
   // Set when the form closed after a success or a cancel, so that the focus goes to "Edit facts" once it is on the page again.
   const [returnFocus, setReturnFocus] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
@@ -61,6 +65,13 @@ export function DocumentFacts({
   const anyFact = prd !== null || targetVersion !== null || documentIdentifier !== null || approval !== null;
   if (!anyFact && onSave === undefined) return null;
 
+  const open = () => {
+    const values = { targetVersion: targetVersion ?? '', documentIdentifier: documentIdentifier ?? '' };
+    setOpened(values);
+    setDraft(values);
+    setSent(false);
+  };
+
   const close = () => {
     setDraft(null);
     setReturnFocus(true);
@@ -69,16 +80,17 @@ export function DocumentFacts({
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (draft === null || onSave === undefined || busy) return;
-    // Core removes the spaces at both ends; a value is changed only when it differs from the present one after that.
+    // Core removes the spaces at both ends; a value is changed only when it differs after that from the one the form opened with.
     const values: FactsWrite = {};
     const typedTarget = draft.targetVersion.trim();
     const typedIdentifier = draft.documentIdentifier.trim();
-    if (typedTarget !== (targetVersion ?? '')) values.targetVersion = typedTarget;
-    if (typedIdentifier !== (documentIdentifier ?? '')) values.documentIdentifier = typedIdentifier;
+    if (typedTarget !== opened.targetVersion) values.targetVersion = typedTarget;
+    if (typedIdentifier !== opened.documentIdentifier) values.documentIdentifier = typedIdentifier;
     if (Object.keys(values).length === 0) {
       close();
       return;
     }
+    setSent(true);
     if (await onSave(values)) close();
   };
 
@@ -111,7 +123,7 @@ export function DocumentFacts({
             ref={editButton}
             type="button"
             className={`${button} cursor-pointer text-foreground`}
-            onClick={() => setDraft({ targetVersion: targetVersion ?? '', documentIdentifier: documentIdentifier ?? '' })}
+            onClick={open}
           >
             Edit facts
           </button>
@@ -155,7 +167,7 @@ export function DocumentFacts({
           </div>
         </form>
       )}
-      {refusal !== null && (
+      {refusal !== null && draft !== null && sent && (
         <p role="alert" className="m-0 break-words text-destructive">
           {refusal}
         </p>

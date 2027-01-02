@@ -221,4 +221,26 @@ describe('the form of the facts', () => {
     expect(targetField()).toHaveValue('v13');
     expect(identifierField()).toHaveValue('FEATURE-SAMPLE');
   });
+
+  it('sends only the field the person changed when another value arrived while the form is open', async () => {
+    const { user, onSave, rerender } = setup(full);
+    await user.click(editButton());
+    await user.type(identifierField(), '-2');
+    rerender(<DocumentFacts status={{ ...full, targetVersion: 'v12' }} busy={false} refusal={null} onSave={onSave} />);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onSave).toHaveBeenCalledWith({ documentIdentifier: 'FEATURE-SAMPLE-2' });
+  });
+
+  it('takes a refusal away with the form, and does not show it at the next opening', async () => {
+    const { user, onSave, rerender } = setup(full, false);
+    await user.click(editButton());
+    await user.type(identifierField(), '-2');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    rerender(<DocumentFacts status={full} busy={false} refusal="Another document has this Document ID." onSave={onSave} />);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    await user.click(editButton());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });
