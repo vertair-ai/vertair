@@ -9,6 +9,9 @@ const path = require('node:path');
 
 const { createEngine } = require('../scripts/test-suites/engine');
 const { runAttempt } = require('../scripts/test-suites/attempt');
+const { writePlan } = require('../scripts/test-suites/plan');
+const { attemptReason } = require('../scripts/test-suites/run');
+const runCommand = require('../scripts/test-suites/commands/run');
 const { createFakeEngine } = require('./support/fake-engine');
 const { createFixtureRepo } = require('./support/fixture-repo');
 
@@ -388,6 +391,86 @@ test('(h) a handler that throws still removes what was started', async () => {
     await assert.rejects(runAttempt({ engine, suite: suite(), commit, number: 1, labels: LABELS, cwd: repo.dir, clock: fakeClock() }), /engine went away/);
     assert.equal(fake.calls.filter((c) => isCmd(c, 'rm', '-f', '-v')).length, 3);
     assert.equal(fake.calls.filter((c) => isCmd(c, 'network', 'rm')).length, 1);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('(c) a suite that sleeps past its limit of 1 minute is killed with docker kill, on both attempts, and the run exits 1', async () => {
+  // The suite's container runs until it is killed; the fake clock passes the
+  // limit while it runs.
+  const running = new Map();
+  const { repo, commit, fake, engine } = setup((argv) => {
+    if (argv[0] === 'ps' || argv[1] === 'ls') return { stdout: '' };
+    if (isCmd({ argv }, 'start', '-a')) {
+      return new Promise((resolve) => running.set(argv[2], () => resolve({ code: 137, log: 'sleeping\n' })));
+    }
+    if (argv[0] === 'kill') {
+      running.get(argv[1])();
+      return { stdout: `${argv[1]}\n` };
+    }
+    return undefined;
+  });
+  const one = suite({ services: [], timeoutMinutes: 1 });
+  try {
+    const clock = fakeClock();
+    const started = clock.now();
+    const out = await runAttempt({ engine, suite: one, commit, number: 1, labels: LABELS, cwd: repo.dir, clock });
+    assert.equal(out.timedOut, true);
+    assert.equal(out.infra, null);
+    assert.equal(attemptReason(one, out), 'time limit of 1 minutes exceeded');
+    assert.ok(clock.now() - started >= 60_000);
+    assert.ok(clock.now() - started < 62_000, 'killed within a check of the limit');
+    const kills = fake.calls.filter((c) => c.argv[0] === 'kill');
+    assert.deepEqual(kills.map((c) => c.argv), [['kill', 'fake-suite-0002']]);
+    // The kill comes before the container is removed.
+    assert.ok(fake.calls.indexOf(kills[0]) < fake.calls.findIndex((c) => isCmd(c, 'rm', '-f', '-v')));
+
+    fake.calls.length = 0;
+    const plan = {
+      commit,
+      tree: null,
+      comparedCommit: null,
+      scope: 'every',
+      cause: 'the declaration changed',
+      othersCount: 0,
+      paths: [],
+      selected: [{ name: 'api', selectedBy: null }],
+      full: true,
+      declaration: { suites: [one] },
+    };
+    writePlan(plan, repo.dir);
+    const code = await runCommand.main([], { BUILD_TAG: LABELS.run }, { cwd: repo.dir, out: { write: () => {} }, engine, host: engine, clock: fakeClock() });
+    assert.equal(code, 1);
+    assert.equal(fake.calls.filter((c) => c.argv[0] === 'kill').length, 2, 'both attempts are killed');
+    assert.equal(fs.readFileSync(path.join(repo.dir, '.vertair-test-run/passed-suites.txt'), 'utf8'), '');
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('(c) both attempts of a suite past its limit give the time-limit reason', async () => {
+  const { runSuites } = require('../scripts/test-suites/run');
+  const running = new Map();
+  const { repo, commit, engine } = setup((argv) => {
+    if (isCmd({ argv }, 'start', '-a')) return new Promise((resolve) => running.set(argv[2], () => resolve({ code: 137 })));
+    if (argv[0] === 'kill') {
+      running.get(argv[1])();
+      return {};
+    }
+    return undefined;
+  });
+  const one = suite({ services: [], timeoutMinutes: 1 });
+  try {
+    const plan = { commit, scope: 'every', cause: null, selected: [{ name: 'api', selectedBy: null }], declaration: { suites: [one] } };
+    const outcome = await runSuites({ engine, host: engine, plan, labels: LABELS, cwd: repo.dir, clock: fakeClock() });
+    const [api] = outcome.suites;
+    assert.equal(api.status, 'failed');
+    assert.deepEqual(api.attempts.map((a) => [a.number, a.timedOut, attemptReason(one, a)]), [
+      [1, true, 'time limit of 1 minutes exceeded'],
+      [2, true, 'time limit of 1 minutes exceeded'],
+    ]);
+    assert.equal(api.reason, 'time limit of 1 minutes exceeded');
   } finally {
     repo.cleanup();
   }

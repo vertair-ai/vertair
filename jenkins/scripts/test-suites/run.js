@@ -1,8 +1,11 @@
 'use strict';
 
-// The first round of a declared run (REQ-07, REQ-09): every selected suite's
+// A declared run (REQ-07, REQ-09). The first round: every selected suite's
 // first attempt starts at the same time, each with its own services and
-// network. The second attempt of a failed suite follows in a later track.
+// network. The second attempt: when the first round has ended, each suite whose
+// first attempt failed runs once more, one at a time in the declaration's
+// order, with fresh services and a fresh copy, and nothing else of the build
+// beside it. An attempt with an infrastructure cause gets no second attempt.
 
 const { runAttempt } = require('./attempt');
 
@@ -16,16 +19,37 @@ function notRunReason(plan) {
   return 'no changed path selects it';
 }
 
-function failureReason(suite, attempt) {
+const PASSED_SECOND = 'passed on the second attempt';
+
+// The reason of one attempt: its infrastructure cause, the time limit's
+// reason, or, for an attempt that was not stopped and exited with a code
+// other than 0, `exit code <n>` (no requirement gives this one's text; see the
+// pull request). null for a pass.
+function attemptReason(suite, attempt) {
+  if (attempt.infra) return attempt.infra;
   if (attempt.timedOut) return TIME_LIMIT_REASON(suite.timeoutMinutes);
+  if (attempt.exitCode === 0) return null;
   return `exit code ${attempt.exitCode}`;
 }
 
-function statusOf(suite, attempt) {
-  if (attempt.infra) return { status: 'not tested', reason: attempt.infra };
-  if (attempt.exitCode === 0) return { status: 'passed', reason: null };
-  return { status: 'failed', reason: failureReason(suite, attempt) };
+const failedPlainly = (attempt) => !attempt.infra && (attempt.timedOut || attempt.exitCode !== 0);
+
+// The status and reason of a suite from its attempts. After a second attempt
+// the reason is the first attempt's for a pass, and the second's otherwise.
+function statusOf(suite, attempts) {
+  const [first, second] = attempts;
+  if (!second) {
+    if (first.infra) return { status: 'not tested', reason: first.infra };
+    if (!failedPlainly(first)) return { status: 'passed', reason: null };
+    return { status: 'failed', reason: attemptReason(suite, first) };
+  }
+  if (second.infra) return { status: 'not tested', reason: second.infra };
+  if (!failedPlainly(second)) return { status: PASSED_SECOND, reason: attemptReason(suite, first) };
+  return { status: 'failed', reason: attemptReason(suite, second) };
 }
+
+// True for a status that lets the build continue.
+const isPassed = (status) => status === 'passed' || status === PASSED_SECOND;
 
 // The outcome: {suites, infra}. `suites` has one entry per suite of the
 // declaration, in its order: {name, status, reason, selectedBy, attempts}.
@@ -36,26 +60,34 @@ async function runSuites({ engine, host, plan, labels, cwd = process.cwd(), cloc
   const selected = new Map((plan.selected || []).map((s) => [s.name, s]));
   const suites = plan.declaration.suites;
 
-  const attempts = await Promise.all(
+  const firsts = await Promise.all(
     suites.map((suite) =>
       selected.has(suite.name)
         ? runAttempt({ engine, suite, commit: plan.commit, number: 1, labels, cwd, clock })
         : Promise.resolve(null),
     ),
   );
+  const attempts = firsts.map((first) => (first === null ? null : [first]));
+
+  // The second attempts, one after another: the next starts only when the
+  // last has ended, and every first attempt has ended before the first starts.
+  for (const [i, suite] of suites.entries()) {
+    const first = firsts[i];
+    if (first === null || !failedPlainly(first)) continue;
+    attempts[i].push(await runAttempt({ engine, suite, commit: plan.commit, number: 2, labels, cwd, clock }));
+  }
 
   let infra = null;
   const entries = suites.map((suite, i) => {
-    const attempt = attempts[i];
-    if (attempt === null) {
+    if (attempts[i] === null) {
       return { name: suite.name, status: 'not run', reason: notRunReason(plan), selectedBy: null, attempts: [] };
     }
-    const { status, reason } = statusOf(suite, attempt);
-    if (attempt.infra && infra === null) infra = attempt.infra;
-    return { name: suite.name, status, reason, selectedBy: selected.get(suite.name).selectedBy, attempts: [attempt] };
+    const { status, reason } = statusOf(suite, attempts[i]);
+    if (infra === null) infra = attempts[i].map((a) => a.infra).find((c) => c) || null;
+    return { name: suite.name, status, reason, selectedBy: selected.get(suite.name).selectedBy, attempts: attempts[i] };
   });
 
   return { suites: entries, infra };
 }
 
-module.exports = { runSuites, TIME_LIMIT_REASON };
+module.exports = { runSuites, attemptReason, isPassed, TIME_LIMIT_REASON, PASSED_SECOND };
