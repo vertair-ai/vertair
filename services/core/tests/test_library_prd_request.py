@@ -29,9 +29,11 @@ from tests.test_library_app_support import (
     AGENT, REPO, bearer, committed_lib, csrf, import_folder, issue, lib, person as library_person, record_for,
 )
 from tests.test_library_decision_put import manager, pm_agents
+from tests.test_library_prd_projects import import_into
 from tests.test_library_work_item import PROJECT, set_status
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
-from tests.test_v82_audit_story_support import BARE_PROJECT, DRAFTING
+from tests.test_v82_audit_story_support import BARE_PROJECT, DRAFTING, HELLO_WORLD
+from library import gitrepo
 from workitems import assignment, project_config, store, write_gate
 from workitems.models import OutboxEvent, WorkItem, WorkItemHistory, WorkItemLink
 
@@ -104,8 +106,11 @@ def test_req01_one_request_creates_the_step_item_the_drafting_task_and_one_link(
     assert (task.type, task.display_name, task.status, task.parent_id, task.assignee_agent_id,
             task.assignee_user_id, task.project) == (
         'task', 'Draft Major-version PRD: Billing', 'ready', step.id, DRAFTING, None, PROJECT)
+    # Shared Library REQ-07: the library has another name than the project,
+    # so the description names the one project.
     assert task.description == (
-        'Produced type: Major-version PRD\nTitle: Billing\nFolder: library/strategy/billing\n\n' + BRIEF)
+        'Produced type: Major-version PRD\nTitle: Billing\nFolder: library/strategy/billing\n'
+        'Projects: test-project\n\n' + BRIEF)
     assert response.json() == {'stepItem': body['id'], 'draftingTask': str(task.id)}
     assert set(WorkItemHistory.objects.values_list('actor', flat=True)) == {'manager'}
 
@@ -294,6 +299,11 @@ def test_req01_a_failure_injected_at_the_link_leaves_nothing(library, pm_agents,
       for value in (..., None, '', ' \n', 7, 'a\0b', '\ud800')),
     request_body(title='Billing\nand more'), request_body(title='Billing\r'), request_body(title='Billing\u2028x'),
     request_body(folder=f'{FOLDER}\nsecond'),
+    # Shared Library REQ-06: both keys, neither, an empty list, a name twice.
+    request_body(projects=[PROJECT]), request_body(project=...),
+    request_body(project=..., projects=[]), request_body(project=..., projects=[PROJECT, PROJECT]),
+    request_body(project=..., projects=PROJECT), request_body(project=..., projects=[PROJECT, 7]),
+    request_body(project=..., projects=[PROJECT, ' ']),
 ])
 def test_req02_a_malformed_body_or_a_missing_or_unknown_key_answers_400(library, pm_agents, body):
     session = manager()
@@ -419,3 +429,144 @@ def test_req02_the_sentences_of_a_prd_request_are_those_of_before_the_helper_too
         f'An administrator can add you to the group {assignment.ASSIGNABLE_USERS_GROUP}.')
     assert project_reason(BARE_PROJECT) == (
         409, 'AGENT_NOT_ENABLED', f'The agent {DRAFTING} is not enabled in the project {BARE_PROJECT}.')
+
+
+# ------------------------------------------------- Shared Library REQ-06/07
+# The library of ``library`` is named ``library``, no project's name, so
+# every registered project is connected to it.
+
+SHARED = 'shared-docs'
+
+
+def several(*projects, **changes) -> dict:
+    return request_body(project=..., projects=list(projects), **changes)
+
+
+def drafting_task(body) -> WorkItem:
+    [link] = WorkItemLink.objects.filter(to_work_item_id=body['id'])
+    return link.from_work_item
+
+
+def present_description(folder: str = 'library/strategy/billing') -> str:
+    """The description of the drafting task before the shared library."""
+    return f'Produced type: Major-version PRD\nTitle: Billing\nFolder: {folder}\n\n' + BRIEF
+
+
+def test_req07_several_projects_make_items_of_the_first_and_the_task_names_them_in_order(library, pm_agents):
+    body = several(PROJECT, HELLO_WORLD)
+    response = ask(manager(), body)
+    assert response.status_code == 201, response.content
+    step, task = WorkItem.objects.get(pk=body['id']), drafting_task(body)
+    assert (step.project, task.project) == (PROJECT, PROJECT)
+    assert task.description == (
+        'Produced type: Major-version PRD\nTitle: Billing\nFolder: library/strategy/billing\n'
+        f'Projects: {PROJECT}, {HELLO_WORLD}\n\n' + BRIEF)
+
+
+def test_req06_the_key_project_and_a_list_of_one_name_are_the_same_request(library, pm_agents):
+    session = manager()
+    body = request_body()
+    first = ask(session, body)
+    before = counts()
+    again = ask(session, several(PROJECT, id=body['id']))
+    assert (first.status_code, again.status_code) == (201, 200)
+    assert again.json() == first.json()
+    assert counts() == before
+
+
+@pytest.mark.parametrize('other', [[HELLO_WORLD, PROJECT], [PROJECT], [PROJECT, HELLO_WORLD, BARE_PROJECT]])
+def test_req06_the_same_id_with_another_list_or_order_answers_409_id_in_use(library, pm_agents, other):
+    session = manager()
+    body = several(PROJECT, HELLO_WORLD)
+    assert ask(session, body).status_code == 201
+    before = counts()
+    refused(ask(session, several(*other, id=body['id'])), 409, 'ID_IN_USE')
+    assert counts() == before
+    assert ask(session, body).status_code == 200
+
+
+def test_req06_a_second_project_without_the_drafting_agent_does_not_stop_the_request(library, pm_agents):
+    body = several(PROJECT, BARE_PROJECT)
+    assert ask(manager(), body).status_code == 201
+    assert drafting_task(body).project == PROJECT
+
+
+def test_req06_a_first_project_without_the_drafting_agent_answers_409_agent_not_enabled(library, pm_agents):
+    before = counts()
+    message = refused(ask(manager(), several(BARE_PROJECT, PROJECT)), 409, 'AGENT_NOT_ENABLED')
+    assert BARE_PROJECT in message
+    assert counts() == before
+
+
+def test_req06_the_first_project_passes_the_checks_of_today_in_several(library, pm_agents, permissive_jira):
+    session = manager()
+    project_config.set_mode(PROJECT, 'jira')
+    before = counts()
+    refused(ask(session, several(PROJECT, HELLO_WORLD)), 409, 'WRITE_GATE_REJECTED')
+    project_config.set_mode(PROJECT, 'local')
+    Group.objects.get(name=assignment.ASSIGNABLE_USERS_GROUP).user_set.clear()
+    refused(ask(session, several(PROJECT, HELLO_WORLD)), 409, 'REQUESTER_NOT_ASSIGNABLE')
+    assert counts() == before
+
+
+def test_req06_a_folder_with_a_prd_answers_409_folder_has_prd_in_several(library, pm_agents):
+    import_folder(library, {'billing/PRD.md': b'# Billing\n'}, name='earlier')
+    typed_prd('billing/PRD.md')
+    before = counts()
+    refused(ask(manager(), several(PROJECT, HELLO_WORLD)), 409, 'FOLDER_HAS_PRD')
+    assert counts() == before
+
+
+@pytest.mark.parametrize('projects', [[PROJECT, 'unheard-of'], ['unheard-of', PROJECT]])
+def test_req06_an_unknown_project_anywhere_in_the_list_answers_400_unknown_project(library, pm_agents, projects):
+    before = counts()
+    message = refused(ask(manager(), several(*projects)), 400, 'UNKNOWN_PROJECT')
+    assert 'unheard-of' in message
+    assert counts() == before
+
+
+def test_req06_a_project_not_connected_to_the_folders_repository_answers_400_and_is_named(library, pm_agents):
+    """With two repositories each project gets the one of its name, so only
+    the project of that name is connected to it."""
+    gitrepo.Repo(PROJECT).create()
+    import_into(library, PROJECT, {'README.md': b'# Strategy\n'})
+    session = manager()
+    before = counts()
+    message = refused(ask(session, several(PROJECT, HELLO_WORLD, folder=f'{PROJECT}/strategy/billing')),
+                      400, 'PROJECT_NOT_CONNECTED')
+    assert message == f'The project {HELLO_WORLD} is not connected to the library repository {PROJECT}.'
+    message = refused(ask(session, several(HELLO_WORLD, PROJECT, folder=f'{PROJECT}/strategy/billing')),
+                      400, 'PROJECT_NOT_CONNECTED')
+    assert HELLO_WORLD in message
+    refused(ask(session, several(PROJECT, HELLO_WORLD)), 400, 'PROJECT_NOT_CONNECTED')
+    assert counts() == before
+
+
+def test_req06_a_bad_folder_of_several_answers_400_bad_folder(library, pm_agents):
+    before = counts()
+    refused(ask(manager(), several(PROJECT, HELLO_WORLD, folder='unheard-of/strategy')), 400, 'BAD_FOLDER')
+    assert counts() == before
+
+
+def test_req07_one_project_not_connected_to_the_repository_is_accepted_and_the_text_is_todays(library, pm_agents):
+    gitrepo.Repo(SHARED).create()
+    import_into(library, SHARED, {'README.md': b'# Shared\n'})
+    session = manager()
+    body = request_body()
+    assert ask(session, body).status_code == 201
+    task = drafting_task(body)
+    assert (task.project, task.description) == (PROJECT, present_description())
+    # The earlier list is the task's own project when the line is missing.
+    assert ask(session, several(PROJECT, id=body['id'])).status_code == 200
+    refused(ask(session, several(PROJECT, HELLO_WORLD, id=body['id'])), 409, 'ID_IN_USE')
+
+
+def test_req07_the_project_the_library_is_named_after_gets_todays_text_byte_for_byte(lib, pm_agents):
+    import_into(lib, PROJECT, {'README.md': b'# Strategy\n'})
+    assert gitrepo.list_repos() == [PROJECT]
+    session = manager()
+    folder = f'{PROJECT}/strategy/billing'
+    body = request_body(folder=folder)
+    assert ask(session, body).status_code == 201
+    assert drafting_task(body).description == present_description(folder)
+    assert ask(session, body).status_code == 200

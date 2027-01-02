@@ -17,6 +17,12 @@ also hold ``workitems.add_workitem``, as a person who puts a decision does.
 Every refusal made here carries ``error``, a fixed code, and ``message``, a
 sentence for the person, as a decision's does (``library.decisions``).
 
+The request names its projects by ``projects``, an ordered list of
+different names, or by ``project``, one name; never by both (Shared Library
+REQ-06). The first project owns the step item, the drafting task and so the
+review task (REQ-07); every project of a request with several must be
+connected to the folder's repository.
+
 The request names its own ``id``, so it can be sent again: the same five
 values by the same person answer 200 with the same items and write nothing,
 whatever their statuses are now. A repeat is looked for before the refusals
@@ -41,35 +47,66 @@ from artifacts.models import PRD_TYPE, Artifact
 from workitems import assignment, registry, store, write_gate
 from workitems.models import WorkItem, WorkItemHistory, WorkItemLink
 
-from . import gitrepo
+from . import document_projects, gitrepo
 from .decisions import Refused, _body, _malformed
 from .views import _is_storable, library_view
 
-REQUEST_TEXTS = ('project', 'title', 'folder', 'brief')
-REQUEST_KEYS = {'id', *REQUEST_TEXTS}
+PROJECT_KEYS = ('project', 'projects')
+REQUEST_TEXTS = ('title', 'folder', 'brief')
+REQUEST_KEYS = {'id', *REQUEST_TEXTS, *PROJECT_KEYS}
 ONE_LINE_TEXTS = ('title', 'folder')
 REQUEST_PERMISSION = 'workitems.add_workitem'
 DRAFTING_AGENT = 'pm-drafting-agent'
 DRAFTING_TASK_PREFIX = f'Draft {PRD_TYPE}: '
 # The folder, inside a project's repository, proposed for the first PRD.
 FIRST_PRD_FOLDER = 'prds'
+# The drafting task's line that names the projects of the PRD (REQ-07).
+PROJECTS_LINE = 'Projects: '
+PROJECTS_SEPARATOR = ', '
 
 
 # --------------------------------------------------------------------- body
 
+def _is_text(value) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and _is_storable(value)
+
+
+def _projects_of(body: dict) -> tuple[str, ...]:
+    """The projects in their order, from ``projects`` or ``project``: both
+    keys, neither, an empty list or a name twice is malformed."""
+    given = [key for key in PROJECT_KEYS if key in body]
+    if len(given) != 1:
+        raise _malformed('The request must have exactly one of the keys project and projects.')
+    if given == ['project']:
+        if not _is_text(body['project']):
+            raise _malformed('The key project must be text that is not blank.')
+        return (body['project'],)
+    names = body['projects']
+    if not isinstance(names, list) or not names:
+        raise _malformed('The key projects must be a list of at least one name.')
+    if not all(_is_text(name) for name in names):
+        raise _malformed('Each name in the key projects must be text that is not blank.')
+    if len(set(names)) != len(names):
+        raise _malformed('The key projects names a project twice.')
+    return tuple(names)
+
+
 def _request_body(request) -> dict:
-    """The five keys, each checked. Text is kept as it was written."""
+    """The keys, each checked. Text is kept as it was written. ``projects``
+    holds the names in their order, whichever key gave them; ``project`` is
+    the first of them."""
     body = _body(request, REQUEST_KEYS)
-    missing = sorted(REQUEST_KEYS - set(body))
+    missing = sorted({'id', *REQUEST_TEXTS} - set(body))
     if missing:
         raise _malformed(f'The request is missing the keys {missing}.')
     item_id = body['id']
     if not isinstance(item_id, str) or not re.fullmatch(UUIDConverter.regex, item_id.lower()):
         raise _malformed('The key id must be a UUID.')
-    asked = {'id': item_id.lower()}
+    projects = _projects_of(body)
+    asked = {'id': item_id.lower(), 'projects': projects, 'project': projects[0]}
     for key in REQUEST_TEXTS:
         value = body[key]
-        if not isinstance(value, str) or not value.strip() or not _is_storable(value):
+        if not _is_text(value):
             raise _malformed(f'The key {key} must be text that is not blank.')
         if key in ONE_LINE_TEXTS and value.splitlines() != [value]:
             raise _malformed(f'The key {key} must be one line.')
@@ -85,11 +122,39 @@ def _task_name(asked: dict) -> str:
     return DRAFTING_TASK_PREFIX + asked['title']
 
 
-def _task_description(asked: dict) -> str:
-    """The three lines of the PM drafting agent's own drafting tasks, an
-    empty line, then the brief as it was written."""
-    return (f'Produced type: {PRD_TYPE}\nTitle: {asked["title"]}\nFolder: {asked["folder"]}\n\n'
+def _names_projects(asked: dict) -> bool:
+    """Whether the drafting task has the line ``Projects:`` (REQ-07). A
+    request of one project leaves it out when that project is the one the
+    folder's repository is named after, or is not connected to that
+    repository: the PRD registered without projects then has its present
+    answer, and the text is today's."""
+    if len(asked['projects']) > 1:
+        return True
+    (project,) = asked['projects']
+    repo_name = asked['folder'].partition('/')[0]
+    if not document_projects.is_connected(project, repo_name):
+        return False
+    return document_projects._named(repo_name).names != (project,)
+
+
+def _task_description(asked: dict, named: bool) -> str:
+    """The three lines of the PM drafting agent's own drafting tasks, with
+    the line ``Projects:`` after them when ``named``, an empty line, then the
+    brief as it was written."""
+    projects = f'{PROJECTS_LINE}{PROJECTS_SEPARATOR.join(asked["projects"])}\n' if named else ''
+    return (f'Produced type: {PRD_TYPE}\nTitle: {asked["title"]}\nFolder: {asked["folder"]}\n{projects}\n'
             f'{asked["brief"]}')
+
+
+def _named_projects(description: str) -> tuple[str, ...] | None:
+    """The names of the line ``Projects:`` among the lines before the first
+    empty one, in their order; or None when there is no such line."""
+    for line in (description or '').split('\n'):
+        if not line:
+            break
+        if line.startswith(PROJECTS_LINE):
+            return tuple(line[len(PROJECTS_LINE):].split(PROJECTS_SEPARATOR))
+    return None
 
 
 def _answer(step_id, task_id, status: int) -> JsonResponse:
@@ -125,8 +190,14 @@ def _repeated(asked: dict, caller) -> JsonResponse | None:
     if task.deleted_at is not None:
         raise _id_in_use('The drafting task of the PRD request with this id was deleted, and a deleted item keeps '
                          'its id. Restore it in the admin, or use another id.')
-    same = ((_requested_by(step.id), step.project, step.display_name, task.display_name, task.description)
-            == (caller.username, asked['project'], _step_name(asked), _task_name(asked), _task_description(asked)))
+    # The list and its order are part of the content (REQ-06): the earlier
+    # ones are those of the task's line, or the task's own project.
+    named = _named_projects(task.description)
+    earlier = named if named is not None else (task.project,)
+    same = ((_requested_by(step.id), earlier, step.project, step.display_name, task.display_name,
+             task.description)
+            == (caller.username, asked['projects'], asked['project'], _step_name(asked), _task_name(asked),
+                _task_description(asked, named is not None)))
     if not same:
         raise _id_in_use('This id already belongs to a different PRD request or work item.')
     return _answer(step.id, task.id, 200)
@@ -211,14 +282,26 @@ def person_and_project_reason(project: str, username: str, asking: str = 'reques
 
 def _check(asked: dict, caller) -> None:
     """REQ-02's refusals that depend on the project, the person or the
-    folder, in the order of its table."""
-    project = asked['project']
-    if registry.get_project(project) is None:
-        raise Refused(400, 'UNKNOWN_PROJECT', f'There is no project named {project}.')
-    reason = person_and_project_reason(project, caller.username)
+    folder, in the order of its table. Every name must be known. With
+    several projects, the folder is read first, and each project must be
+    connected to its repository (Shared Library REQ-06); the first project
+    then passes the checks of today. A request of one project accepts a
+    folder in any library repository."""
+    for project in asked['projects']:
+        if registry.get_project(project) is None:
+            raise Refused(400, 'UNKNOWN_PROJECT', f'There is no project named {project}.')
+    several = len(asked['projects']) > 1
+    if several:
+        repo, relative = folder_parts(asked['folder'])
+        for project in asked['projects']:
+            if not document_projects.is_connected(project, repo.name):
+                raise Refused(400, 'PROJECT_NOT_CONNECTED',
+                              f'The project {project} is not connected to the library repository {repo.name}.')
+    reason = person_and_project_reason(asked['project'], caller.username)
     if reason is not None:
         raise Refused(*reason)
-    repo, relative = folder_parts(asked['folder'])
+    if not several:
+        repo, relative = folder_parts(asked['folder'])
     existing = prd_in_folder(repo, relative)
     if existing is not None:
         raise Refused(409, 'FOLDER_HAS_PRD', f'The folder already holds a {PRD_TYPE}: {existing}.')
@@ -227,8 +310,8 @@ def _check(asked: dict, caller) -> None:
 # ------------------------------------------------------------------- create
 
 def _create(asked: dict, caller) -> str:
-    """The step item, its drafting task, then the link. Returns the task's
-    id."""
+    """The step item, its drafting task, then the link, all of the first
+    project (REQ-07). Returns the task's id."""
     write = {'actor': caller.username, 'origin': write_gate.Origins.ADMIN_UI}
     store.create_work_item({
         'id': asked['id'], 'project': asked['project'], 'type': PRD_STEP_IRI, 'status': 'proposed',
@@ -238,7 +321,7 @@ def _create(asked: dict, caller) -> str:
     store.create_work_item({
         'id': task_id, 'project': asked['project'], 'type': 'task', 'status': 'ready', 'parentId': asked['id'],
         'displayName': _task_name(asked), 'assigneeAgentId': DRAFTING_AGENT,
-        'description': _task_description(asked),
+        'description': _task_description(asked, _names_projects(asked)),
     }, **write)
     store.create_link(task_id, asked['id'], DRAFTS_LINK_TYPE, **write)
     return task_id
