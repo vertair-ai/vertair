@@ -419,24 +419,24 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
       </div>
       {ready && (
         <NewRelease
-            project={project}
-            onCreated={(id) => {
-              setReads((n) => n + 1);
-              // The new release's modal opens, as a card's link opens one.
-              set({ item: id });
-            }}
-            onLost={() => setReads((n) => n + 1)}
+          project={project}
+          onCreated={(id) => {
+            setReads((n) => n + 1);
+            // The new release's modal opens, as a card's link opens one.
+            set({ item: id });
+          }}
+          onLost={() => setReads((n) => n + 1)}
         />
       )}
       {/* "Edit statuses" (R5) sits beside the strip and opens the editor of the project's own statuses. It needs one chosen
-          project, and it stays after a failed read of the own statuses. The strip wraps (R11); the board below keeps its own
-          sideways scroll. */}
+          project, and it stays after a failed read of the own statuses. The strip wraps (R11), and on a
+          phone it goes under the button; the board below keeps its own sideways scroll. */}
       <div className="mb-3 flex min-w-0 max-w-full flex-wrap items-start gap-2">
         <button type="button" disabled={!ready} onClick={() => setEditing(true)} className={button}>
           Edit statuses
         </button>
         {ready && (strip !== null || ownStatuses?.error) && (
-          <div className="min-w-0 max-w-full flex-1">
+          <div className="min-w-0 max-w-full flex-1 basis-64">
             {strip !== null && <StatusStrip statuses={strip} parked={parkedOnly} disabled={current === null} onToggle={toggleStatus} />}
             {ownStatuses?.error && (
               <p role="alert" className="m-0 mt-1 break-words text-[13px] text-destructive">
