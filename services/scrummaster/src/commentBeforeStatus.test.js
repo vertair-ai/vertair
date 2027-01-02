@@ -362,3 +362,35 @@ test('REQ-06: reprompt\'s askPerson publishes its comment before its status', as
   assert.ok(w.items.A.comments.some(c => /two sessions in a row/.test(c.body)));
   assertCommentFirst(w.commands, 'A', { status: 'needs-clarification', pattern: /two sessions in a row/ }, 'askPerson');
 });
+
+// Session Recovery REQ-08: the new-attempt comment is posted before the new
+// dispatch is published, as today's failed comment is posted before its move.
+test('Session Recovery REQ-08: the new-attempt comment is published before the new dispatch', async t => {
+  const w = world(t);
+  w.add('A', { writes_files: ['src/a/'] });
+  await event('work_item.created', 'A');
+  assert.equal(w.sentTo('A').length, 1);
+  // One order for both: each command, and each dispatch that reaches the stream.
+  const order = [];
+  const realPublish = canonicalWorkItems.publishCommand;
+  t.mock.method(canonicalWorkItems, 'publishCommand', async (project, payload, opts) => {
+    order.push(payload.command === 'appendComment' && /one new attempt/.test(payload.body) ? 'new-attempt comment' : payload.command);
+    return realPublish(project, payload, opts);
+  });
+  const realClient = redis.getClient;
+  t.mock.method(redis, 'getClient', () => {
+    const client = realClient();
+    return { ...client, async eval(...args) { const out = await client.eval(...args); if (out) order.push('dispatch'); return out; } };
+  });
+
+  const report = {
+    kind: 'task_status', project: PROJECT, messageId: nextId(), taskId: 'A', contextId: 'ctx',
+    correlationId: w.sentTo('A').at(-1).envelopeId,
+    payload: { status: 'failed', ticket_key: 'A', agent_name: PROJECT, reason: 'exit_code_1' },
+  };
+  await dispatchGatewayOperation(report, PROJECT);
+  assert.equal(w.sentTo('A').length, 2, 'one new attempt');
+  assert.ok(order.includes('new-attempt comment'), 'the comment was published');
+  assert.ok(order.indexOf('new-attempt comment') < order.indexOf('dispatch'), `order: ${order.join(', ')}`);
+  assert.equal(w.items.A.status, 'in-progress');
+});

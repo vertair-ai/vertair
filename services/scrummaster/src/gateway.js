@@ -11,6 +11,7 @@ const admission = require('./admission');
 const reprompt = require('./reprompt');
 const verifications = require('./verifications');
 const limits = require('./limits');
+const { newAttemptComment, SECOND_ATTEMPT_LINE } = require('./recoveryTexts');
 const { deriveAgentFromSummary } = require('./summaryAgent');
 const taskStore = require('./a2a/taskStore');
 const schema = require('./a2a/schema');
@@ -306,7 +307,10 @@ async function handleTaskStatus(envelope, projectName) {
     return null;
   }
 
-  const { silent, repeated } = await reprompt.judgeReport(projectName, envelope);
+  // The read of the item from Core that the queue's sections use. It raises
+  // when Core cannot be read, and judgeReport then writes nothing.
+  const readItem = () => canonicalWorkItems.getWorkItem(String(taskId), { full: true });
+  const { silent, repeated, recovery, ownPath } = await reprompt.judgeReport(projectName, envelope, readItem);
 
   // A container's subscriber reports only whether the agent process exited
   // cleanly. It cannot see that one of the submissions that process sent was
@@ -357,6 +361,13 @@ async function handleTaskStatus(envelope, projectName) {
     return { taskId, status };
   }
 
+  // A failed session that qualifies gets one new attempt in place of `failed`
+  // (Session Recovery REQ-03), also when the report is delivered again, whatever
+  // the item's status is by then.
+  if (status === 'failed' && recovery) {
+    return answerFailedSession(projectName, envelope, recovery);
+  }
+
   if (status === 'failed') {
     const key = ticket_key || taskId;
     const label = agent_name || 'Agent';
@@ -364,6 +375,8 @@ async function handleTaskStatus(envelope, projectName) {
     let comment = `[${label}] Execution failed for this task${outcome}.\n\nReason: ${reason || '(no reason provided)'}`;
     if (diagnostic) comment += `\n\nDiagnostic: ${diagnostic}`;
     comment += `\nTicket: ${key}`;
+    // The failure of a new attempt says that none follows (REQ-08).
+    if (ownPath === admission.PATHS.RECOVERY) comment += `\n${SECOND_ATTEMPT_LINE}`;
 
     await postComment(key, { projectName, messageId: envelope.messageId }, label, comment, null);
     await canonicalWorkItems.publishCommand(projectName, {
@@ -375,6 +388,57 @@ async function handleTaskStatus(envelope, projectName) {
 
   console.warn(`[gateway] Unknown task_status "${status}" for task ${taskId}`);
   return null;
+}
+
+// Session Recovery REQ-03, for a `failed` report whose stored `recovery` is not
+// null: no "Execution failed" and no move, one comment, and one new dispatch on
+// the path `recovery`, after the section that judged the report has ended. A
+// verification with its verdict is closed with it instead. Each write is keyed
+// to the report, so a report delivered again does only what is still missing.
+//
+// The verdict is read with the read that raises (Quota-Aware Dispatch REQ-04):
+// when it raises, nothing has changed, and the report is handled again.
+async function answerFailedSession(projectName, envelope, cause) {
+  const { reason, diagnostic, agent_name } = envelope.payload || {};
+  const id = String(envelope.taskId);
+  const full = await canonicalWorkItems.getWorkItem(id, { full: true });
+  if (!full) {
+    console.warn(`[gateway] Task ${id} failed (${reason}) and its item is gone — no new attempt`);
+    return { taskId: envelope.taskId, status: 'failed' };
+  }
+  if (await verifications.readVerdict(full)) {
+    if (!(await verifications.closeAtTurnEnd(id))) {
+      throw new Error(`the verification ${id} has its verdict and could not be closed — the report is handled again`);
+    }
+    console.log(`[gateway] Task ${id} failed (agent=${agent_name || 'unknown'}) — its verification needs nothing more`);
+    return { taskId: envelope.taskId, status: 'failed' };
+  }
+
+  const dispatchId = reprompt.recoveryDispatchId(envelope.messageId);
+  await canonicalWorkItems.publishCommand(projectName, {
+    command: 'appendComment',
+    actor: 'system',
+    workItemId: id,
+    author: 'system',
+    body: `[system] ${newAttemptComment({ cause, reason, diagnostic })}\nTicket: ${id}`,
+    sourceMessageId: dispatchId,
+  });
+
+  // The evidence, rebuilt from the flight as the re-prompt's is: the new
+  // attempt's own, once it is the latest dispatch, or the failed dispatch's.
+  // Any other latest dispatch has the item, and nothing is left to send.
+  const flight = (await admission.readFlights(projectName))[id];
+  const latest = flight && flight.latestDispatch;
+  let evidence = null;
+  if (latest && latest.dispatchId === dispatchId) evidence = latest.evidence;
+  else if (latest && await reprompt.isReportFor(latest.dispatchId, envelope)) evidence = reprompt.recoveryEvidence(latest, cause);
+  if (!evidence) {
+    console.log(`[gateway] Task ${id} failed (${reason}) — a later dispatch has the item, so no new attempt is sent`);
+    return { taskId: envelope.taskId, status: 'recovery' };
+  }
+  console.log(`[gateway] Task ${id} failed (${reason}, agent=${agent_name || 'unknown'}) — one new attempt follows`);
+  await dispatchModules().dispatchConsumer.dispatchRecovery(full, dispatchId, evidence, cause);
+  return { taskId: envelope.taskId, status: 'recovery' };
 }
 
 // Handle a pipeline-failure retry. TWO messages share this type and this

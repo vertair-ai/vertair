@@ -2401,3 +2401,524 @@ test('after a restart a report that was applied and not finished is applied once
   assert.deepEqual(world.names(), ['appendComment', 'transitionStatus']);
   assert.equal(taskStore.getTaskById(WORK_ITEM_ID).messages.length, 2);
 });
+
+// ---------------------------------------------------------------------------
+// Session Recovery REQ-01 to REQ-05 and REQ-08 — a failed session that
+// qualifies gets one new attempt in place of `failed`. The reports and the
+// submissions go through the gateway's own routing, and the dispatches through
+// the real admission queue. The session is a stand-in: the test sends what the
+// session would send. Core is an in-memory stand-in that applies ScrumMaster's
+// commands, and Redis is a Map that outlives a restart, as in reprompt.test.js.
+// ---------------------------------------------------------------------------
+
+const admissionQueue = require('./admission');
+const verificationsModule = require('./verifications');
+const { handleWorkItemEventEnvelope, offerHeldWork, _resetOffers } = require('./dispatchConsumer');
+const { newAttemptComment, SECOND_ATTEMPT_LINE } = require('./recoveryTexts');
+
+const SR = PROJECT_NAME;
+
+function srWorld(t) {
+  t.mock.reset();
+  const w = { items: {}, archive: {}, sent: [], commands: [], redis: new Map() };
+  let ids = 0;
+  const tick = () => { const from = Date.now(); while (Date.now() === from); return Date.now(); };
+  const now = () => { const at = tick(); tick(); return new Date(at).toISOString(); };
+  w.add = (id, { status = 'ready', agent = 'backend-agent', ...over } = {}) => {
+    w.items[id] = {
+      id, project: SR, type: 'task', status: 'proposed', baseline: 'proposed', external_key: null, parent_id: null,
+      display_name: `Item ${id}`, description: '', comments: [], links: [], artifacts: [], assignee_agent_id: agent, assignee_user: null,
+      writes_files: null, writes_services: null, history: [], ...over,
+    };
+    w.move(id, status);
+  };
+  w.move = (id, status, { actor = 'a-person', baseline = status } = {}) => {
+    const item = w.items[id];
+    if (item.status === status) return;
+    item.history.push({ id: `row-${++ids}`, field: 'status', old_value: item.status, new_value: status, actor, occurred_at: now() });
+    Object.assign(item, { status, baseline });
+  };
+  // A reassignment, as Core records it: a row of the field assignee_agent_id.
+  w.reassign = (id, agent) => {
+    const item = w.items[id];
+    item.history.push({ id: `row-${++ids}`, field: 'assignee_agent_id', old_value: item.assignee_agent_id, new_value: agent, actor: 'a-person', occurred_at: now() });
+    item.assignee_agent_id = agent;
+  };
+  w.block = (id, by) => {
+    for (const end of [id, by]) w.items[end].links.push({ link_type: 'blocks', from_work_item_id: by, to_work_item_id: id });
+  };
+  const read = value => (value ? structuredClone(value) : null);
+  t.mock.method(canonicalWorkItems, 'getWorkItem', async id => {
+    if (w.failRead && w.failRead(id)) throw new Error('connect ECONNREFUSED');
+    return read(w.items[id]);
+  });
+  t.mock.method(canonicalWorkItems, 'getMode', async () => ({ mode: 'local', jiraProjectKey: null }));
+  t.mock.method(canonicalWorkItems, 'listParkedItems', async () => []);
+  t.mock.method(canonicalWorkItems, 'listChildren', async () => []);
+  t.mock.method(canonicalWorkItems, 'getA2ATask', async id => read(w.archive[id] && { taskId: id, messages: w.archive[id], steps: [] }));
+  t.mock.method(admissionQueue, 'listProjectWorkItems', async () => read(Object.values(w.items).map(({ baseline, history, links, ...row }) => row)));
+  const alive = () => { if (w.stopped) throw new Error('this process has stopped'); };
+  const keys = new Set();
+  t.mock.method(canonicalWorkItems, 'publishCommand', async (project, payload, { dedupeKey } = {}) => {
+    alive();
+    if (dedupeKey && keys.has(dedupeKey)) return { deduped: true };
+    if (dedupeKey) keys.add(dedupeKey);
+    w.commands.push({ ...payload, dedupeKey });
+    const item = w.items[payload.workItemId];
+    if (payload.command === 'transitionStatus') w.move(payload.workItemId, payload.status, { actor: payload.actor });
+    else if (payload.command === 'appendComment' && item && !(payload.sourceMessageId && item.comments.some(c => c.source === payload.sourceMessageId))) {
+      item.comments.push({ author: payload.author, body: payload.body, source: payload.sourceMessageId, created_at: now() });
+    }
+    if (w.stopAfterCommand && w.stopAfterCommand(payload)) w.stopped = true;
+    return { deduped: false };
+  });
+  t.mock.method(redis, 'getClient', () => ({
+    async set(key, value, opts = {}) {
+      alive();
+      if (opts.NX && w.redis.has(key)) return null;
+      w.redis.set(key, value);
+      if (w.stopAfterFlight && key === admissionQueue.recordsKey('flights', SR) && w.stopAfterFlight(JSON.parse(value).A)) w.stopped = true;
+      return 'OK';
+    },
+    async get(key) { alive(); return w.redis.has(key) ? w.redis.get(key) : null; },
+    async sMembers() { alive(); return []; },
+    async sAdd() { alive(); return 1; },
+    async expire() { return true; },
+    async del(key) { alive(); return w.redis.delete(key) ? 1 : 0; },
+    async eval(script, { keys: [, idemKey], arguments: [messageId, , ...pairs] }) {
+      alive();
+      if (w.redis.has(idemKey)) return null;
+      const message = fromStreamFields({ [pairs[0]]: pairs[1] }).payload;
+      w.redis.set(idemKey, messageId);
+      w.sent.push({ id: message.taskId, prompt: message.parts[0].text, envelopeId: messageId, dispatchId: idemKey.split(':dispatch:')[1] });
+      (w.archive[message.taskId] = w.archive[message.taskId] || []).push({ messageId: message.messageId, direction: 'dispatch', timestamp: now(), referenceMessageId: message.referenceMessageId, metadata: message.metadata });
+      if (w.stopAfterSend) w.stopped = true;
+      return '1-0';
+    },
+  }));
+  t.mock.method(redis, 'releaseOnce', async key => { w.redis.delete(key); });
+  t.mock.method(handlers, 'findBlockedMarker', async () => null);
+  for (const level of ['log', 'warn', 'error']) t.mock.method(console, level, () => {});
+  w.records = kind => JSON.parse(w.redis.get(admissionQueue.recordsKey(kind, SR)) || '{}');
+  w.flight = id => w.records('flights')[id];
+  w.hold = id => w.records('holds')[id];
+  w.sentTo = id => w.sent.filter(message => message.id === id);
+  w.recoveries = id => w.sentTo(id).filter(message => /^recovery:/.test(message.dispatchId));
+  w.rePrompts = id => w.sentTo(id).filter(message => /^re-prompt:/.test(message.dispatchId));
+  w.newAttemptComments = id => w.items[id].comments.filter(c => /This is its one new attempt\./.test(c.body));
+  w.failedComments = id => w.items[id].comments.filter(c => /Execution failed for this task/.test(c.body));
+  w.statuses = id => w.items[id].history.filter(row => row.field === 'status').map(row => row.new_value);
+  w.restart = () => {
+    w.stopped = w.stopAfterSend = false;
+    w.stopAfterCommand = w.stopAfterFlight = null;
+    admissionQueue._reset();
+    taskStore._reset();
+    _resetOffers();
+    admissionQueue.requireRebuild(SR);
+  };
+  w.restart();
+  return w;
+}
+
+let srMessages = 0;
+const srId = () => `sr-msg-${++srMessages}`;
+const srEvent = (eventType, id) => handleWorkItemEventEnvelope({ messageId: srId(), payload: { eventType, workItemId: id, data: { id } } }, SR);
+// Core publishes work_item.status_changed for a move it applied.
+async function srMoved(w, id, status, opts) {
+  w.move(id, status, opts);
+  await srEvent('work_item.status_changed', id);
+}
+// The report of the session that a sent message started, by default the
+// item's newest. `agent_name` is what the runtime sends: the project's name.
+function srReport(w, id, status, { reason, diagnostic, sent = w.sentTo(id).at(-1) } = {}) {
+  return {
+    kind: 'task_status', project: SR, messageId: srId(), taskId: id, contextId: 'ctx', correlationId: sent.envelopeId,
+    payload: { status, ticket_key: id, agent_name: SR, ...(reason === undefined ? {} : { reason }), ...(diagnostic ? { diagnostic } : {}) },
+  };
+}
+const srDeliver = report => dispatchGatewayOperation(report, SR);
+async function srFails(w, id, reason = 'exit_code_1', opts = {}) {
+  const report = srReport(w, id, 'failed', { reason, ...opts });
+  await srDeliver(report);
+  return report;
+}
+async function srSilent(w, id) {
+  const report = srReport(w, id, 'completed');
+  await srDeliver(report);
+  return report;
+}
+function srSubmission(id, state = 'completed', parts = [buildTextPart('the work is done')]) {
+  const { contextId, messages: given } = taskStore.getTaskById(id);
+  return {
+    schemaVersion: '1', kind: 'gateway_operation', project: SR, messageId: srId(), taskId: id, contextId, createdAt: new Date().toISOString(),
+    payload: { state, message: buildMessage({ messageId: newMessageId(), taskId: id, contextId, role: 'agent', parts, referenceMessageId: given.at(-1).messageId }) },
+  };
+}
+// Item A, dispatched for its arrival. Its session runs.
+async function srRunning(t, fields = {}) {
+  const w = srWorld(t);
+  w.add('A', { writes_files: ['src/a/'], ...fields });
+  await srEvent('work_item.created', 'A');
+  assert.equal(w.sentTo('A').length, 1);
+  assert.equal(w.items.A.status, 'in-progress');
+  return w;
+}
+const todaysFailed = (reason, diagnostic) => {
+  let body = `[${SR}] Execution failed for this task.\n\nReason: ${reason || '(no reason provided)'}`;
+  if (diagnostic) body += `\n\nDiagnostic: ${diagnostic}`;
+  return `${body}\nTicket: A`;
+};
+function assertOneNewAttempt(w, report) {
+  assert.deepEqual(w.recoveries('A').map(m => m.dispatchId), [`recovery:${report.messageId}`]);
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.statuses('A').includes('failed'), false, 'no failed between the two dispatches');
+  assert.equal(w.items.A.status, 'in-progress');
+  assert.equal(w.failedComments('A').length, 0);
+  assert.equal(w.newAttemptComments('A').length, 1);
+}
+
+// (a) REQ-01 through the gateway.
+const QUALIFYING = ['timeout', 'exit_code_1', 'exit_code_137', 'exit_code_SIGKILL', 'exit_code_unknown', 'limit_unrecognised'];
+for (const reason of QUALIFYING) {
+  test(`Session Recovery REQ-01: a failed report with ${reason} causes one new dispatch on the path recovery`, async t => {
+    const w = await srRunning(t);
+    const report = await srFails(w, 'A', reason);
+    assertOneNewAttempt(w, report);
+    assert.equal(w.flight('A').latestDispatch.path, 'recovery');
+  });
+}
+for (const reason of ['retries_exhausted', 'working_tree_held', 'exit_code_0', 'exit_code_01', 'invalid_message', 'timeout ', undefined]) {
+  test(`Session Recovery REQ-01: a failed report with ${reason === undefined ? 'no reason' : JSON.stringify(reason)} causes none, and the item moves to failed with today's comment`, async t => {
+    const w = await srRunning(t);
+    await srDeliver(srReport(w, 'A', 'failed', { reason }));
+    assert.equal(w.sentTo('A').length, 1);
+    assert.equal(w.items.A.status, 'failed');
+    const text = reason === 'retries_exhausted'
+      ? `[${SR}] Execution failed for this task and retries were exhausted.\n\nReason: retries_exhausted\nTicket: A`
+      : todaysFailed(reason);
+    assert.deepEqual(w.failedComments('A').map(c => c.body), [text]);
+    assert.equal(w.newAttemptComments('A').length, 0);
+  });
+}
+
+// (b) REQ-02 through the gateway.
+const SR_SUBMITS = {
+  'a comment that is accepted': () => srSubmission('A', 'working', [buildTextPart('progress'), buildDataPart({ operation: 'comment' })]),
+  'a submission that is refused': () => srSubmission('A', 'no-such-state'),
+  'a block': () => srSubmission('A', 'input-required', [buildTextPart('which port?')]),
+  'a reassignment': () => srSubmission('A', 'working', [buildTextPart('yours'), buildDataPart({ operation: 'reassign', assignee: 'frontend-agent' })]),
+  'subtasks': () => srSubmission('A', 'working', [buildTextPart('split'), buildDataPart({ operation: 'create_subtasks', subtasks: [] })]),
+  'a completion with a pull request': () => {
+    const envelope = srSubmission('A', 'completed');
+    envelope.payload.artifacts = [buildArtifact({ artifactId: newArtifactId(), name: 'pull-request', parts: [buildDataPart({ url: 'https://github.com/acme/app/pull/9' })] })];
+    return envelope;
+  },
+};
+for (const [name, submit] of Object.entries(SR_SUBMITS)) {
+  for (const restarted of [false, true]) {
+    test(`Session Recovery REQ-02: a session that sent ${name} before it failed gets no new attempt${restarted ? ', also after a restart' : ''}`, async t => {
+      const w = await srRunning(t);
+      const report = srReport(w, 'A', 'failed', { reason: 'exit_code_1' });
+      await srDeliver(submit()).catch(() => {});
+      if (restarted) w.restart();
+      await srDeliver(report);
+      assert.equal(w.recoveries('A').length, 0);
+      assert.equal(w.newAttemptComments('A').length, 0);
+      assert.equal(w.flight('A').reports.at(-1).recovery, null);
+    });
+  }
+}
+
+test('Session Recovery REQ-02: a report for a dispatch that is not the latest causes none', async t => {
+  const w = await srRunning(t);
+  const first = w.sentTo('A').at(-1);
+  await redispatchImplementationOwnerForTest('A');
+  assert.equal(w.sentTo('A').length, 2);
+  await srFails(w, 'A', 'exit_code_1', { sent: first });
+  assert.equal(w.recoveries('A').length, 0);
+  assert.equal(w.newAttemptComments('A').length, 0);
+});
+async function redispatchImplementationOwnerForTest(id) {
+  const { _redispatchImplementationOwner } = require('./gateway');
+  await _redispatchImplementationOwner(id, { kind: 'pipeline_failure', build_url: 'http://j/7', build_number: 7 }, { dispatchId: srId() });
+}
+
+const SR_DURING = {
+  'moved by a person': w => w.move('A', 'in-review'),
+  'reassigned': w => w.reassign('A', 'frontend-agent'),
+  'cancelled': w => w.move('A', 'cancelled'),
+  'finished': w => w.move('A', 'done'),
+};
+for (const [name, change] of Object.entries(SR_DURING)) {
+  test(`Session Recovery REQ-02: an item ${name} during the session gets no new attempt`, async t => {
+    const w = await srRunning(t);
+    change(w);
+    await srFails(w, 'A', 'exit_code_1');
+    assert.equal(w.recoveries('A').length, 0);
+    assert.equal(w.newAttemptComments('A').length, 0);
+  });
+}
+
+test('Session Recovery REQ-02: when the item cannot be read, the report changes nothing and is handled again', async t => {
+  const w = await srRunning(t);
+  const report = srReport(w, 'A', 'failed', { reason: 'exit_code_1' });
+  w.failRead = id => id === 'A';
+  await assert.rejects(srDeliver(report), /ECONNREFUSED/);
+  assert.equal(w.flight('A').reports, undefined);
+  w.failRead = null;
+  await srDeliver(report);
+  assertOneNewAttempt(w, report);
+});
+
+// (c) REQ-03's acceptance.
+test('Session Recovery REQ-03: a dependent does not move and gets no comment during the new attempt or after it succeeds', async t => {
+  const w = await srRunning(t);
+  w.add('B', { status: 'waiting-on-dependency' });
+  w.block('B', 'A');
+  const report = await srFails(w, 'A', 'exit_code_1');
+  assertOneNewAttempt(w, report);
+  await offerHeldWork(SR);
+  assert.equal(w.items.B.status, 'waiting-on-dependency');
+  assert.equal(w.items.B.comments.length, 0);
+  await srDeliver(srSubmission('A', 'completed'));
+  await srDeliver(srReport(w, 'A', 'completed'));
+  await srEvent('work_item.status_changed', 'A');
+  await offerHeldWork(SR);
+  assert.equal(w.items.B.status, 'waiting-on-dependency');
+  assert.equal(w.items.B.comments.length, 0);
+  assert.equal(w.sentTo('A').length, 2);
+});
+
+test('Session Recovery REQ-03: a dependent moves to needs-clarification after a second failure, as today', async t => {
+  const w = await srRunning(t);
+  w.add('B', { status: 'waiting-on-dependency' });
+  w.block('B', 'A');
+  await srFails(w, 'A', 'exit_code_1');
+  assert.equal(w.items.B.status, 'waiting-on-dependency');
+  await srFails(w, 'A', 'exit_code_1');
+  assert.equal(w.items.A.status, 'failed');
+  await srEvent('work_item.status_changed', 'A');
+  assert.equal(w.items.B.status, 'needs-clarification');
+  assert.equal(w.items.B.comments.length, 1);
+});
+
+test('Session Recovery REQ-03: an item whose write set overlaps the failed item\'s stays held during the new attempt', async t => {
+  const w = await srRunning(t);
+  await srFails(w, 'A', 'exit_code_1');
+  w.add('C', { writes_files: ['src/a/c.js'] });
+  await srEvent('work_item.created', 'C');
+  await offerHeldWork(SR);
+  assert.equal(w.sentTo('C').length, 0);
+  assert.ok(w.hold('C'), 'C is held');
+  assert.equal(w.recoveries('A').length, 1);
+});
+
+test('Session Recovery REQ-03: a verification whose verdict was recorded is closed with it and gets no new dispatch', async t => {
+  const w = await srRunning(t);
+  const closed = [];
+  t.mock.method(verificationsModule, 'closeAtTurnEnd', async id => { closed.push(id); return true; });
+  await srFails(w, 'A', 'exit_code_1');
+  assert.deepEqual(closed, ['A']);
+  assert.equal(w.recoveries('A').length, 0);
+  assert.equal(w.newAttemptComments('A').length, 0);
+  assert.equal(w.failedComments('A').length, 0);
+});
+
+test('Session Recovery REQ-03: when the verdict read fails, nothing changes, and a later handling closes the item', async t => {
+  const w = await srRunning(t);
+  let readable = false;
+  const closed = [];
+  // closeAtTurnEnd reports a failed read as "no verdict"; readVerdict raises.
+  t.mock.method(verificationsModule, 'closeAtTurnEnd', async id => { if (!readable) return false; closed.push(id); return true; });
+  t.mock.method(verificationsModule, 'readVerdict', async () => { if (!readable) throw new Error('Core went away'); return 'accepted'; });
+  const report = srReport(w, 'A', 'failed', { reason: 'exit_code_1' });
+  const commands = w.commands.length;
+  await assert.rejects(srDeliver(report), /Core went away/);
+  assert.equal(w.commands.length, commands, 'nothing changed');
+  assert.equal(w.sentTo('A').length, 1);
+  readable = true;
+  await srDeliver(report);
+  assert.deepEqual(closed, ['A']);
+  assert.equal(w.recoveries('A').length, 0);
+  assert.equal(w.newAttemptComments('A').length, 0);
+  assert.equal(w.failedComments('A').length, 0);
+});
+
+test('Session Recovery REQ-03: a verdict found by the read that raises, which closeAtTurnEnd could not close, is handled again', async t => {
+  const w = await srRunning(t);
+  let closes = 0;
+  t.mock.method(verificationsModule, 'closeAtTurnEnd', async () => { closes += 1; return closes > 2; });
+  t.mock.method(verificationsModule, 'readVerdict', async () => 'accepted');
+  const report = srReport(w, 'A', 'failed', { reason: 'exit_code_1' });
+  await assert.rejects(srDeliver(report), /could not be closed/);
+  await srDeliver(report);
+  assert.equal(w.recoveries('A').length, 0);
+  assert.equal(w.newAttemptComments('A').length, 0);
+});
+
+// (d) REQ-04's sequences: two dispatches and no third.
+test('Session Recovery REQ-04: two failed sessions in a row end at failed, with one new-attempt comment and the added line once', async t => {
+  const w = await srRunning(t);
+  await srFails(w, 'A', 'exit_code_1');
+  await srFails(w, 'A', 'exit_code_1');
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.items.A.status, 'failed');
+  assert.equal(w.newAttemptComments('A').length, 1);
+  assert.deepEqual(w.failedComments('A').map(c => c.body), [`${todaysFailed('exit_code_1')}\n${SECOND_ATTEMPT_LINE}`]);
+});
+
+test('Session Recovery REQ-04: a failed session and then a silent one end at needs-clarification with one question', async t => {
+  const w = await srRunning(t);
+  await srFails(w, 'A', 'exit_code_1');
+  await srSilent(w, 'A');
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.items.A.status, 'needs-clarification');
+  assert.equal(w.items.A.comments.filter(c => /A person must decide/.test(c.body)).length, 1);
+});
+
+test('Session Recovery REQ-04: a silent session and then a failed one end at failed with today\'s comment', async t => {
+  const w = await srRunning(t);
+  await srSilent(w, 'A');
+  assert.equal(w.rePrompts('A').length, 1);
+  await srFails(w, 'A', 'exit_code_1');
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.items.A.status, 'failed');
+  assert.deepEqual(w.failedComments('A').map(c => c.body), [todaysFailed('exit_code_1')]);
+});
+
+test('Session Recovery REQ-04: a timeout and then working_tree_held end at failed with the added line', async t => {
+  const w = await srRunning(t);
+  await srFails(w, 'A', 'timeout');
+  await srFails(w, 'A', 'working_tree_held');
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.items.A.status, 'failed');
+  assert.deepEqual(w.failedComments('A').map(c => c.body), [`${todaysFailed('working_tree_held')}\n${SECOND_ATTEMPT_LINE}`]);
+});
+
+test('Session Recovery REQ-04: an item that a person moves to ready after two failed sessions gets one dispatch, and its failure one new attempt', async t => {
+  const w = await srRunning(t);
+  await srFails(w, 'A', 'exit_code_1');
+  await srFails(w, 'A', 'exit_code_1');
+  assert.equal(w.items.A.status, 'failed');
+  await srMoved(w, 'A', 'ready');
+  assert.equal(w.sentTo('A').length, 3);
+  const report = await srFails(w, 'A', 'exit_code_1');
+  assert.equal(w.sentTo('A').length, 4);
+  assert.equal(w.recoveries('A').at(-1).dispatchId, `recovery:${report.messageId}`);
+  assert.equal(w.items.A.status, 'in-progress');
+});
+
+// (e) REQ-05 through the gateway.
+test('Session Recovery REQ-05: the same report delivered twice and three times gives one dispatch and one comment', async t => {
+  const w = await srRunning(t);
+  const report = await srFails(w, 'A', 'exit_code_1');
+  await srDeliver(report);
+  await srDeliver(report);
+  assertOneNewAttempt(w, report);
+});
+
+const SR_STOPS = {
+  'after the verdict is stored': w => { w.stopAfterFlight = flight => Boolean(flight && flight.reports && flight.reports.length); },
+  'after the comment': w => { w.stopAfterCommand = payload => payload.command === 'appendComment'; },
+};
+for (const [name, stop] of Object.entries(SR_STOPS)) {
+  test(`Session Recovery REQ-05: ScrumMaster stopped ${name} and restarted ends with one dispatch and one comment`, async t => {
+    const w = await srRunning(t);
+    const report = srReport(w, 'A', 'failed', { reason: 'exit_code_1' });
+    stop(w);
+    await srDeliver(report).catch(() => {});
+    assert.equal(w.stopped, true);
+    w.restart();
+    await srDeliver(report);
+    await offerHeldWork(SR);
+    assertOneNewAttempt(w, report);
+  });
+}
+
+test('Session Recovery REQ-05: the first report delivered again after the new attempt failed adds no comment, no move and no dispatch', async t => {
+  const w = await srRunning(t);
+  const first = await srFails(w, 'A', 'exit_code_1');
+  await srFails(w, 'A', 'exit_code_1');
+  assert.equal(w.items.A.status, 'failed');
+  const before = { comments: w.items.A.comments.length, commands: w.commands.filter(c => c.command === 'transitionStatus').length, sent: w.sent.length };
+  await srDeliver(first);
+  assert.deepEqual(
+    { comments: w.items.A.comments.length, commands: w.commands.filter(c => c.command === 'transitionStatus').length, sent: w.sent.length },
+    before);
+});
+
+// (f) REQ-08's comments.
+test('Session Recovery REQ-08: exit_code_1 gives the new-attempt comment with the second phrase, its reason and its diagnostic', async t => {
+  const w = await srRunning(t);
+  await srFails(w, 'A', 'exit_code_1', { diagnostic: 'npm ERR! boom' });
+  const [comment] = w.newAttemptComments('A');
+  assert.equal(comment.body, `[system] ${newAttemptComment({ cause: 'process', reason: 'exit_code_1', diagnostic: 'npm ERR! boom' })}\nTicket: A`);
+  assert.match(comment.body, /its process ended with an error or was killed/);
+  assert.match(comment.body, /\nReason: exit_code_1\nDiagnostic: npm ERR! boom\n/);
+});
+
+test('Session Recovery REQ-08: a timeout gives the new-attempt comment with the first phrase', async t => {
+  const w = await srRunning(t);
+  await srFails(w, 'A', 'timeout');
+  const [comment] = w.newAttemptComments('A');
+  assert.equal(comment.body, `[system] ${newAttemptComment({ cause: 'timeout', reason: 'timeout' })}\nTicket: A`);
+  assert.match(comment.body, /it reached the time limit of one session/);
+});
+
+test('Session Recovery REQ-08: a second failure has the added line as its last line, once', async t => {
+  const w = await srRunning(t);
+  await srFails(w, 'A', 'timeout');
+  await srFails(w, 'A', 'exit_code_2', { diagnostic: 'again' });
+  const [comment] = w.failedComments('A');
+  assert.ok(comment.body.endsWith(`\n${SECOND_ATTEMPT_LINE}`));
+  assert.equal(comment.body.split(SECOND_ATTEMPT_LINE).length, 2, 'the line appears once');
+  assert.equal(comment.body, `${todaysFailed('exit_code_2', 'again')}\n${SECOND_ATTEMPT_LINE}`);
+});
+
+test('Session Recovery REQ-08: a failed re-prompt gives today\'s comment with no added line', async t => {
+  const w = await srRunning(t);
+  await srSilent(w, 'A');
+  await srFails(w, 'A', 'timeout');
+  assert.deepEqual(w.failedComments('A').map(c => c.body), [todaysFailed('timeout')]);
+});
+
+// REQ-04 with a usage limit: the resume is a dispatch of its own, with an id
+// derived from the limit report (Quota-Aware Dispatch REQ-04). A reset time that
+// has passed resumes the item at once.
+function srLimited(w, id) {
+  const sent = w.sentTo(id).at(-1);
+  return srDeliver({
+    kind: 'task_status', project: SR, messageId: srId(), taskId: id, contextId: 'ctx', correlationId: sent.envelopeId,
+    payload: { status: 'limited', resetAt: new Date(Date.now() - 60 * 1000).toISOString(), ticket_key: id, agent_name: SR },
+  });
+}
+
+test('Session Recovery REQ-04: a session stopped at a limit, and a resume that fails with exit_code_1, gets one new attempt after the resume', async t => {
+  const w = await srRunning(t);
+  await srLimited(w, 'A');
+  await offerHeldWork(SR);
+  assert.equal(w.sentTo('A').length, 2);
+  assert.match(w.sentTo('A').at(-1).dispatchId, /^usage-limit:/);
+  const report = await srFails(w, 'A', 'exit_code_1');
+  assert.deepEqual(w.recoveries('A').map(m => m.dispatchId), [`recovery:${report.messageId}`]);
+  assert.equal(w.sentTo('A').length, 3);
+  await srFails(w, 'A', 'exit_code_1');
+  assert.equal(w.sentTo('A').length, 3, 'no fourth');
+  assert.equal(w.items.A.status, 'failed');
+  assert.ok(w.failedComments('A')[0].body.endsWith(`\n${SECOND_ATTEMPT_LINE}`));
+});
+
+test('Session Recovery REQ-04: a new attempt stopped at a limit, then a resume that fails, ends at failed with the added line', async t => {
+  const w = await srRunning(t);
+  await srFails(w, 'A', 'timeout');
+  assert.equal(w.recoveries('A').length, 1);
+  await srLimited(w, 'A');
+  await offerHeldWork(SR);
+  assert.equal(w.sentTo('A').length, 3);
+  assert.equal(w.flight('A').latestDispatch.path, 'recovery');
+  await srFails(w, 'A', 'exit_code_1');
+  assert.equal(w.sentTo('A').length, 3, 'no fourth');
+  assert.equal(w.items.A.status, 'failed');
+  assert.deepEqual(w.failedComments('A').map(c => c.body), [`${todaysFailed('exit_code_1')}\n${SECOND_ATTEMPT_LINE}`]);
+  assert.equal(w.newAttemptComments('A').length, 1);
+});

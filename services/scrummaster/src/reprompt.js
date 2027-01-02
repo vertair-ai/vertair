@@ -13,6 +13,7 @@
 const redis = require('./redis');
 const canonicalWorkItems = require('./canonicalWorkItems');
 const admission = require('./admission');
+const { SILENT_AFTER_RECOVERY_SENTENCE } = require('./recoveryTexts');
 
 // How many judged reports a flight record keeps. The gateway stream delivers a
 // report again within a few attempts, long before 20 later sessions have ended.
@@ -244,12 +245,14 @@ async function answerSilentSession(project, envelope) {
   let { evidence } = latest;
   if (latest.dispatchId !== dispatchId) {
     if (!(await isReportFor(latest.dispatchId, envelope))) return;
-    if (latest.path === admission.PATHS.RE_PROMPT) {
+    // A second session of the dispatch, a re-prompt or the new attempt after a
+    // failed session (Session Recovery REQ-04), gets no third: a person is asked.
+    if (latest.path === admission.PATHS.RE_PROMPT || latest.path === admission.PATHS.RECOVERY) {
       // As the gate does before a re-prompt: a hold that its item has left
       // sends nothing, so it is no reason not to ask.
       const item = await canonicalWorkItems.getWorkItem(id, { full: true });
       if (item) await admission.settleOldHold(item, latest);
-      await askPerson(project, envelope, latest.dispatchId);
+      await askPerson(project, envelope, latest.dispatchId, latest.path);
       return;
     }
     // A resume after a usage limit is named as the ended dispatch, which the
@@ -274,10 +277,14 @@ async function answerSilentSession(project, envelope) {
   await require('./dispatchConsumer').dispatchRePrompt(full, dispatchId, evidence);
 }
 
-// REQ-05: the re-prompted session was silent too. The comment comes first, and
-// both writes are keyed to the report, so a stop between them leaves an item
-// that the report's next delivery moves.
-function askPerson(project, envelope, endedDispatchId) {
+// REQ-05: the re-prompted session was silent too, or the new attempt after a
+// failed session was silent (Session Recovery REQ-08), which has its own
+// sentence. The comment comes first, and both writes are keyed to the report,
+// so a stop between them leaves an item that the report's next delivery moves.
+const SILENT_TWICE_SENTENCE = 'A person must decide: two sessions in a row ended without reporting anything.';
+
+function askPerson(project, envelope, endedDispatchId, endedPath) {
+  const sentence = endedPath === admission.PATHS.RECOVERY ? SILENT_AFTER_RECOVERY_SENTENCE : SILENT_TWICE_SENTENCE;
   const id = String(envelope.taskId);
   const key = `silent-twice:${envelope.messageId}`;
   return admission.inProjectQueue(project, async () => {
@@ -291,7 +298,7 @@ function askPerson(project, envelope, endedDispatchId) {
       actor: 'system',
       workItemId: id,
       author: 'system',
-      body: '[system] A person must decide: two sessions in a row ended without reporting anything.\n'
+      body: `[system] ${sentence}\n`
         + 'Read what the sessions did, and then move this item to `ready` to dispatch it again.\n'
         + `Ticket: ${id}`,
       sourceMessageId: key,
@@ -308,6 +315,7 @@ module.exports = {
   itemStillWaits,
   recoveryDispatchId,
   recoveryEvidence,
+  isReportFor,
   isRecoveryWanted,
   judgeReport,
   isWanted,
