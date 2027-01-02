@@ -3,8 +3,14 @@ import { askUrl } from '../editor/formatCommands';
 import type { Format } from './formatting';
 import { sidewaysScroll } from './ui/sidewaysScroll';
 
-const button =
-  'flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-control border-0 bg-transparent p-0 text-foreground hover:bg-surface disabled:pointer-events-none disabled:text-muted-foreground disabled:opacity-50';
+/** The look of a toolbar button, without its size. */
+export const look =
+  'flex shrink-0 items-center justify-center rounded-control border-0 bg-transparent p-0 text-foreground hover:bg-surface disabled:pointer-events-none disabled:text-muted-foreground disabled:opacity-50';
+const button = `${look} h-[30px] w-[30px]`;
+/** On a touch screen each control is at least 44 by 44 pixels. */
+export const touchButton = `${look} h-11 w-11`;
+/** Keeps the focus, and with it the selection and a phone's keyboard, where it is. */
+const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
 
 export const FORMATS: { format: Format; label: string; shortcut?: string; icon: LucideIcon; effect?: string; divider?: boolean }[] = [
   { format: 'bold', effect: 'font-bold', label: 'Bold', shortcut: 'Ctrl+B', icon: Bold, divider: true },
@@ -18,15 +24,13 @@ export const FORMATS: { format: Format; label: string; shortcut?: string; icon: 
   { format: 'table', label: 'Insert table', icon: Table },
 ];
 
-/** A press on a button leaves the focus, and a table cell's caret, where the person writes. */
-const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
-
 export function EditToolbar({
   canUndo,
   canRedo,
   onUndo,
   onRedo,
   onFormat,
+  touch = false,
 }: {
   canUndo: boolean;
   canRedo: boolean;
@@ -34,16 +38,16 @@ export function EditToolbar({
   onRedo: () => void;
   /** Applies a format to the editor's selection. */
   onFormat: (format: Format, url?: string) => void;
+  /** Only the buttons, each 44 by 44 pixels, for the bar of a touch screen; the caller gives the row. */
+  touch?: boolean;
 }) {
-  return (
+  const size = touch ? touchButton : button;
+  const buttons = (
     <>
-      <div role="toolbar" aria-label="Editing" className={`flex h-[42px] shrink-0 items-center ${sidewaysScroll} px-3`}>
-        {/* Auto margins centre the group when it fits and collapse to zero when it overflows, so it scrolls from the left edge. */}
-        <div className="mx-auto flex shrink-0 items-center gap-1">
-        <button type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!canUndo} onMouseDown={keepFocus} onClick={onUndo} className={button}>
+        <button type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!canUndo} onMouseDown={keepFocus} onClick={onUndo} className={size}>
           <Undo2 size={16} aria-hidden />
         </button>
-        <button type="button" aria-label="Redo" title="Redo (Ctrl+Y)" disabled={!canRedo} onMouseDown={keepFocus} onClick={onRedo} className={button}>
+        <button type="button" aria-label="Redo" title="Redo (Ctrl+Y)" disabled={!canRedo} onMouseDown={keepFocus} onClick={onRedo} className={size}>
           <Redo2 size={16} aria-hidden />
         </button>
         {FORMATS.map(({ format, label, shortcut, icon: Icon, effect, divider }) => (
@@ -60,13 +64,20 @@ export function EditToolbar({
                 const url = askUrl();
                 if (url !== null) onFormat(format, url);
               }}
-              className={`${button} ${effect ?? ''}`}
+              className={`${size} ${effect ?? ''}`}
             >
               <Icon size={16} aria-hidden />
             </button>
           </span>
         ))}
-        </div>
+    </>
+  );
+  if (touch) return buttons;
+  return (
+    <>
+      <div role="toolbar" aria-label="Editing" className={`flex h-[42px] shrink-0 items-center ${sidewaysScroll} px-3`}>
+        {/* Auto margins centre the group when it fits and collapse to zero when it overflows, so it scrolls from the left edge. */}
+        <div className="mx-auto flex shrink-0 items-center gap-1">{buttons}</div>
       </div>
       <div className="h-px shrink-0 bg-border" />
     </>
