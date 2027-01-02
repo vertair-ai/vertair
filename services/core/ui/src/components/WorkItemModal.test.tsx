@@ -84,8 +84,9 @@ describe('REQ-01: the open work item is part of the fragment', () => {
     expect(d).toHaveAccessibleName('Alpha story');
     await waitFor(() => expect(d.querySelectorAll('[data-comment]')).toHaveLength(2));
     expect(listReads(api)).toBe(reads);
-    expect(screen.getByRole('combobox', { name: 'Type' })).toHaveValue('story');
-    expect(screen.getByRole('checkbox', { name: 'Assigned to me' })).toBeChecked();
+    // The filters stand behind their icon: the view names the set ones in words.
+    const set = within(screen.getByRole('list', { name: 'Active filters' }));
+    expect(set.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Type: story', 'Assigned to me']);
   });
 
   it.each(['button', 'escape'])('closes by %s: the fragment is the first one, the list is not read again, and focus is on the link', async (how) => {
@@ -123,8 +124,9 @@ describe('REQ-01: the open work item is part of the fragment', () => {
   it('opens from a fragment that holds item, over the view that the rest names with its filters set', async () => {
     setup(`${TASKS}&item=a1`);
     expect(await dialog()).toHaveAccessibleName('Alpha story');
-    expect(screen.getByRole('combobox', { name: 'Type' })).toHaveValue('story');
-    expect(screen.getByRole('checkbox', { name: 'Assigned to me' })).toBeChecked();
+    // The filters stand behind their icon: the view names the set ones in words.
+    const set = within(screen.getByRole('list', { name: 'Active filters' }));
+    expect(set.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Type: story', 'Assigned to me']);
   });
 
   it('opens and closes over the ontology view with an expanded graph: the graph is unchanged and no query is sent', async () => {
