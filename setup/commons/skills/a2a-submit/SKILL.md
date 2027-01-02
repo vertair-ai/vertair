@@ -31,7 +31,9 @@ remember or copy between submissions.
 
 **One exception: a subtask's id.** `create-subtask` mints the new subtask's id
 and prints it on its success line as `subtask <id>`. That is the only id you
-copy, and only into `--blocked-by` of a later `create-subtask`.
+copy, and only into `--blocked-by` of a later `create-subtask`. An open
+decision's id is printed the same way, as `person task <id>`, and it is used
+only to read that decision.
 
 ## The operations
 
@@ -167,12 +169,17 @@ submit another way.
 
 ## Success and failure
 
-On success the tool prints one line beginning `Accepted:`.
+On success the tool prints one line beginning `Accepted:`. For an open
+decision and a decision record it then reads the item back from Core, for up
+to 60 seconds, and prints one line beginning `Checked:` when Core holds the
+text that was sent.
 
 On failure it exits non-zero, having published nothing, and says what was
 wrong — the argument or the field, by name. In its own words:
 
 > A non-zero exit means nothing was published. The reason is on stderr.
+> One exception: exit code 3 means that the message was published, but what Core stored is not what was sent, or could not be read. Do not send it again.
 
-Read that message and fix the call: a non-zero exit means the work was never
-reported, so nothing downstream has seen it.
+Read that message and fix the call: a non-zero exit other than 3 means the
+work was never reported, so nothing downstream has seen it. Exit code 3 means
+it was reported: do not send it again.
