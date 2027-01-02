@@ -8,8 +8,12 @@ of REQ-13.
 A *feature* is a document of the type Feature Specification in the
 project's library repository, replaced ones included, or a planned row of a
 PRD's capability table that has no document (REQ-07,
-``library.capability_table``). The project's library repository is the one
-of the project's name with a working tree (``prd_requests.project_repository``).
+``library.capability_table``). The project's library repository is
+``prd_requests.project_repository``'s (Shared Library REQ-01). Several
+projects can share one library: a document belongs to the projects of its
+answer (``document_projects.of``, Shared Library REQ-02), and the list of a
+project holds only its own PRDs and specifications, and the planned rows of
+its PRDs (Shared Library REQ-12).
 
 Every PRD and feature file of one request is read from ``main`` with one
 run of ``git cat-file --batch`` (``read_main``). Nothing is stored: the
@@ -42,8 +46,11 @@ REQ-14, ``feature_start.briefs_of``); the list has no ``briefs``. A feature
 is not started from its own read: a build starts from its brief
 (``feature_start``). Its key is the one of the list: a Feature
 Specification's id, or ``<PRD id>:<name>`` for a planned row. The document
-of the key names the project, by the repository of its record; a key that
-the list of that project does not hold answers 404. Its statements are a
+of the key names the project (``_reading_of``): the project of its answer,
+the first project of the PRD for a planned row, and for a specification
+whose project is missing the first project of its PRD, whose list the read
+extends by that one specification. A key that the list does not hold
+answers 404. Its statements are a
 fixed number too: those of the list, one for the key's document, and those
 of ``feature_details``: the linked stories, their subtasks, the open
 decisions that affect a story, the pull requests, those of
@@ -79,7 +86,7 @@ from workitems.releases import parse_version
 from workitems.status_vocabulary import baseline_of
 from workitems.store import normalize_reference
 
-from . import capability_table, feature_start, gitrepo
+from . import capability_table, document_projects, feature_start, gitrepo
 from .decision_state import open_decisions
 from .decisions import AFFECTS_LINKS
 from .prd_requests import project_repository
@@ -459,7 +466,8 @@ def _marks(feature: dict, marks: dict) -> dict:
 # ------------------------------------------------------------------- list
 
 def library_projects() -> list[str]:
-    """The projects of the registry that have a library repository, by name."""
+    """Every connected project (``document_projects.is_connected``): each
+    registered project that has a library repository, sorted by name."""
     return [name for name in sorted(registry.get_project_names()) if project_repository(name) is not None]
 
 
@@ -480,18 +488,35 @@ def features_of(project: str) -> dict:
     return _features_of(project)[0]
 
 
-def _features_of(project: str) -> tuple[dict, dict]:
+def _answers(records: list[Artifact], prds: dict) -> dict:
+    """Each record's answer (``document_projects.of``), by id. ``prds`` holds
+    every governing PRD of the records by id, so that no record costs a
+    query."""
+    return {record.id: document_projects.of(record, prds.get(record.governing_prd_id)) for record in records}
+
+
+def _features_of(project: str, also=()) -> tuple[dict, dict]:
     """``features_of``'s body, and what the single read adds to one of its
     features, by key: ``reasons``, each feature's ``stateReason``, and
     ``causes``, each Feature Specification's causes (``feature_causes``).
 
+    The body holds what belongs to ``project`` (Shared Library REQ-12): each
+    specification whose answer names it, each PRD whose answer names it,
+    and the planned rows of such a PRD. The capability table is given every
+    specification of the repository, so that a row whose specification
+    belongs to another project is not planned here. A PRD that cannot be
+    read from ``main`` is reported only under its own projects. ``also``
+    holds ids of specifications without a project (``_reading_of``) that
+    are added to the features; no list passes it.
+
     For the read of Documents by Status (``documents_by_status``) the second
     value also holds ``documents``, each PRD and Feature Specification record
-    of the repository by id, replaced ones included: ``record``, ``title``
-    (as the list names it), ``status``, ``state`` (``feature_state``'s, None
-    for a PRD), ``started`` (whether it has a started story) and
-    ``replaced``; and ``gitFailed``, whether the run of git that read the
-    files ended with an error. The body does not change with them."""
+    of the repository by id, replaced ones included, of every project:
+    ``record``, ``title`` (as the list names it), ``status``, ``state``
+    (``feature_state``'s, None for a PRD), ``started`` (whether it has a
+    started story) and ``replaced``; and ``gitFailed``, whether the run of
+    git that read the files ended with an error. The body does not change
+    with them."""
     repo = project_repository(project)
     records = list(Artifact.objects.filter(file__startswith=repo.record_path(''),
                                            document_type_id__in=(PRD_TYPE, FEATURE_TYPE))
@@ -510,6 +535,12 @@ def _features_of(project: str) -> tuple[dict, dict]:
                if s.governing_prd_id is not None and s.governing_prd_id not in known_prds}
     outside_prds = {r.id: r for r in Artifact.objects.filter(id__in=outside)} if outside else {}
 
+    answers = _answers(records, {**known_prds, **outside_prds})
+    added = {str(key) for key in also}
+    mine_prds = [p for p in prds if project in answers[p.id].names]
+    mine_specifications = [s for s in specifications
+                           if project in answers[s.id].names or str(s.id) in added]
+
     def prd_entry(record: Artifact) -> dict:
         label = _document(record)['name']
         text = texts.get(relative.get(record.id)) if record.id in known_prds else None
@@ -520,6 +551,7 @@ def _features_of(project: str) -> tuple[dict, dict]:
     features = []
     reasons = {}
     documents = {}
+    mine = {s.id for s in mine_specifications}
     for prd in prds:
         label = _document(prd)['name']
         documents[str(prd.id)] = {'record': prd, 'title': _prd_title(texts.get(relative[prd.id]), label),
@@ -527,11 +559,14 @@ def _features_of(project: str) -> tuple[dict, dict]:
                                   'replaced': prd.id in replaced}
     for spec in specifications:
         stories = baselines.get(spec.id, [])
-        state, reasons[str(spec.id)] = feature_state(stories, spec.status, True)
+        state, reason = feature_state(stories, spec.status, True)
         documents[str(spec.id)] = {'record': spec, 'title': _feature_name(texts.get(relative[spec.id]),
                                                                           relative[spec.id]),
                                    'status': spec.status, 'state': state, 'started': started(stories),
                                    'replaced': spec.id in replaced}
+        if spec.id not in mine:
+            continue
+        reasons[str(spec.id)] = reason
         feature = {
             'key': str(spec.id),
             'name': _feature_name(texts.get(relative[spec.id]), relative[spec.id]),
@@ -546,7 +581,7 @@ def _features_of(project: str) -> tuple[dict, dict]:
 
     unreadable = []
     table_features = [{'path': relative[s.id], 'governed': None} for s in specifications]
-    live_prds = [p for p in prds if p.id not in replaced]
+    live_prds = [p for p in mine_prds if p.id not in replaced]
     for prd in live_prds:
         path = relative[prd.id]
         text = texts.get(path)
@@ -569,8 +604,8 @@ def _features_of(project: str) -> tuple[dict, dict]:
             features.append(feature)
 
     governing = {f['prd'] for f in features if f['prd'] is not None}
-    listed = [p for p in prds if p.id not in replaced or str(p.id) in governing]
-    listed += [outside_prds[i] for i in sorted(outside_prds, key=str)]
+    listed = [p for p in mine_prds if p.id not in replaced or str(p.id) in governing]
+    listed += [outside_prds[i] for i in sorted(outside_prds, key=str) if str(i) in governing]
     prd_entries = [prd_entry(p) for p in listed]
     prd_entries.sort(key=lambda p: _sort_key(p['title'], p['name'], p['id']))
     titles = {p['id']: p['title'] for p in prd_entries}
@@ -581,12 +616,25 @@ def _features_of(project: str) -> tuple[dict, dict]:
     return body, {'reasons': reasons, 'causes': marks['causes'], 'documents': documents, 'gitFailed': not git_ok}
 
 
+def _default_project(projects: list[str]) -> str | None:
+    """The project of the list without ``project`` in the address (REQ-12):
+    the one that the one library is named after when it is registered, and
+    otherwise the first of ``projects``. ``document_projects._named`` is the
+    one place where a repository's name names a project."""
+    repos = gitrepo.list_repos()
+    if len(repos) == 1:
+        named = document_projects._named(repos[0]).names
+        if named and named[0] in projects:
+            return named[0]
+    return projects[0] if projects else None
+
+
 @library_view(['GET'], read_scope=SCOPE_READ)
 def list_features(request, caller):
     projects = library_projects()
     asked = request.GET.get('project')
     if asked is None:
-        project = projects[0] if projects else None
+        project = _default_project(projects)
     elif asked in projects:
         project = asked
     else:
@@ -694,26 +742,72 @@ def feature_details(feature: dict, listed: dict, extra: dict) -> dict:
     return details
 
 
-def _project_of(key: str) -> str | None:
-    """The project whose list may hold the key: that of the repository of the
-    key's document, the Feature Specification or, for a planned row, its
-    PRD. None when the key names no document of a library repository."""
+def _key_record(key: str) -> tuple[Artifact | None, bool]:
+    """The document of the key, with its governing PRD, and whether the key
+    is that of a planned row (``<PRD id>:<name>``)."""
+    head, planned, _ = key.partition(':')
     try:
-        document_id = uuid.UUID(key.split(':', 1)[0])
+        document_id = uuid.UUID(head)
     except ValueError:
+        return None, bool(planned)
+    return Artifact.objects.select_related('governing_prd').filter(id=document_id).first(), bool(planned)
+
+
+def _connected(project: str, record: Artifact) -> bool:
+    parts = gitrepo.split_record_path(record.path)
+    return parts is not None and document_projects.is_connected(project, parts[0])
+
+
+def _project_of(key: str) -> str | None:
+    """The project of the key's answer (``document_projects.of``), or None
+    when the project is missing or the key names nothing. A planned row, or
+    a PRD, of several projects gives the first project of the PRD.
+
+    A key whose document is neither a PRD nor a Feature Specification (a
+    build brief, for ``feature_start``) gives the project that its library
+    repository is named after, as before the shared library: REQ-02's
+    answer has no project for such a document. One statement."""
+    return _project_of_record(*_key_record(key))
+
+
+def _project_of_record(record: Artifact | None, planned: bool) -> str | None:
+    if record is None:
         return None
-    record = Artifact.objects.filter(id=document_id).first()
-    parts = gitrepo.split_record_path(record.path) if record is not None else None
-    if parts is None or parts[0] not in library_projects():
+    if planned and record.document_type_id != PRD_TYPE:
         return None
-    return parts[0]
+    if record.document_type_id in (PRD_TYPE, FEATURE_TYPE):
+        names = document_projects.of(record).names
+    else:
+        parts = gitrepo.split_record_path(record.path)
+        names = document_projects._named(parts[0]).names if parts is not None else ()
+    if not names or not _connected(names[0], record):
+        return None
+    return names[0]
+
+
+def _reading_of(key: str) -> tuple[str | None, str | None]:
+    """The project whose list is read for the feature of ``key``, and the id
+    of a specification without a project that this read must add
+    (``_features_of``'s ``also``). For a specification whose project is
+    missing, the first project of its PRD and the specification's id. One
+    statement."""
+    record, planned = _key_record(key)
+    project = _project_of_record(record, planned)
+    if project is not None:
+        return project, None
+    if record is None or planned or record.document_type_id != FEATURE_TYPE:
+        return None, None
+    answer = document_projects.of(record)
+    if not answer.missing or not answer.choices or not _connected(answer.choices[0], record):
+        return None, None
+    return answer.choices[0], str(record.id)
 
 
 @library_view(['GET'], read_scope=SCOPE_READ)
 def read_feature(request, caller, key: str):
-    project = _project_of(key)
+    project, also = _reading_of(key)
     if project is not None:
-        body, extra = _features_of(project)
+        body, extra = _features_of(project, also=(also,) if also else ())
         listed = {feature['key']: feature for feature in body['features']}
         feature = listed.get(key)
         if feature is not None:
