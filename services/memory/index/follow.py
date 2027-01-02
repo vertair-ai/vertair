@@ -377,12 +377,18 @@ class _ArchivePass:
     """A pass over an archive read that its ``limit`` ended early, kept in
     this process until a later call of ``_follow_archive`` finishes it
     (BF-134). Nothing of it is in the database: after a restart the page in
-    hand is listed again from its stored cursor and tried again whole."""
+    hand is listed again from its stored cursor and tried again whole.
+
+    The page itself is kept, not only what was tried of it. The archive lists
+    a record once, at its newest change, so a record that changes again while
+    its page is in hand would move to the end of a page listed anew, be taken
+    for tried there, and lose that change once the cursor passed it. Kept as
+    it was listed, the page ends before that change, and a later page has it."""
 
     def __init__(self, started_from: int):
         self.started_from = started_from   # the cursor's ``requested`` when the pass began
-        self.page_cursor = None            # the stored cursor the page in hand was listed from
-        self.tried = set()                 # that page's records tried already, by source key
+        self.page = None                   # the page in hand, as the archive listed it
+        self.tried = 0                     # how many of that page's records were tried
 
 
 _archive_passes: dict[str, _ArchivePass] = {}
@@ -420,11 +426,10 @@ def _follow_archive(name: str, list_changes, items_key: str, index_item, key_of,
     call is always tried, so every call makes progress. Without ``limit`` the
     pass lists every page.
 
-    The cursor is stored only once every record of its page was tried. The
-    records of an unfinished page already tried are kept in this process
-    (``_ArchivePass``) and are not tried again by the call that continues
-    it, so a page larger than one turn still ends. They are dropped once the
-    page is complete or the cursor is refused as stale. A record that fails
+    The cursor is stored only once every record of its page was tried. An
+    unfinished page is kept in this process (``_ArchivePass``), and the call
+    that continues it goes on with the page's next record, so a page larger
+    than one turn still ends. A record that fails
     is recorded (``_guarded``) and counts as tried. A call that raises keeps
     nothing: the next call begins the pass again from the stored cursor.
 
@@ -438,31 +443,27 @@ def _follow_archive(name: str, list_changes, items_key: str, index_item, key_of,
         if count and limit is not None and limit():        # between two pages
             _archive_passes[name] = state
             return count
-        try:
-            page = list_changes(cursor)
-        except reads.StaleCursor:
-            # Memory's database was rebuilt since this cursor was issued
-            # (DR-6, DR-7): list again from the beginning.
-            log.warning('%s: cursor refused as stale; listing again from no cursor', name)
-            cursor = ''
-            state.page_cursor, state.tried = None, set()
-            IndexCursor.objects.filter(name=name).update(cursor='')
-            continue
-        if state.page_cursor != cursor:                    # a page not begun yet
-            state.page_cursor, state.tried = cursor, set()
-        for item in page.get(items_key) or []:
-            key = key_of(item)
-            if key in state.tried:
+        if state.page is None:
+            try:
+                state.page, state.tried = list_changes(cursor), 0
+            except reads.StaleCursor:
+                # The archive was rebuilt since this cursor was issued
+                # (DR-6, DR-7): list again from the beginning.
+                log.warning('%s: cursor refused as stale; listing again from no cursor', name)
+                cursor = ''
+                IndexCursor.objects.filter(name=name).update(cursor='')
                 continue
+        page = state.page
+        for item in (page.get(items_key) or [])[state.tried:]:
             if count and limit is not None and limit():
                 _archive_passes[name] = state
                 return count
-            _guarded(key, CLASS_SESSION, {'read': name, 'item': item}, lambda i=item: index_item(i))
-            state.tried.add(key)
+            _guarded(key_of(item), CLASS_SESSION, {'read': name, 'item': item}, lambda i=item: index_item(i))
+            state.tried += 1
             count += 1
         cursor = page.get('cursor') or cursor
         IndexCursor.objects.filter(name=name).update(cursor=cursor)
-        state.page_cursor, state.tried = None, set()       # the page is complete
+        state.page = None                                  # the page is complete
         if not page.get('more'):
             break
     IndexCursor.objects.filter(name=name).update(completed=state.started_from, caught_up=True,

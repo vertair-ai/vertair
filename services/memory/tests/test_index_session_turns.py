@@ -140,9 +140,9 @@ def test_a_page_larger_than_one_turn_is_finished_and_its_cursor_stored(archive):
         stored.append(_cursor().cursor)
 
     # The cursor moves only once every session of its page was tried; the
-    # page is listed again from the stored cursor by each call continuing it.
+    # page is listed once, and each call continues it.
     assert stored == ['', '', '3']
-    assert [call for call in calls if call[0] == 'page'] == [('page', '')] * 3
+    assert [call for call in calls if call[0] == 'page'] == [('page', '')]
     assert _indexed(calls) == sessions[:3]
 
     while follow.archive_left(follow.SESSIONS):
@@ -187,17 +187,39 @@ def test_a_failing_record_is_tried_once_and_does_not_hold_back_the_records_after
     assert _caught_up()
 
 
-def test_a_stale_cursor_drops_the_records_tried_of_the_page(archive):
+def test_a_session_that_changes_while_its_page_is_in_hand_is_indexed_again(monkeypatch):
+    """The archive lists a session once, at its newest change."""
+    changes, calls = {'session-0': 1, 'session-1': 2}, []
+
+    def sessions_changed(cursor):
+        rows = sorted((seq, sid) for sid, seq in changes.items() if seq > int(cursor or 0))
+        return {'sessions': [sid for _, sid in rows], 'cursor': str(rows[-1][0]) if rows else cursor, 'more': False}
+
+    monkeypatch.setattr(follow.reads, 'sessions_changed', sessions_changed)
+    monkeypatch.setattr(follow, 'index_session', calls.append)
+
+    follow.follow_sessions(limit=_reached)         # session-0
+    changes['session-0'] = 3                       # it goes on before the page ends
+    follow.follow_sessions(limit=_reached)         # session-1, the end of the page
+    assert calls == ['session-0', 'session-1']
+    assert _cursor().cursor == '2'                 # the new change is still ahead
+
+    follow.follow_sessions()
+    assert calls == ['session-0', 'session-1', 'session-0']
+    assert _cursor().cursor == '3'
+
+
+def test_a_stale_cursor_inside_a_pass_lists_again_from_no_cursor(archive):
     sessions, calls = archive.sessions, archive.calls
-    sessions += _ids(3)
-    follow.follow_sessions(limit=_reached)         # session-0 of the page from ''
+    sessions += _ids(4)                            # a page of 3, then one of 1
+    for _ in range(3):
+        follow.follow_sessions(limit=_reached)
     archive.stale_once = True
 
     follow.follow_sessions(limit=_reached)
 
-    # Listed again from no cursor: the page is a new one, so its first
-    # session is tried again.
-    assert _indexed(calls) == ['session-0', 'session-0']
+    assert _indexed(calls) == sessions[:3] + ['session-0']
+    assert _cursor().cursor == ''
 
 
 def test_after_a_restart_the_page_is_read_again_from_its_stored_cursor(archive, monkeypatch):
