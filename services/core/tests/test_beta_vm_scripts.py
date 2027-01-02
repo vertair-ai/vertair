@@ -576,9 +576,11 @@ def test_provisioning_records_the_beta_host_keys_and_registers_the_deploy_key(pr
     assert mode.st_gid == provisioning['sock'].stat().st_gid, "readable through the Docker socket's group"
 
     compose = (logs / 'compose.log').read_text().splitlines()
-    assert len(compose) == 1
-    assert f'compose -f {REPO_ROOT}/jenkins/docker-compose.yml up -d --force-recreate' in compose[0]
+    assert len(compose) == 2
+    assert f'compose -f {REPO_ROOT}/jenkins/docker-compose.yml up -d --force-recreate jenkins ' in compose[0]
     assert f'key={key} known={known_hosts}' in compose[0], 'Jenkins is recreated with both paths exported'
+    assert f'compose -f {REPO_ROOT}/jenkins/docker-compose.yml up -d --build test-engine ' in compose[1], \
+        'the engine for the test suites starts apart from Jenkins'
 
 
 def test_provisioning_writes_the_link_configuration_to_the_beta_vm(provisioning):
