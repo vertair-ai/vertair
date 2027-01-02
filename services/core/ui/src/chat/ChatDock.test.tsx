@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
+import { useSetBottomBar } from '../platform/bottomBar';
 import { ChatDock } from './ChatDock';
 import { useOpenQuestion } from './openQuestion';
 import { CHAT_SPACE } from './space';
@@ -328,6 +329,66 @@ describe('the phone form', () => {
     expect(panel()!.className).toMatch(/\binset-0\b/);
     setWide(true);
     expect(panel()!.className).toMatch(/\bright-4\b/);
+  });
+});
+
+describe('above a bar at the lower edge (REQ-21)', () => {
+  /** A page that draws a bar at its lower edge and reports it. */
+  function Bar({ height, typing }: { height: number; typing: boolean }) {
+    useSetBottomBar({ height, typing });
+    return null;
+  }
+
+  function PageWithBar() {
+    const [open, setOpen] = useState(false);
+    const [bar, setBar] = useState<{ height: number; typing: boolean } | null>(null);
+    return (
+      <>
+        <button type="button" onClick={() => setBar({ height: 56, typing: false })}>
+          Show bar
+        </button>
+        <button type="button" onClick={() => setBar({ height: 56, typing: true })}>
+          Type
+        </button>
+        <button type="button" onClick={() => setBar(null)}>
+          Leave
+        </button>
+        {bar && <Bar {...bar} />}
+        <ChatDock open={open} onOpen={() => setOpen(true)} onClose={() => setOpen(false)}>
+          <textarea aria-label="Message" data-chat-focus />
+        </ChatDock>
+      </>
+    );
+  }
+
+  it('moves the button up above the bar, hides it while the person types, and puts it back when the page goes', async () => {
+    wide = false;
+    const user = userEvent.setup();
+    render(<PageWithBar />);
+    // Without a page that sets a bar, the button stands where it always did.
+    expect(chatButton()!.style.bottom).toBe('');
+    expect(chatButton()!.className).toMatch(/\bbottom-4\b/);
+    await user.click(screen.getByRole('button', { name: 'Show bar' }));
+    expect(chatButton()!.style.bottom).toMatch(/^calc\((1rem \+ 56px|56px \+ 1rem)\)$/);
+    await user.click(screen.getByRole('button', { name: 'Type' }));
+    expect(chatButton()).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Show bar' }));
+    expect(chatButton()!.style.bottom).toMatch(/^calc\((1rem \+ 56px|56px \+ 1rem)\)$/);
+    await user.click(screen.getByRole('button', { name: 'Leave' }));
+    expect(chatButton()!.style.bottom).toBe('');
+  });
+
+  it('leaves an open panel as it is while the person types', async () => {
+    wide = false;
+    const user = userEvent.setup();
+    render(<PageWithBar />);
+    await user.click(chatButton()!);
+    const before = panel()!.className;
+    await user.click(screen.getByRole('button', { name: 'Type' }));
+    expect(panel()).not.toBeNull();
+    expect(panel()!.className).toBe(before);
+    expect(panel()!.hasAttribute('hidden')).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Leave' }));
   });
 });
 
