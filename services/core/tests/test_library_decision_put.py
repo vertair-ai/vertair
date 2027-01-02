@@ -22,7 +22,7 @@ from artifacts.models import SOURCE_GIT, Artifact
 from library import gitrepo
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
-from tests.test_library_approvals import import_into
+from tests.test_library_approvals import SHELF, import_into, shelf_documents
 from tests.test_library_decisions import listed, read_decision
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, status_of
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
@@ -1259,3 +1259,56 @@ def test_status_req06_the_same_put_again_sent_twice_at_once_gives_one_decision_a
     assert WorkItem.objects.filter(description__contains=f'Re-presents: {earlier}').count() == 1
     assert status_of(earlier) == 'cancelled'
     assert affects_links(body['id']) == [(target, 'blocks')]
+
+
+# ------------------------------------ Shared Library REQ-10: any connected project
+
+def test_shared_req10_a_decision_of_the_second_project_links_a_prd_and_a_brief_of_the_library(lib, two_projects):
+    person()
+    session = manager()
+    docs = shelf_documents(lib)
+    documents = [str(docs['strategy/prd.md'].id), str(docs['strategy/brief.md'].id)]
+    decision = put_decision(session, project=SECOND_PROJECT, documents=documents)
+    assert WorkItem.objects.get(pk=decision).project == SECOND_PROJECT
+    assert document_links(decision) == documents
+
+
+def test_shared_req10_a_put_again_of_the_second_project_copies_the_library_documents(lib, two_projects):
+    person()
+    session = manager()
+    docs = shelf_documents(lib)
+    documents = [str(docs['strategy/brief.md'].id), str(docs['strategy/prd.md'].id)]
+    earlier = put_decision(session, project=SECOND_PROJECT, documents=documents)
+    store.append_comment(earlier, 'alice', '1')
+    later = put_decision(session, project=SECOND_PROJECT, rePresents=earlier)
+    assert document_links(later) == documents
+
+
+def test_shared_req10_a_decision_of_an_unregistered_project_is_refused_with_the_present_sentence(
+        lib, two_projects):
+    person()
+    session = manager()
+    prd = str(shelf_documents(lib)['strategy/prd.md'].id)
+    before = all_counts()
+    message = refused(put(session, put_body(project='unregistered-app', documents=[prd])), 400,
+                      'DOCUMENT_IN_ANOTHER_PROJECT')
+    assert message == f'The document {prd} belongs to the project {SHELF}, not to unregistered-app.'
+    assert all_counts() == before
+
+
+def test_shared_req10_with_two_library_repositories_a_decision_keeps_the_refusal(lib, two_projects):
+    """Each project then has only the repository of its name (REQ-01). The
+    second project has none, so it is connected to neither."""
+    person()
+    session = manager()
+    [own] = library_documents(lib, 1)
+    gitrepo.Repo(SHELF).create()  # the import creates only the first repository
+    shelf = str(shelf_documents(lib)['strategy/prd.md'].id)
+    before = all_counts()
+    message = refused(put(session, put_body(documents=[own, shelf])), 400, 'DOCUMENT_IN_ANOTHER_PROJECT')
+    assert message == f'The document {shelf} belongs to the project {SHELF}, not to {PROJECT}.'
+    message = refused(put(session, put_body(project=SECOND_PROJECT, documents=[own])), 400,
+                      'DOCUMENT_IN_ANOTHER_PROJECT')
+    assert message == f'The document {own} belongs to the project {PROJECT}, not to {SECOND_PROJECT}.'
+    assert all_counts() == before
+    assert document_links(put_decision(session, documents=[own])) == [own]

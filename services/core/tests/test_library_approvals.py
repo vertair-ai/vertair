@@ -28,13 +28,13 @@ from django.core.management import call_command
 from django.test import Client
 from django.utils import timezone
 
-from artifacts.models import SOURCE_GIT, Artifact
+from artifacts.models import PRD_TYPE, SOURCE_GIT, Artifact
 from library import approvals, gitrepo
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, git, issue, lib, merge, save
 from tests.test_library_work_item import PROJECT, new_item, person
 from tests.test_library_work_item_comment import WAIT_S, finish, in_thread
-from workitems import project_config
+from workitems import project_config, registry
 from workitems.models import WorkItem, WorkItemApproval, WorkItemHistory
 
 __all__ = ['lib', 'committed_lib', 'permissive_jira']
@@ -707,3 +707,87 @@ def test_req08_after_approve_a_merge_stands_and_the_record_names_the_approved_ve
     row.refresh_from_db()
     assert (row.commit, row.sha256, row.outcome) == (*approved, 'approved')
     assert approvals.has_changed(row) is True
+
+
+# ------------------------------------ Shared Library REQ-10: any connected project
+
+SECOND_PROJECT = 'second-project'
+SHELF = 'shared-shelf'  # the one library, named after no project (the brief's rule 6)
+BRIEF_TYPE = 'Build Brief'
+
+
+@pytest.fixture
+def two_projects(settings, tmp_path):
+    """The registry with PROJECT and a second project, read again as at a
+    restart, and the present one restored after the test."""
+    path = tmp_path / 'projects-two-approvals.json'
+    path.write_text(json.dumps({'projects': [
+        {'name': name, 'jiraProjectKey': key, 'agents': ['backend-agent']}
+        for name, key in ((PROJECT, 'TP'), (SECOND_PROJECT, 'SP'))]}))
+    original = settings.PROJECTS_CONFIG_PATH
+    settings.PROJECTS_CONFIG_PATH = str(path)
+    registry.load(force=True)
+    yield
+    settings.PROJECTS_CONFIG_PATH = original
+    registry.load(force=True)
+
+
+def shelf_documents(env) -> dict[str, Artifact]:
+    """In the one library SHELF: a PRD of PROJECT and a build brief, which
+    has no project."""
+    docs = import_into(env, {'prd.md': A, 'brief.md': B}, repo=SHELF)
+    Artifact.objects.filter(pk=docs['strategy/prd.md'].pk).update(document_type_id=PRD_TYPE, projects=[PROJECT])
+    Artifact.objects.filter(pk=docs['strategy/brief.md'].pk).update(document_type_id=BRIEF_TYPE)
+    return docs
+
+
+def test_shared_req10_the_second_project_asks_for_and_gets_an_approval_of_a_prd_and_a_brief(lib, two_projects):
+    alice, session = person(ASSIGNEE), manager()
+    docs = shelf_documents(lib)
+    for relative in ('strategy/prd.md', 'strategy/brief.md'):
+        row = asked(session, docs[relative], project=SECOND_PROJECT)
+        assert row.document_path == f'{SHELF}/{relative}'
+        assert WorkItem.objects.get(id=row.work_item_id).project == SECOND_PROJECT
+        response = answer(alice, str(row.work_item_id), APPROVE)
+        assert response.status_code == 200, response.content
+        row.refresh_from_db()
+        assert (row.outcome, row.answered_by) == ('approved', ASSIGNEE)
+        assert WorkItem.objects.get(id=row.work_item_id).status == 'done'
+
+
+def test_shared_req10_the_documents_own_project_may_ask_as_before(lib, two_projects):
+    person(ASSIGNEE)
+    session = manager()
+    docs = shelf_documents(lib)
+    for relative in ('strategy/prd.md', 'strategy/brief.md'):
+        assert asked(session, docs[relative]).document_path == f'{SHELF}/{relative}'
+
+
+def test_shared_req10_an_unregistered_project_is_refused_with_the_present_sentence(lib, two_projects):
+    person(ASSIGNEE)
+    session = manager()
+    docs = shelf_documents(lib)
+    before = counts()
+    for relative in ('strategy/prd.md', 'strategy/brief.md'):
+        document = docs[relative]
+        message = refused(ask(session, ask_body(document, project='unregistered-app')), 400,
+                          'DOCUMENT_IN_ANOTHER_PROJECT')
+        assert message == f'The document {document.id} belongs to the project {SHELF}, not to unregistered-app.'
+    assert counts() == before
+
+
+def test_shared_req10_with_two_library_repositories_another_repositorys_document_is_refused(lib, two_projects):
+    """Each project then has only the repository of its name (REQ-01). The
+    second project has none, so it is connected to neither."""
+    person(ASSIGNEE)
+    session = manager()
+    own = import_into(lib, {'a.md': A}, repo=PROJECT)['strategy/a.md']
+    gitrepo.Repo(SHELF).create()  # the import creates only the first repository
+    shelf = shelf_documents(lib)['strategy/prd.md']
+    before = counts()
+    message = refused(ask(session, ask_body(shelf)), 400, 'DOCUMENT_IN_ANOTHER_PROJECT')
+    assert message == f'The document {shelf.id} belongs to the project {SHELF}, not to {PROJECT}.'
+    message = refused(ask(session, ask_body(own, project=SECOND_PROJECT)), 400, 'DOCUMENT_IN_ANOTHER_PROJECT')
+    assert message == f'The document {own.id} belongs to the project {PROJECT}, not to {SECOND_PROJECT}.'
+    assert counts() == before
+    assert asked(session, own).document_path == f'{PROJECT}/strategy/a.md'

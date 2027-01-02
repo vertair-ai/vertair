@@ -50,7 +50,7 @@ from workitems.models import (
 )
 from workitems.serializers import serialize_comment
 
-from . import decision_state, documents, gitrepo
+from . import decision_state, document_projects, documents, gitrepo
 from .decision_state import OWN_ANSWER_START, RE_PRESENTS_LINE, re_presenters
 from .views import _is_storable, _json_object, library_view
 from .work_items import library_work_items
@@ -131,15 +131,16 @@ def located_document(artifact: Artifact | None) -> tuple[documents.Document, git
 def checked_document(document_id: str, project: str) -> tuple[Artifact, documents.Document, gitrepo.Repo, str]:
     """The two checks of a document that an approval (Decision and Approval
     Types REQ-05) and a decision (Documents by Status REQ-09) share, in this
-    order: the document is in a library repository, and that repository is
-    the one of ``project``. Returns the record, its document, its repository
+    order: the document is in a library repository, and ``project`` is
+    connected to that repository (Shared Library REQ-10). The document's own
+    projects do not matter. Returns the record, its document, its repository
     and its path inside it."""
     artifact = Artifact.objects.filter(pk=document_id).first()
     located = located_document(artifact)
     if located is None:
         raise Refused(400, 'UNKNOWN_DOCUMENT', f'The document {document_id} is not in the library.')
     document, repo, relative = located
-    if repo.name != project:
+    if not document_projects.is_connected(project, repo.name):
         raise Refused(400, 'DOCUMENT_IN_ANOTHER_PROJECT',
                       f'The document {document_id} belongs to the project {repo.name}, not to {project}.')
     return artifact, document, repo, relative
