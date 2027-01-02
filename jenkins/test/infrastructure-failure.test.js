@@ -64,7 +64,7 @@ function decide(env, startTimeInMillis) {
 }
 
 // Runs the handler for one failed build and returns the messages it published.
-function fail(env, { startedAt = AFTER, startedFile = `${SERVER_STARTED}\n`, repository = true, log } = {}) {
+function fail(env, { startedAt = AFTER, startedFile = `${SERVER_STARTED}\n`, repository = true, log, files = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'infrastructure-'));
   dirs.push(dir);
   const tools = path.join(dir, 'agent-docs', 'commons', 'tools');
@@ -87,6 +87,11 @@ function fail(env, { startedAt = AFTER, startedFile = `${SERVER_STARTED}\n`, rep
     // Jenkins builds the merge of the pull request into its target, so the
     // workspace's own HEAD is not the pull request's head.
     git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'merge');
+  }
+
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(workspace, name)), { recursive: true });
+    fs.writeFileSync(path.join(workspace, name), text);
   }
 
   const script = path.join(dir, 'handler.sh');
@@ -187,5 +192,27 @@ test('REQ-06: a failed integration build is never marked, whatever its stage and
     for (const startedAt of [BEFORE, AFTER]) {
       assertUnmarked(fail({ CURRENT_STAGE: stage }, { startedAt }).message);
     }
+  }
+});
+
+// Assure §7.13, REQ-12: a declared run that could test nothing leaves
+// test-evidence/infrastructure, and a pull-request build that fails in Test with
+// that file is marked.
+const INFRASTRUCTURE_FILE = { 'test-evidence/infrastructure': 'the test engine did not answer at test-engine:2376\n' };
+
+test('Assure REQ-12: a pull-request build failing in Test with test-evidence/infrastructure publishes one marked message', () => {
+  const { message, head } = fail({ ...PR, CURRENT_STAGE: 'Test', PLATFORM_STAGE_DONE: 'Resolve' }, { files: INFRASTRUCTURE_FILE });
+  assert.equal(message.infrastructure, true);
+  assert.equal(message.failed_stage, 'Test');
+  assert.equal(message.head_commit, head);
+});
+
+test('Assure REQ-12: without the file, in a branch build, or in another stage, the failure is not marked', () => {
+  const env = { ...PR, CURRENT_STAGE: 'Test', PLATFORM_STAGE_DONE: 'Resolve' };
+  assertUnmarked(fail(env).message);
+  assertUnmarked(fail(env, { files: { 'test-evidence/summary.txt': 'Declared suites: 1 of 2 suites failed.\n' } }).message);
+  assertUnmarked(fail({ CURRENT_STAGE: 'Test' }, { files: INFRASTRUCTURE_FILE }).message);
+  for (const stage of ['Install', 'Build', 'Record the tested tree']) {
+    assertUnmarked(fail({ ...PR, CURRENT_STAGE: stage, PLATFORM_STAGE_DONE: 'Resolve' }, { files: INFRASTRUCTURE_FILE }).message);
   }
 });

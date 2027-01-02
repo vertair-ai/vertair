@@ -169,3 +169,42 @@ test('difference: the root file runs no deploy command', () => {
   assert.match(withoutComments(TEMPLATE), DEPLOY_COMMAND, 'the template deploys, so the pattern finds a deploy command');
   assert.doesNotMatch(withoutComments(SOURCE), DEPLOY_COMMAND, 'the root file must deploy nothing');
 });
+
+// Assure §7.13, REQ-15: the join block. Each of its parts stands between
+// `// BEGIN declared suites` and `// END declared suites` (`#` inside a shell
+// step), and each reads the same in both files, in the same place.
+function declaredSuitesParts(source) {
+  const found = [];
+  const re = /^[ \t]*(?:\/\/|#) BEGIN declared suites\n([\s\S]*?)^[ \t]*(?:\/\/|#) END declared suites$/gm;
+  for (let m; (m = re.exec(source));) {
+    const before = source.slice(0, m.index);
+    const stages = [...before.matchAll(/^ {4}stage\('([^']+)'\)/gm)];
+    const inPost = before.lastIndexOf('\n  post {') > before.lastIndexOf("\n    stage('");
+    found.push({ where: inPost ? 'the pipeline post' : `stage ${stages[stages.length - 1][1]}`, text: m[1] });
+  }
+  return found;
+}
+
+test('REQ-15: each part of the join block reads the same in both files', () => {
+  const template = declaredSuitesParts(TEMPLATE);
+  const root = declaredSuitesParts(SOURCE);
+  // The five parts of REQ-15: Resolve's check (with the reset before it), the
+  // Test body and the Test stage's post, the pipeline's post, the failure step
+  // (its mark and its log end), and Record the tested tree.
+  assert.deepEqual(template.map(p => p.where), [
+    'stage Resolve', 'stage Resolve', 'stage Test', 'stage Test', 'stage Record the tested tree',
+    'the pipeline post', 'the pipeline post', 'the pipeline post',
+  ], 'the template carries every part of the block, in its place');
+  assert.deepEqual(root.map(p => p.where), template.map(p => p.where), 'the root file carries the same parts in the same places');
+  template.forEach((part, i) => {
+    assert.ok(part.text.trim() !== '', `part ${i + 1} is not empty`);
+    assert.equal(root[i].text, part.text, `part ${i + 1} (${part.where}) of the join block differs`);
+  });
+  const joined = template.map(p => p.text).join('\n');
+  for (const piece of ['test-suites.js reset', 'test-suites.js scope', 'test-suites.js skipped', 'test-suites.js plan',
+    'test-suites.js lock', 'test-suites.js limit', 'test-suites.js run', 'test-suites.js clean', 'test-suites.js unlock',
+    "archiveArtifacts artifacts: 'test-evidence/**', allowEmptyArchive: true", 'tested-tree.sh passed',
+    'passed-suites.txt', 'test-evidence/infrastructure', 'test-evidence/summary.txt']) {
+    assert.ok(joined.includes(piece), `the join block holds ${piece}`);
+  }
+});
