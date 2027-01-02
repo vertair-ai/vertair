@@ -189,6 +189,21 @@ def governing_prd_key(body: dict, key: str = 'governingPrd'):
         raise ValueError(f"{key} must be the PRD's artifact id") from None
 
 
+def projects_key(body: dict, key: str = 'projects'):
+    """The projects a body names (Shared Library REQ-05): a list of
+    different, non-empty project names, or ``UNSET`` when the key is absent.
+    Raises ``ValueError`` on anything else; a name given twice is such a
+    malformed value. What the names mean is ``apply_metadata``'s to judge."""
+    value = body.get(key, UNSET)
+    if value is UNSET:
+        return value
+    if not isinstance(value, list) or not all(isinstance(name, str) and name for name in value):
+        raise ValueError(f'{key} must be a list of project names')
+    if len(set(value)) != len(value):
+        raise ValueError(f'the names in {key} must be different')
+    return list(value)
+
+
 def refusal_response(err: MetadataRefused) -> JsonResponse:
     """The answer to a refused metadata call: a coded refusal's ``error`` is
     its code (REQ-09, REQ-10); any other keeps its reason as ``error``."""
@@ -226,7 +241,9 @@ def set_metadata(request, artifact_id):
     (a type name, or null to remove the type), ``status`` (one of the six),
     ``supersedes`` (a list of artifact ids this artifact supersedes),
     ``governingPrd`` (the artifact id of a Feature Specification's PRD,
-    required when ``type`` makes the document one),
+    required when ``type`` makes the document one), ``projects`` (a list of
+    different project names, for a PRD or a Feature Specification; Shared
+    Library REQ-05),
     ``sessionId`` (an agent's session), ``taskId`` (the delivery-check task,
     for an agent's Delivered), ``basis`` (the artifact ids that decide
     Delivered), ``actor`` (ignored). A type and a
@@ -259,10 +276,11 @@ def set_metadata(request, artifact_id):
         supersedes = [uuid.UUID(str(i)) for i in supersedes]
         task_id, basis = delivered_keys(body)
         governing_prd = governing_prd_key(body)
+        projects = projects_key(body)
     except ValueError as err:
         return JsonResponse({'error': str(err)}, status=400)
-    unknown = set(body) - {'type', 'status', 'supersedes', 'governingPrd', 'sessionId', 'taskId', 'basis',
-                           IGNORED_ACTOR_KEY}
+    unknown = set(body) - {'type', 'status', 'supersedes', 'governingPrd', 'projects', 'sessionId', 'taskId',
+                           'basis', IGNORED_ACTOR_KEY}
     if unknown:
         return JsonResponse({'error': f'unknown keys: {sorted(unknown)}'}, status=400)
     for key in ('type', 'status'):
@@ -291,7 +309,7 @@ def set_metadata(request, artifact_id):
             document_type=body['type'] if 'type' in body else UNSET,
             status=body['status'] if 'status' in body else UNSET,
             supersedes=supersedes, agent_id=credential.name if credential is not None else None,
-            task_id=task_id, basis=basis, governing_prd=governing_prd,
+            task_id=task_id, basis=basis, governing_prd=governing_prd, projects=projects,
         )
     except MetadataRefused as err:
         return refusal_response(err)

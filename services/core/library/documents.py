@@ -42,9 +42,9 @@ from dataclasses import dataclass
 from django.db import transaction
 
 from artifacts import storage
-from artifacts.models import FEATURE_TYPE, SOURCE_GIT, Artifact
+from artifacts.models import FEATURE_TYPE, PRD_TYPE, SOURCE_GIT, Artifact
 
-from . import announce, gitrepo
+from . import announce, document_projects, gitrepo
 
 
 class DocumentError(Exception):
@@ -217,12 +217,32 @@ def _governing_prd(record: Artifact) -> dict:
     return {'governingPrd': str(record.governing_prd_id) if record.governing_prd_id is not None else None}
 
 
+def several_projects() -> bool:
+    """True when more than one project is registered (Shared Library
+    REQ-05): the library and the open document then show the projects."""
+    from workitems import registry
+
+    return len(registry.get_project_names()) > 1
+
+
+def _projects(record: Artifact) -> dict:
+    """The ``projects`` and ``projectMissing`` keys of a PRD's or a Feature
+    Specification's entry, from ``document_projects.of`` (Shared Library
+    REQ-05); no key for any other document. The governing PRD comes with the
+    record (``select_related``), so no document costs a query."""
+    if record.document_type_id not in (PRD_TYPE, FEATURE_TYPE):
+        return {}
+    answer = document_projects.of(record)
+    return {'projects': list(answer.names), 'projectMissing': answer.missing}
+
+
 def _tree(directory_fd: int, relative: str, repo: gitrepo.Repo, records: dict[str, Artifact]) -> list[dict]:
     """The entries of the directory ``directory_fd`` holds. A file with a
     record carries its ``id``, ``documentType`` and ``status``, the values the
     status read returns (REQ-05), and a Feature Specification its
-    ``governingPrd``; a file with none carries ``id: null`` and
-    none of them. The walk is by
+    ``governingPrd``, a PRD and a Feature Specification their ``projects``
+    and ``projectMissing`` (Shared Library REQ-05); a file with none carries
+    ``id: null`` and none of them. The walk is by
     descriptor: each subdirectory is opened from its parent's descriptor
     with ``O_NOFOLLOW`` and listed through that descriptor, so a
     subdirectory swapped for a link after it is seen as a directory is
@@ -251,6 +271,7 @@ def _tree(directory_fd: int, relative: str, repo: gitrepo.Repo, records: dict[st
                     item['documentType'] = record.document_type_id
                     item['status'] = record.status
                     item.update(_governing_prd(record))
+                    item.update(_projects(record))
                 entries.append(item)
     return entries
 
@@ -294,9 +315,12 @@ def listing() -> dict:
     """The git portion as a tree per repository, read from the working
     tree, with each repository's ``unmergedDocuments`` and their number,
     ``unmerged``, both from one reading (REQ-05), and the other
-    artifacts by original filename."""
-    records = {a.path: a for a in Artifact.objects.filter(source=SOURCE_GIT).only(
-        'id', 'file', 'document_type', 'status', 'governing_prd')}
+    artifacts by original filename. ``severalProjects`` is true when more
+    than one project is registered (Shared Library REQ-05). The records and
+    their governing PRDs are read in one query, whatever their number."""
+    records = {a.path: a for a in Artifact.objects.filter(source=SOURCE_GIT).select_related('governing_prd').only(
+        'id', 'file', 'document_type', 'status', 'governing_prd', 'projects', 'governing_prd__id',
+        'governing_prd__file', 'governing_prd__document_type', 'governing_prd__projects')}
     repos = []
     for name in gitrepo.list_repos():
         repo = gitrepo.Repo(name)
@@ -317,4 +341,4 @@ def listing() -> dict:
     others = [{'id': str(a.id), 'originalFilename': a.original_filename, 'source': a.source, **_governing_prd(a)}
               for a in Artifact.objects.exclude(source=SOURCE_GIT).order_by('original_filename', 'id')
               .only('id', 'original_filename', 'source', 'document_type', 'governing_prd')]
-    return {'git': repos, 'artifacts': others}
+    return {'git': repos, 'artifacts': others, 'severalProjects': several_projects()}
