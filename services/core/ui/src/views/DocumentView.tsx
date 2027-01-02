@@ -547,11 +547,12 @@ export function DocumentView({
       if (!stillOpen()) return;
       const tab = session.peek(id);
       if (tab === null) return;
-      if (tab.dirty) {
+      const mayDiscard = async () => {
         const yes = await new Promise<boolean>((resolve) => setReloadAsk({ name: tab.meta.name, resolve }));
         setReloadAsk(null);
-        if (!yes || !stillOpen()) return;
-      }
+        return yes && stillOpen();
+      };
+      if (tab.dirty && !(await mayDiscard())) return;
       setReloading(true);
       const [read, readStat, readList] = await Promise.allSettled([
         readDocument(doc.ref),
@@ -576,6 +577,8 @@ export function DocumentView({
         await loadRef.current(doc.ref);
         return;
       }
+      // Text typed while the document was read is unsaved text too: it is not discarded without the question.
+      if (!tab.dirty && session.peek(id)?.dirty && !(await mayDiscard())) return;
       if (editor.current === null) return;
       const before = session.peek(id)?.meta ?? tab.meta;
       setError(null);

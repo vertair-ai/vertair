@@ -137,6 +137,26 @@ describe('Reload (Document UI Improvement REQ-08)', () => {
     expect(unsaved()).toBeNull();
   });
 
+  test.each([['Cancel', 'Alpha!\n', true], ['Discard and reload', 'Theirs\n', false]])(
+    'text typed while the document is read asks the question, and "%s" is followed',
+    async (answer, text, stays) => {
+      const { user, api } = await openDocument('Alpha\n');
+      api.changeBehind(REF, 'Theirs\n');
+      const { release } = hold(api, (r) => r.method === 'GET' && r.path === DOC_PATH);
+      await user.click(reloadButton());
+      await vi.waitFor(() => expect(reloadButton()).toHaveTextContent('Reloading…'));
+      caretAt('Alpha');
+      typeText('!');
+      release();
+      const dialog = await screen.findByRole('dialog');
+      expect(docText()).toBe('Alpha!\n');
+      await user.click(within(dialog).getByRole('button', { name: answer }));
+      await vi.waitFor(() => expect(reloadButton()).toHaveTextContent('Reload'));
+      expect(docText()).toBe(text);
+      expect(unsaved() !== null).toBe(stays);
+    },
+  );
+
   test('an answer that arrives after another document was opened is dropped', async () => {
     const { user, api } = await openDocument('Alpha\n', { files: { 'git/library/docs/b.md': 'Other\n' } });
     api.changeBehind(REF, 'Theirs\n');
