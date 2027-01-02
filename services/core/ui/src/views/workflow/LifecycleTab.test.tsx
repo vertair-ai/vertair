@@ -364,18 +364,13 @@ describe('the gates of Define', () => {
       const own = parts.filter((p) => p.getAttribute('data-loop') === id);
       // The part's row: the element beside which its gutter stands.
       const row = (p: HTMLElement) => p.parentElement!.parentElement!;
-      if (from === to) {
-        expect(own.map((p) => p.getAttribute('data-loop-part'))).toEqual(['whole']);
-        expect(row(own[0]).contains(stepButton(to))).toBe(true);
-        expect(row(own[0]).contains(gateOf(from))).toBe(true);
-        expect(own[0].closest('[data-step]')!.getAttribute('data-step')).toBe(from);
-        continue;
-      }
       const kinds = own.map((p) => p.getAttribute('data-loop-part'));
       expect(kinds[0]).toBe('end');
       expect(kinds[kinds.length - 1]).toBe('start');
       expect(kinds.slice(1, -1).every((k) => k === 'middle')).toBe(true);
-      expect(kinds.length).toBeGreaterThan(2);
+      // A line to the gate's own step has no row between the two.
+      if (from === to) expect(kinds).toEqual(['end', 'start']);
+      else expect(kinds.length).toBeGreaterThan(2);
       expect(row(own[0]).contains(stepButton(to))).toBe(true);
       expect(row(own[own.length - 1]).contains(gateOf(from))).toBe(true);
       // One lane for the whole line.

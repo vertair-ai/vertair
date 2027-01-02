@@ -64,7 +64,7 @@ function GatePanel({ gate }: { gate: LifecycleGate }) {
   );
 }
 
-type Part = 'start' | 'middle' | 'end' | 'whole';
+type Part = 'start' | 'middle' | 'end';
 interface Piece {
   id: string;
   part: Part;
@@ -78,7 +78,8 @@ const gatesOf = (s: LifecycleStep) => s.gates ?? [];
  * The lines of the failures (R21): one per failure, from its gate up to the step that `returnsTo.order` names, placed
  * as Loop parts beside the rows they pass. `rows` holds the keys of the rows in the order they stand. A failure whose
  * step is not in the list, or stands below its gate, keeps its words and draws no line. Lines that pass the same step
- * get different lanes, the longest outermost; a line to the gate's own step is one `whole` part beside that step.
+ * get different lanes, the longest outermost. A line to the gate's own step has its parts beside the same rows, so that
+ * its arrow meets the step whatever the height of the gate.
  */
 function loops(steps: LifecycleStep[], rows: string[]) {
   const index = new Map(steps.map((s, i) => [s.order, i]));
@@ -102,10 +103,6 @@ function loops(steps: LifecycleStep[], rows: string[]) {
   const beside = new Map<string, Piece[]>();
   const add = (key: string, piece: Piece) => beside.set(key, [...(beside.get(key) ?? []), piece]);
   for (const line of lines) {
-    if (line.from === line.to) {
-      add(`whole:${steps[line.to].order}`, { id: line.id, part: 'whole', lane: line.lane });
-      continue;
-    }
     const top = rows.indexOf(`step:${line.target}`);
     const bottom = rows.indexOf(line.gate);
     for (let r = top; r <= bottom; r++) add(rows[r], { id: line.id, part: r === top ? 'end' : r === bottom ? 'start' : 'middle', lane: line.lane });
@@ -115,11 +112,10 @@ function loops(steps: LifecycleStep[], rows: string[]) {
 }
 
 /** The parts of the lines beside one row, in a gutter that the row keeps free of text. */
-function Gutter({ pieces, width, whole = false }: { pieces: Piece[] | undefined; width: number; whole?: boolean }) {
+function Gutter({ pieces, width }: { pieces: Piece[] | undefined; width: number }) {
   if (width === 0) return null;
-  const place = whole ? 'absolute inset-y-0 left-0' : 'relative shrink-0';
   return (
-    <div aria-hidden="true" className={place} style={{ width: `${width}rem` }}>
+    <div aria-hidden="true" className="relative shrink-0" style={{ width: `${width}rem` }}>
       {(pieces ?? []).map((p) => (
         <Loop key={`${p.id}:${p.lane}`} id={p.id} part={p.part} lane={p.lane} />
       ))}
@@ -212,8 +208,7 @@ export function LifecycleTab() {
                     <div data-edge={`${steps[i - 1].order}->${s.order}`} aria-hidden="true" className="ml-8 h-5 border-l border-border" />
                   </Row>
                 )}
-                <div className="relative">
-                  <Gutter pieces={beside.get(`whole:${s.order}`)} width={width} whole />
+                <div>
                   <Row pieces={beside.get(`step:${s.order}`)} width={width}>
                     <button
                       type="button"
