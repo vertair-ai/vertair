@@ -5,15 +5,15 @@ import { mockWorkflow, type MockWorkflowOptions } from './mockWorkflow';
 import { MOVES } from './movesFixture';
 
 /**
- * Work-item paths REQ-13 and REQ-14, through the whole Workflow page against the stand-in for Core (mockWorkflow),
+ * Work-item paths REQ-13 and REQ-14, through Ontology's Lifecycle tab against the stand-in for Core (mockWorkflow),
  * which answers `GET /api/work-item-moves` with the full answer in movesFixture.ts.
  */
 
-async function setup(hash = '#/workflow?tab=lifecycle', options: MockWorkflowOptions = {}) {
+async function setup(hash = '#/graph?tab=lifecycle', options: MockWorkflowOptions = {}) {
   const api = mockApi({ workItems: [] });
   const core = mockWorkflow(api, options);
   const user = renderApp(hash);
-  await screen.findByRole('heading', { name: 'Workflow' });
+  await screen.findByRole('heading', { name: 'Ontology' });
   return { api, core, user };
 }
 
@@ -63,7 +63,7 @@ describe('the part "Build and release" (REQ-13)', () => {
   });
 
   test('with its read refused, shows the error and Try again, and the part "Define" still shows', async () => {
-    const { core, user } = await setup('#/workflow?tab=lifecycle', { refuseMoves: 'Core could not build the drawing.' });
+    const { core, user } = await setup('#/graph?tab=lifecycle', { refuseMoves: 'Core could not build the drawing.' });
     const p = await part();
     const alert = await within(p).findByRole('alert');
     expect(alert).toHaveTextContent('Core could not build the drawing.');
@@ -77,7 +77,7 @@ describe('the part "Build and release" (REQ-13)', () => {
     expect(core.lifecycleReads).toHaveLength(1);
   });
 
-  test('is the same whichever project is chosen, and the address stays', async () => {
+  test("is the same at an old Workflow address whatever project it names, and the address stays as it was opened", async () => {
     await setup('#/workflow?project=alpha&tab=lifecycle');
     await pathList();
     const first = (await part()).innerHTML;
@@ -88,6 +88,10 @@ describe('the part "Build and release" (REQ-13)', () => {
     expect((await part()).innerHTML).toBe(first);
     expect(core.movesReads).toEqual(['/api/work-item-moves']);
     expect(window.location.hash).toBe('#/workflow?project=beta&tab=lifecycle');
+    cleanup();
+    await setup();
+    await pathList();
+    expect((await part()).innerHTML).toBe(first);
   });
 
   test('sends only reads, none to the administration pages, and has no control that writes', async () => {

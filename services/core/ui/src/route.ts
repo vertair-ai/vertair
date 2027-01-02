@@ -48,8 +48,6 @@ type ViewRoute =
    * `tab=lifecycle` opens the Lifecycle tab beside the lookup; any other value is no tab. A node opens its graph whatever `tab` says.
    */
   | { view: 'graph'; node?: string; q?: string; tab?: 'lifecycle' }
-  /** The workflow view (Workflow View REQ-04): a project's statuses, or the lifecycle. */
-  | { view: 'workflow'; project?: string; tab?: 'statuses' | 'lifecycle' }
   /** The prototype view (Prototype View REQ-02): a project's recorded beta and preview URLs. */
   | { view: 'prototypes'; project?: string }
   /** The decisions view (Decision Card REQ-03): "Assigned to me" is on unless `mine=0`; `closed` adds closed decisions. */
@@ -107,7 +105,10 @@ function parseView(hash: string): ViewRoute {
   }
   if (path === 'documents') return { view: 'documents', ref: one('ref'), ...(one('list') === 'folders' ? { list: 'folders' as const } : {}) };
   if (path === 'graph') return { view: 'graph', node: one('node'), q: one('q'), ...(one('tab') === 'lifecycle' ? { tab: 'lifecycle' as const } : {}) };
-  if (path === 'workflow') return { view: 'workflow', project: one('project'), tab: one('tab') === 'lifecycle' ? 'lifecycle' : one('tab') === 'statuses' ? 'statuses' : undefined };
+  // The old addresses of the Workflow page, which is gone, read as its new places, so a saved link still works and, since
+  // reading an address writes none, Back works as if the new address had been opened. The lifecycle is the same for every
+  // project, so its project is dropped; any other tab, or none, is the statuses, which stand on Tasks with the same project.
+  if (path === 'workflow') return one('tab') === 'lifecycle' ? { view: 'graph', tab: 'lifecycle' } : { view: 'tasks', project: one('project'), mine: false };
   if (path === 'prototypes') return { view: 'prototypes', project: one('project') };
   if (path === 'decisions') return { view: 'decisions', project: one('project'), mine: params.get('mine') !== '0', closed: params.get('closed') === '1' };
   if (path === 'new-prd') return { view: 'new-prd', project: one('project') };
@@ -147,9 +148,6 @@ export function formatRoute(route: Route): string {
     if (route.tab === 'lifecycle') params.set('tab', 'lifecycle');
   } else if (route.view === 'prototypes') {
     if (route.project !== undefined) params.set('project', route.project);
-  } else if (route.view === 'workflow') {
-    if (route.project !== undefined) params.set('project', route.project);
-    if (route.tab !== undefined) params.set('tab', route.tab);
   } else if (route.view === 'decisions') {
     if (route.project !== undefined) params.set('project', route.project);
     if (!route.mine) params.set('mine', '0');

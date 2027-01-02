@@ -26,7 +26,9 @@ import { setLinkHandler } from '../editor/openLink';
 import { useDocument } from '../document/useDocument';
 import { guardClose } from '../platform/lifecycle';
 import { GateError, NoAnswerError } from '../platform/api';
-import { resolveLibraryRef } from '../platform/images';
+import { linkTarget, openWeb, refusedText } from '../platform/linkTarget';
+import { OpenLinkBar } from '../components/OpenLinkBar';
+import { useTouch } from '../components/useTouch';
 import { AGENT_SKILL, AGENT_SKILL_FILENAME } from '../agent-skill/skill';
 import {
   SaveConflictError,
@@ -188,6 +190,12 @@ export function DocumentView({
   const [selection, setSelection] = useState<EditorSelection | null>(null);
   const [caret, setCaret] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  // The address of the link at the caret, as the editor reports it; null when the caret is in no link, and always in Raw.
+  const [link, setLink] = useState<string | null>(null);
+  const touch = useTouch();
+  // True while a document opens from a link: a second link is not followed then (REQ-07). A ref, because two quick presses
+  // come before a render.
+  const following = useRef(false);
   const [asking, setAsking] = useState<{ name: string; resolve: (c: UnsavedChoice) => void } | null>(null);
   const [conflict, setConflict] = useState<{ name: string; deleted: boolean; resolve: (c: ConflictChoice) => void } | null>(null);
   // Its two dialogs are blocking questions, drawn inside the view. The view stays mounted in a hidden element on another
@@ -398,11 +406,15 @@ export function DocumentView({
     if (shownRef !== null && listing !== null && locate(listing, openRef)?.ref === shownRef) return;
     let live = true;
     void (async () => {
-      if (!(await confirmLeave())) {
-        if (live) go({ view: 'documents', ref: shownRef ?? undefined, list });
-        return;
+      try {
+        if (!(await confirmLeave())) {
+          if (live) go({ view: 'documents', ref: shownRef ?? undefined, list });
+          return;
+        }
+        if (live) await load(openRef);
+      } finally {
+        following.current = false;
       }
-      if (live) await load(openRef);
     })();
     return () => {
       live = false;
@@ -456,16 +468,63 @@ export function DocumentView({
     libraryButton.current?.focus();
   }, []);
 
-  // Ctrl/Cmd+click on a link: a library file beside the document opens here; nothing else is opened (REQ-01).
-  useEffect(
-    () =>
-      setLinkHandler((href) => {
-        const ref = opened === null ? null : resolveLibraryRef(href, opened.ref);
-        if (ref !== null && listing !== null && locate(listing, ref) !== null) openFile(ref);
-        else setError(`${href} is not a document in the library, so it is not opened here.`);
-      }),
-    [opened, listing, openFile],
+  // The open document's ref as of the last render, so that a link's answer after another document was opened does nothing.
+  const openedRefNow = useRef<string | null>(null);
+  openedRefNow.current = opened?.ref ?? null;
+  /**
+   * Follows the link `address` of the open document (Document UI Improvement REQ-07): a web or mail address opens in a new
+   * tab, a document of the library opens here after the question about unsaved changes, and anything else is refused with
+   * a message. A missing document is named in a message, and the open document stays as it is.
+   */
+  const followLink = useCallback(
+    async (address: string) => {
+      if (following.current || rawAll) return;
+      const doc = opened;
+      const target = linkTarget(address, doc?.ref ?? null);
+      if (target.kind === 'web') {
+        openWeb(target.href);
+        return;
+      }
+      if (target.kind === 'refused') {
+        setError(refusedText(address));
+        return;
+      }
+      following.current = true;
+      let where = listing === null ? null : locate(listing, target.ref);
+      if (where === null) {
+        // The list can be older than the library: read it again before the document is called missing.
+        const fresh = await refreshListing();
+        // Another document was opened meanwhile: this link belongs to no open document any more.
+        if (openedRefNow.current !== (doc?.ref ?? null)) {
+          following.current = false;
+          return;
+        }
+        // The list could not be read, and its message is shown: nothing says that the document is missing.
+        if (fresh === null) {
+          following.current = false;
+          return;
+        }
+        where = locate(fresh, target.ref);
+      }
+      if (where === null) {
+        following.current = false;
+        setError(`${target.ref} is not in the library.`);
+        return;
+      }
+      // The document that is open already, or is opening, is not opened again.
+      if (where.ref === doc?.ref || where.ref === openRef) {
+        following.current = false;
+        return;
+      }
+      // The fragment's change asks the question about unsaved changes and opens the document; its end lifts the guard.
+      openFile(where.ref);
+    },
+    [rawAll, opened, listing, refreshListing, openRef, openFile],
   );
+  const followRef = useRef(followLink);
+  followRef.current = followLink;
+  // Ctrl/Cmd+click on a link in the text or in a table cell.
+  useEffect(() => setLinkHandler((href) => void followRef.current(href)), []);
 
   const setDocStatus = useCallback(
     async (next: string) => {
@@ -825,8 +884,10 @@ export function DocumentView({
               setSelection(sel);
               setCaret(head);
             }}
+            onLink={setLink}
           />
         )}
+        {meta !== null && touch && !rawAll && link !== null && <OpenLinkBar address={link} onOpen={() => void followLink(link)} />}
         {meta !== null && <RawSwitch raw={rawAll} onChange={session.setRaw} />}
       </div>
       {commentsOpen && meta !== null && (
@@ -856,6 +917,8 @@ export function DocumentView({
           y={menu.y}
           onClose={() => setMenu(null)}
           items={[
+            // While the caret is in a link, the menu's first item opens it (REQ-07).
+            ...(link !== null && !rawAll ? [{ label: 'Open link', onSelect: () => void followLink(link) }] : []),
             { label: 'Add Comment', onSelect: addComment, disabled: liveSelection === null && !canAddAtCursor },
             { label: 'Cut', onSelect: clipboardOp('cut'), disabled: selection === null, divider: true },
             { label: 'Copy', onSelect: clipboardOp('copy'), disabled: selection === null },
