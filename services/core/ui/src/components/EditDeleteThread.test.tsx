@@ -55,7 +55,7 @@ async function save(_user: ReturnType<typeof userEvent.setup>, _saved: string[])
 describe('edit and delete', () => {
   test('Save replaces only the first message', async () => {
     const { user, saved } = await setup();
-    await user.click(screen.getByRole('button', { name: 'Edit thread' }));
+    await user.click(screen.getByRole('button', { name: 'Edit message 1' }));
     const box = screen.getByRole('textbox', { name: 'Edit comment' }) as HTMLTextAreaElement;
     expect(box.value).toBe('First?');
     await user.clear(box);
@@ -71,7 +71,7 @@ describe('edit and delete', () => {
 
   test('Save on blank input does nothing; Cancel discards', async () => {
     const { user, saved } = await setup();
-    await user.click(screen.getByRole('button', { name: 'Edit thread' }));
+    await user.click(screen.getByRole('button', { name: 'Edit message 1' }));
     const box = screen.getByRole('textbox', { name: 'Edit comment' });
     await user.clear(box);
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -119,7 +119,7 @@ async function openThread(user: U, name: RegExp) {
   await user.click(await screen.findByRole('button', { name }));
 }
 async function editFirst(user: U, text: string) {
-  await user.click(screen.getByRole('button', { name: 'Edit thread' }));
+  await user.click(screen.getByRole('button', { name: 'Edit message 1' }));
   const box = screen.getByRole('textbox', { name: 'Edit comment' });
   await user.clear(box);
   if (text !== '') await user.type(box, text);
@@ -173,12 +173,17 @@ describe('edit', () => {
     expect(parseCommentThreads(text)).toHaveLength(1);
   });
 
-  test('an agent-authored first message can be edited and keeps its author', async () => {
+  test('an agent-authored first message can be edited after the question and keeps its author', async () => {
     const stamp = '2026-09-10T14:30:22+02:00';
     const doc = `Para [💬](#md-thread-${A}) here.\n\n${blk(A, 'Agent says', 'architect-agent:75a079f6', stamp)}\n`;
     const { user, saved } = await openDoc(doc);
     await openThread(user, /Agent says/);
-    await editFirst(user, 'Agent revised');
+    await user.click(screen.getByRole('button', { name: 'Edit message 1' }));
+    // Someone else's message asks first (REQ-17).
+    await user.click(await screen.findByRole('button', { name: 'Edit message' }));
+    const box = screen.getByRole('textbox', { name: 'Edit comment' });
+    await user.clear(box);
+    await user.type(box, 'Agent revised');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await save(user, saved)).toBe(doc.replace('Agent says', 'Agent revised'));
     expect(parseCommentThreads(saved[saved.length - 1])[0].messages[0].author).toBe('architect-agent:75a079f6');
@@ -270,7 +275,7 @@ describe('reading', () => {
   test('opening a file and viewing a thread never modifies it', async () => {
     const { user, saved } = await setup();
     expect(screen.queryByLabelText('unsaved changes')).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Edit thread' }));
+    await user.click(screen.getByRole('button', { name: 'Edit message 1' }));
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByLabelText('unsaved changes')).toBeNull();
     expect(saved).toHaveLength(0);

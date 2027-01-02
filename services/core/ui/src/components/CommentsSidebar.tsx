@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Pencil, Trash2, X } from 'lucide-react';
 import {
   AlertDialog,
@@ -11,6 +11,7 @@ import {
 } from './ui/alert-dialog';
 import { preview, relativeTime, type ThreadItem } from './threads';
 import { useOpenQuestion } from '../chat/openQuestion';
+import { EditMessageDialog } from './EditMessageDialog';
 import { CHAT_SPACE } from '../chat/space';
 
 function Badge({ status }: { status: 'open' | 'resolved' }) {
@@ -139,8 +140,11 @@ function EditBox({
   onCancel,
   onSave,
   onChanged,
+  stale = false,
 }: {
   initial: string;
+  /** The message changed in the document while the box was open; the box stays, and says so. */
+  stale?: boolean;
   onCancel: () => void;
   onSave: (body: string) => void;
   /** Told whether the box holds a change; told false again when the box goes. */
@@ -148,6 +152,7 @@ function EditBox({
 }) {
   const [body, setBody] = useState(initial);
   const changed = body !== initial;
+  const blank = body.trim() === '';
   useEffect(() => onChanged(changed), [changed, onChanged]);
   useEffect(() => () => onChanged(false), [onChanged]);
   return (
@@ -161,6 +166,11 @@ function EditBox({
         onChange={(e) => setBody(e.target.value)}
         className="box-border w-full rounded-control border border-ring bg-background p-3 font-sans text-[13.5px] text-foreground outline-none"
       />
+      {stale && (
+        <p role="alert" className="m-0 text-[12.5px] text-destructive">
+          This message changed while you were writing. Copy your text and start again.
+        </p>
+      )}
       <div className="flex justify-end gap-2">
         <button
           type="button"
@@ -171,8 +181,9 @@ function EditBox({
         </button>
         <button
           type="button"
-          onClick={() => body.trim() !== '' && onSave(body)}
-          className="cursor-pointer rounded-control border-0 bg-primary px-3.5 py-2 font-sans text-[13px] font-semibold text-primary-foreground"
+          disabled={blank}
+          onClick={() => !blank && onSave(body)}
+          className="cursor-pointer rounded-control border-0 bg-primary px-3.5 py-2 font-sans text-[13px] font-semibold text-primary-foreground disabled:cursor-default disabled:opacity-50"
         >
           Save
         </button>
@@ -202,8 +213,73 @@ function DeleteDialog({ item, onChoose }: { item: ThreadItem; onChoose: (confirm
   );
 }
 
+/** A message as it stood when its edit box opened; the write goes ahead only while the document still holds it. */
+export interface MessageSnapshot {
+  author: string;
+  timestamp: string;
+  body: string;
+}
+
+/** What became of an edit: written, refused because the message changed meanwhile, or failed with a shown error. */
+export type EditOutcome = 'saved' | 'changed' | 'failed';
+
+type Message = ThreadItem['thread']['messages'][number];
+
+/** One message with its pencil, or its edit box while it is being edited; the same for the first message and the others. */
+function MessageItem({
+  message,
+  initial,
+  index,
+  editing,
+  locked,
+  stale,
+  onStart,
+  onCancel,
+  onSave,
+  onEditChanged,
+}: {
+  message: Message;
+  /** The text the edit box starts with: the message's text when the box opened. */
+  initial: string;
+  index: number;
+  editing: boolean;
+  /** Another message is being edited, so this pencil waits. */
+  locked: boolean;
+  stale: boolean;
+  onStart: () => void;
+  onCancel: () => void;
+  onSave: (body: string) => void;
+  onEditChanged: (changed: boolean) => void;
+}) {
+  return (
+    <li>
+      <div className="flex items-center gap-1 text-[11.5px] font-semibold text-muted-foreground">
+        <span className="min-w-0 break-words">
+          <span>{message.author}</span> · <span title={message.timestamp}>{relativeTime(message.timestamp)}</span>
+        </span>
+        <button
+          type="button"
+          aria-label={`Edit message ${index + 1}`}
+          title={`Edit message ${index + 1}`}
+          disabled={editing || locked}
+          onClick={onStart}
+          className={`${iconButton} ml-auto shrink-0 disabled:cursor-default disabled:opacity-50`}
+        >
+          <Pencil size={14} aria-hidden />
+        </button>
+      </div>
+      {editing ? (
+        <EditBox initial={initial} stale={stale} onChanged={onEditChanged} onCancel={onCancel} onSave={onSave} />
+      ) : (
+        <div className="whitespace-pre-wrap text-[13.5px]">{message.body}</div>
+      )}
+    </li>
+  );
+}
+
 function SingleThread({
   item,
+  self,
   reply,
   onReplyText,
   onEditChanged,
@@ -214,27 +290,52 @@ function SingleThread({
   onDelete,
 }: {
   item: ThreadItem;
+  /** The signed-in account's name, as written in the person's own messages; another author's message asks first. */
+  self: string | undefined;
   reply: string;
   onReplyText: (body: string) => void;
   onEditChanged: (changed: boolean) => void;
   onClose: () => void;
   onReply: (body: string) => void;
   onSetStatus: (status: 'open' | 'resolved') => void;
-  onEdit: (body: string) => void;
+  onEdit: (index: number, body: string, was: MessageSnapshot) => EditOutcome;
   onDelete: () => void;
 }) {
   const { thread } = item;
-  const [editing, setEditing] = useState(false);
+  // The message being edited, with the text it had when its box opened.
+  const [editing, setEditing] = useState<{ index: number; was: MessageSnapshot } | null>(null);
+  // The message whose author is someone else, while the question before its edit is open. Asked each time.
+  const [asking, setAsking] = useState<number | null>(null);
+  const [stale, setStale] = useState(false);
+  // A guard for two quick presses, which see the same state.
+  const busy = useRef(false);
   const [confirming, setConfirming] = useState(false);
+  const open = (index: number) => {
+    const m = thread.messages[index];
+    if (m === undefined) return;
+    busy.current = false;
+    setStale(false);
+    setEditing({ index, was: { author: m.author, timestamp: m.timestamp, body: m.body } });
+  };
+  const start = (index: number) => {
+    if (busy.current || editing !== null) return;
+    const m = thread.messages[index];
+    if (m === undefined) return;
+    if (m.author === self) return open(index);
+    busy.current = true;
+    setAsking(index);
+  };
+  const stop = () => {
+    busy.current = false;
+    setStale(false);
+    setEditing(null);
+  };
   return (
     <div className="flex flex-col gap-3 p-4">
       <div className="flex items-center gap-2">
         <Badge status={thread.status} />
         <span className="text-[11px] text-muted-foreground">{thread.messages[0] ? relativeTime(thread.messages[0].timestamp) : ''}</span>
         <span className="ml-auto flex gap-1">
-          <button type="button" aria-label="Edit thread" disabled={editing} onClick={() => setEditing(true)} className={iconButton}>
-            <Pencil size={14} aria-hidden />
-          </button>
           <button type="button" aria-label="Delete thread" onClick={() => setConfirming(true)} className={iconButton}>
             <Trash2 size={14} aria-hidden />
           </button>
@@ -244,37 +345,51 @@ function SingleThread({
         </span>
       </div>
       {thread.anchor !== undefined && <Anchor text={thread.anchor} />}
-      {editing ? (
-        <EditBox
-          initial={thread.messages[0]?.body ?? ''}
-          onChanged={onEditChanged}
-          onCancel={() => setEditing(false)}
-          onSave={(b) => {
-            onEdit(b);
-            setEditing(false);
+      <ol className="m-0 flex list-none flex-col gap-3 p-0">
+        {thread.messages.map((m, i) => (
+          <MessageItem
+            key={i}
+            message={m}
+            initial={editing?.index === i ? editing.was.body : m.body}
+            index={i}
+            editing={editing?.index === i}
+            locked={editing !== null || asking !== null}
+            stale={editing?.index === i && stale}
+            onStart={() => start(i)}
+            onEditChanged={onEditChanged}
+            onCancel={stop}
+            onSave={(b) => {
+              if (editing === null) return;
+              const outcome = onEdit(editing.index, b, editing.was);
+              if (outcome === 'changed') setStale(true);
+              else stop();
+            }}
+          />
+        ))}
+      </ol>
+      {editing === null && (
+        <ReplyBox
+          key={item.key}
+          status={thread.status}
+          body={reply}
+          onBody={onReplyText}
+          onReply={onReply}
+          onToggleStatus={() => onSetStatus(thread.status === 'open' ? 'resolved' : 'open')}
+        />
+      )}
+      {asking !== null && thread.messages[asking] !== undefined && (
+        <EditMessageDialog
+          author={thread.messages[asking].author}
+          onCancel={() => {
+            busy.current = false;
+            setAsking(null);
+          }}
+          onEdit={() => {
+            const index = asking;
+            setAsking(null);
+            open(index);
           }}
         />
-      ) : (
-        <>
-          <ol className="m-0 flex list-none flex-col gap-3 p-0">
-            {thread.messages.map((m, i) => (
-              <li key={i}>
-                <div className="text-[11.5px] font-semibold text-muted-foreground">
-                  <span>{m.author}</span> · <span title={m.timestamp}>{relativeTime(m.timestamp)}</span>
-                </div>
-                <div className="whitespace-pre-wrap text-[13.5px]">{m.body}</div>
-              </li>
-            ))}
-          </ol>
-          <ReplyBox
-            key={item.key}
-            status={thread.status}
-            body={reply}
-            onBody={onReplyText}
-            onReply={onReply}
-            onToggleStatus={() => onSetStatus(thread.status === 'open' ? 'resolved' : 'open')}
-          />
-        </>
       )}
       {confirming && (
         <DeleteDialog
@@ -355,6 +470,7 @@ export function CommentsSidebar({
   onSetStatus,
   onEdit,
   onDelete,
+  self,
   place,
   onStep,
 }: {
@@ -372,8 +488,13 @@ export function CommentsSidebar({
   onSubmitDraft?: (body: string) => void;
   onReply?: (key: string, body: string) => void;
   onSetStatus?: (key: string, status: 'open' | 'resolved') => void;
-  /** Replaces the text of the thread's first message. */
-  onEdit?: (key: string, body: string) => void;
+  /**
+   * Replaces the text of the thread's message `index` (the first is 0), unless that message no longer matches `was`,
+   * the message as it stood when its box opened.
+   */
+  onEdit?: (key: string, index: number, body: string, was: MessageSnapshot) => EditOutcome;
+  /** The signed-in account's name; a message by another author asks before its edit box opens. */
+  self?: string;
   /** Removes the thread; the sidebar has already confirmed. */
   onDelete?: (key: string) => void;
   /** Given with `onStep`, the head shows Previous and Next open comment and the place among the open comments. */
@@ -457,13 +578,14 @@ export function CommentsSidebar({
           <SingleThread
             key={selected.key}
             item={selected}
+            self={self}
             reply={replies[selected.key] ?? ''}
             onReplyText={(b) => setReply(selected.key, b)}
             onEditChanged={setEditChanged}
             onClose={onClose}
             onReply={(b) => onReply?.(selected.key, b)}
             onSetStatus={(st) => onSetStatus?.(selected.key, st)}
-            onEdit={(b) => onEdit?.(selected.key, b)}
+            onEdit={(i, b, was) => onEdit?.(selected.key, i, b, was) ?? 'failed'}
             onDelete={() => onDelete?.(selected.key)}
           />
         ) : (
