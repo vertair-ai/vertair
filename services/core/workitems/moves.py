@@ -214,9 +214,8 @@ MOVES = (
          "The person's answer does not settle the question, so the decision goes back to the one who asked."),
     Move('decision-put-again', (D,), OPEN, 'cancelled', VERTAIR,
          'The one who asked put the decision again, so the earlier one ends.'),
-    Move('decision-answered', (D,), ('needs-clarification',), 'ready', VERTAIR,
-         'The person\'s answer settles a decision that stood at "needs-clarification", '
-         'so the decision can be closed.'),
+    Move('decision-answered', (D,), OPEN, 'in-progress', VERTAIR,
+         "The person's answer settles the decision, and Vertair records the answer."),
     Move('correction-prepared', (P,), ('proposed',), 'ready', VERTAIR,
          'The check of the story on Beta failed, so Vertair prepared a task that corrects it.',
          ('blockers-done',)),

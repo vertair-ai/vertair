@@ -60,8 +60,8 @@ EVENT_TEXTS = {
         'The Quality Engineer checks the candidate. The check is a work item of its own.',
     'Production':
         'The approved release is merged and installed in production. This changes no status.',
-    'The answer and its record':
-        'The person answers. A task then writes the answer into the document that it belongs to.',
+    'The record of the answer':
+        'A task writes the answer into the document that it belongs to.',
 }
 
 # REQ-15: the rows that the text of an event lists.
@@ -200,11 +200,12 @@ PATHS = (
     Path('decision', 'Decision', 'decision',
          'The person marks it done, or Vertair closes it once the answer is recorded', steps=(
              Status(('ready',), True),
-             Event('The answer and its record'),
+             _moves('decision-answered'),
+             Status(('in-progress',)),
+             Event('The record of the answer'),
              _moves('decision-marked-done', 'decision-closed'),
              Status(('done',)),
-         ), exceptions=(Step('decision-sent-back'), Step('decision-put-again'),
-                        Step('decision-answered'))),
+         ), exceptions=(Step('decision-sent-back'), Step('decision-put-again'))),
 
     Path('approval', 'Approval', 'approval', 'The person approves it or sends it back', steps=(
         Status(('ready',), True, Gate(Step('approval-given'), Step('approval-sent-back'))),

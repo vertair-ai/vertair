@@ -88,10 +88,10 @@ EXPECTED_PATHS = [
         'check-run-again failed>ready']),
     ('decision', 'Decision', 'Decisions',
      'The person marks it done, or Vertair closes it once the answer is recorded', None, [
-         'ready (waits)', 'event: The answer and its record',
-         'decision-marked-done ready>done, decision-closed ready>done', 'done',
+         'ready (waits)', 'decision-answered ready>in-progress', 'in-progress', 'event: The record of the answer',
+         'decision-marked-done in-progress>done, decision-closed in-progress>done', 'done',
      ], ['decision-sent-back any open status>needs-clarification',
-         'decision-put-again any open status>cancelled', 'decision-answered needs-clarification>ready']),
+         'decision-put-again any open status>cancelled']),
     ('approval', 'Approval', 'Approvals', 'The person approves it or sends it back', None, [
         'ready (waits) gate: A person | approval-given ready>done | approval-sent-back ready>cancelled | '
         'Ends at cancelled. A new item starts at ready.',

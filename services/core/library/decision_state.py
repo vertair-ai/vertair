@@ -21,6 +21,12 @@ own status. A free comment would then count as an answer, so
 still has a ``proposed`` record task. That test reads the task's stored
 status, as the code it guards against does.
 
+A settling answer, an own answer or one that names an option without a
+mark, moves an open decision to ``in-progress`` in the comment's
+transaction (decision-status.md REQ-03, REQ-11,
+``store._send_back_on_answer``), so a decision at ``ready`` has no answer
+yet. Both closes, the stored record and "Mark done", work from there.
+
 A decision **went back** (decision-status.md REQ-07) when its baseline
 status is ``needs-clarification`` and none of its record tasks is
 ``proposed``: the answer settled nothing, so the decision is with the asker.
@@ -54,6 +60,10 @@ OPEN = 'open'
 CLOSED = 'closed'
 # decision-status.md REQ-07: the baseline of a decision that went back.
 SENT_BACK_STATUS = 'needs-clarification'
+# decision-status.md REQ-03, REQ-11: the status a settling answer moves an
+# open decision to, until its record is stored or it is marked done. A
+# decision at `ready` has no answer yet.
+ANSWERED_STATUS = 'in-progress'
 
 # Decision Card REQ-14: the fixed start of an own answer's comment. It keeps
 # an answer such as "2 containers at most" from being read as option 2.

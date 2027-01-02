@@ -86,7 +86,7 @@ EXPECTED = (
     ('decision-closed', 'D', ANY, (), 'done', VERTAIR, ('decision-can-close',), {}),
     ('decision-sent-back', 'D', OPEN, (), 'needs-clarification', VERTAIR, (), {}),
     ('decision-put-again', 'D', OPEN, (), 'cancelled', VERTAIR, (), {}),
-    ('decision-answered', 'D', ('needs-clarification',), (), 'ready', VERTAIR, (), {}),
+    ('decision-answered', 'D', OPEN, (), 'in-progress', VERTAIR, (), {}),
     ('correction-prepared', 'P', ('proposed',), (), 'ready', VERTAIR, ('blockers-done',), {}),
     ('check-prepared', 'S', ('proposed',), (), 'ready', VERTAIR, ('story-fields', 'blockers-done'), {}),
     ('check-finished', 'S', ANY, ('done',), 'done', VERTAIR,

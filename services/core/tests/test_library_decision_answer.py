@@ -532,19 +532,37 @@ def test_req03_a_comment_that_names_a_marked_option_sends_it_back(lib, text):
 
 
 @pytest.mark.parametrize('body', [{'option': 2}, {'own': '3 would be fine'}])
-def test_req03_a_settling_answer_leaves_the_decision_at_ready(lib, body):
+def test_req03_a_settling_answer_moves_the_decision_to_in_progress_in_the_same_request(lib, body):
     alice = person()
     decision, [task] = new_decision()
     with_marks(decision, [3, 4])
+    item = blocked_by(decision)
+    OutboxEvent.objects.all().delete()
+
     response = answer(alice, decision, body)
+
     assert response.status_code == 200, response.content
-    assert response.json()['status'] == 'ready'
-    assert status_rows(decision) == []
+    assert response.json()['status'] == 'in-progress'
+    assert status_of(decision) == 'in-progress'
+    assert status_rows(decision) == [('ready', 'in-progress', 'system:answer')]
+    assert [event['origin'] for event in status_events(decision)] == ['rollup']
+    assert status_of(task) == 'ready'
+    assert status_of(item) == 'waiting-on-dependency'
+
+
+@pytest.mark.parametrize('text', ['30', 'Own answer: 3'])
+def test_req03_a_comment_that_names_an_option_without_a_mark_or_is_an_own_answer_settles(lib, text):
+    person()
+    decision, [task] = new_decision()
+    with_marks(decision, [3, 4])
+    store.append_comment(decision, 'alice', text)
+    assert status_of(decision) == 'in-progress'
+    assert status_rows(decision) == [('ready', 'in-progress', 'system:answer')]
     assert status_of(task) == 'ready'
 
 
-@pytest.mark.parametrize('text', ['30', '3x', '3.5', '3,5', 'Need more info', 'Own answer: 3', ''])
-def test_req03_a_text_that_names_no_marked_option_changes_no_status(lib, text):
+@pytest.mark.parametrize('text', ['3x', '3.5', '3,5', 'Need more info', ''])
+def test_req03_a_text_that_names_no_option_changes_no_status(lib, text):
     person()
     decision, [task] = new_decision()
     with_marks(decision, [3, 4])
@@ -557,7 +575,7 @@ def test_req03_a_decision_without_marks_is_not_sent_back(lib):
     alice = person()
     decision, [task] = new_decision()
     assert answer(alice, decision, {'option': 3}).status_code == 200
-    assert status_rows(decision) == []
+    assert status_rows(decision) == [('ready', 'in-progress', 'system:answer')]
     assert status_of(task) == 'ready'
 
 
@@ -588,8 +606,8 @@ def test_req03_only_the_comment_that_takes_the_answer_moves_the_decision(lib):
     store.append_comment(decision, 'alice', '2')
     store.append_comment(decision, 'alice', '3')
     store.append_comment(decision, 'bob', '3')
-    assert status_rows(decision) == []
-    assert status_of(decision) == 'ready'
+    assert status_rows(decision) == [('ready', 'in-progress', 'system:answer')]
+    assert status_of(decision) == 'in-progress'
 
 
 def test_req03_a_comment_by_someone_else_moves_nothing(lib):
@@ -601,7 +619,7 @@ def test_req03_a_comment_by_someone_else_moves_nothing(lib):
     assert status_of(task) == 'proposed'
 
 
-def test_req03_a_decision_set_to_needs_clarification_by_hand_and_answered_settling_is_at_ready(lib):
+def test_req03_a_decision_set_to_needs_clarification_by_hand_and_answered_settling_is_in_progress(lib):
     alice = person()
     decision, [task] = new_decision()
     with_marks(decision, [3, 4])
@@ -612,8 +630,8 @@ def test_req03_a_decision_set_to_needs_clarification_by_hand_and_answered_settli
     response = answer(alice, decision, {'option': 2})
 
     assert response.status_code == 200, response.content
-    assert response.json()['status'] == 'ready'
-    assert status_rows(decision)[-1] == ('needs-clarification', 'ready', 'system:answer')
+    assert response.json()['status'] == 'in-progress'
+    assert status_rows(decision)[-1] == ('needs-clarification', 'in-progress', 'system:answer')
     assert [event['origin'] for event in status_events(decision)] == ['rollup']
     assert status_of(item) == 'waiting-on-dependency'
     store.transition_status(decision, 'done', actor='tester', origin=write_gate.Origins.ADMIN_UI)
@@ -629,6 +647,37 @@ def test_req03_a_marked_answer_leaves_a_decision_at_needs_clarification_as_it_is
     assert answer(alice, decision, {'option': 3}).status_code == 200
     assert status_rows(decision) == before
     assert status_of(decision) == 'needs-clarification'
+
+
+def test_req03_a_decision_at_in_progress_gets_no_second_status_row(lib):
+    alice = person()
+    decision, [task] = new_decision()
+    set_status(decision, 'in-progress')
+    before = status_rows(decision)
+    response = answer(alice, decision, {'own': '3 would be fine'})
+    assert response.status_code == 200, response.content
+    assert response.json()['status'] == 'in-progress'
+    assert status_rows(decision) == before
+    assert status_of(task) == 'ready'
+
+
+def test_req03_a_marked_option_after_a_settling_answer_moves_the_decision_to_needs_clarification(lib):
+    """A record task linked after the settling answer takes the next answer
+    of the assignee, which names a marked option."""
+    alice = person()
+    decision, _ = new_decision()
+    with_marks(decision, [3, 4])
+    assert answer(alice, decision, {'option': 2}).status_code == 200
+    assert status_of(decision) == 'in-progress'
+    later = new_item(assigneeAgentId='backend-agent')
+    store.create_link(later, decision, 'records', actor='tester')
+
+    store.append_comment(decision, 'alice', '3')
+
+    assert status_of(decision) == 'needs-clarification'
+    assert status_rows(decision) == [('ready', 'in-progress', 'system:answer'),
+                                     ('in-progress', 'needs-clarification', 'system:answer')]
+    assert status_of(later) == 'ready'
 
 
 def test_req03_an_error_after_the_comment_leaves_no_comment_and_no_status_change(lib, monkeypatch):

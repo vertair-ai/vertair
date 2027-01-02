@@ -523,16 +523,16 @@ def test_req08_decision_answered_the_answer_stays_and_the_decision_keeps_its_sta
     decision, _ = new_decision()
     with_marks(decision, [3, 4])
     WorkItem.objects.filter(pk=decision).update(status='needs-clarification')
-    without_vertair_rows_for(monkeypatch, 'decision-answered', 'decision', 'needs-clarification', 'ready')
+    without_vertair_rows_for(monkeypatch, 'decision-answered', 'decision', 'needs-clarification', 'in-progress')
 
     response = answer(alice, decision, {'option': 2})
 
     assert response.status_code == 200, response.content
     assert status_of(decision) == 'needs-clarification'
-    _assert_one_refusal(decision, 'a decision', 'needs-clarification', 'ready')
+    _assert_one_refusal(decision, 'a decision', 'needs-clarification', 'in-progress')
 
     answer(alice, decision, {'option': 2})
-    _assert_one_refusal(decision, 'a decision', 'needs-clarification', 'ready')
+    _assert_one_refusal(decision, 'a decision', 'needs-clarification', 'in-progress')
 
 
 def test_req08_a_passing_pass_fails_as_one_act_when_vertair_cannot_end_a_task(audit_env, monkeypatch):
