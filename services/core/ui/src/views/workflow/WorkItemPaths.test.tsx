@@ -764,9 +764,9 @@ describe('the gates of "Build and release" (R19 to R23)', () => {
     const approval = pathOf('approval');
     const a = gatesOf(approval)[0];
     expect(a.gate.words).toBe('Ends at cancelled. A new item starts at ready.');
-    // The new item starts at the gate's own status, so the one part has both ends.
+    // The new item starts at the gate's own status: the line runs from the gate to the row of that status.
     expect(a.at).toBe(0);
-    expect(loopParts(approval)).toEqual(['0:both:ready->ready:whole']);
+    expect(loopParts(approval)).toEqual(['0:step:ready->ready:end', '0:gate:ready->ready:start']);
     expect(document.querySelector('[data-path-detail="approval"] [data-field="ends-at"]')).toHaveTextContent('cancelled');
   });
 

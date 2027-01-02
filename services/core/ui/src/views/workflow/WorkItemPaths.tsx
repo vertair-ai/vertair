@@ -196,11 +196,11 @@ function GateBlock({ gate, rows, detailId, sel, selKey }: { gate: StatusGate; ro
   );
 }
 
-type LoopPart = { id: string; part: 'start' | 'middle' | 'end' | 'whole'; lane: number };
+type LoopPart = { id: string; part: 'start' | 'middle' | 'end'; lane: number };
 
 /**
  * The parts of the lines of the failures of a path's gates (R21), by the place beside which each stands: `<i>:top` is
- * the row of step i, `<i>:gate` the row of its gate, and `<i>:span` both rows of a gated step at once. A line runs from
+ * the row of step i, and `<i>:gate` the row of its gate. A line runs from
  * its gate back to the first step that holds the status where the work goes on; a gate whose status no step before it
  * holds draws no line, and its words still say where a failure leads.
  */
@@ -216,7 +216,8 @@ function loopsOf(path: WorkItemPath): { parts: Map<string, LoopPart[]>; lanes: n
     const loop = { id: `${gate.fail.from}->${gate.returns_to}`, lane: lanes };
     lanes += 1;
     if (target === at) {
-      add(`${at}:span`, { ...loop, part: 'whole' });
+      add(`${at}:top`, { ...loop, part: 'end' });
+      add(`${at}:gate`, { ...loop, part: 'start' });
       return;
     }
     add(`${target}:top`, { ...loop, part: 'end' });
@@ -235,7 +236,7 @@ function loopsOf(path: WorkItemPath): { parts: Map<string, LoopPart[]>; lanes: n
 const LANE = 0.75;
 
 /** The place at the side of the list beside one row, which holds the parts of the lines that pass it. */
-function Gutter({ parts, row, beside }: { parts: LoopPart[] | undefined; row: string; beside: 'step' | 'gate' | 'both' }) {
+function Gutter({ parts, row, beside }: { parts: LoopPart[] | undefined; row: string; beside: 'step' | 'gate' }) {
   return (
     <div data-gutter={beside} aria-hidden="true" className="relative" style={{ gridColumn: '1', gridRow: row }}>
       {(parts ?? []).map((p) => (
@@ -278,7 +279,6 @@ function PathDetail({ path, rows, sel }: { path: WorkItemPath; rows: Map<string,
                   <div className={cell} style={side ? { gridColumn: '2', gridRow: '2' } : undefined}>
                     <GateBlock gate={gate} rows={rows} detailId={`gate-${path.id}-step-${i}`} sel={sel} selKey={`gate-${i}`} />
                   </div>
-                  {side && parts.has(`${i}:span`) && <Gutter parts={parts.get(`${i}:span`)} row="1 / span 2" beside="both" />}
                 </>
               )}
             </li>
