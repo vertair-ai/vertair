@@ -218,7 +218,7 @@ Open <http://127.0.0.1:9100/>, Vertair's interface. Without a session it shows o
 
 Every person needs a second factor, so the first login leads to enrolment: Core asks you to confirm your password once more, then shows a secret and a QR code. Add the secret to an authenticator app on your phone, type the six-digit code the app shows, and save the recovery codes Core then displays. Each recovery code works once. From then on a login takes the password and a current code, and until you have enrolled the interface stays closed to you. "Accounts" below covers further people and what to do when you are locked out.
 
-Open the **Tasks** view and click **New work item**, beside **New PRD**. The form **New work item** opens. Fill in these fields:
+Open the **Tasks** view and click **New work item**, beside **New release**. The form **New work item** opens. Fill in these fields:
 
 | Field | What you choose or write |
 |---|---|
@@ -936,11 +936,57 @@ overrides the check.
 
 ---
 
-## The Workflow page
+## Statuses and the lifecycle
 
-Click **Workflow** in the menu. The page has two tabs, **Statuses** and **Lifecycle**. The **Statuses** tab shows the statuses of the project that you choose. Its sentence "The Lifecycle tab shows how items move from one status to the next." links to the **Lifecycle** tab with the same project.
+A project's statuses stand on the **Tasks** view. The lifecycle stands in the **Ontology** view, under its tab **Lifecycle**. The menu has no **Workflow** page.
+
+The old addresses of the Workflow page still open the new places, so a saved link still works:
+
+| Old address | Opens |
+|---|---|
+| `#/workflow`, `#/workflow?tab=statuses` | The **Tasks** view, with the same project |
+| `#/workflow?tab=lifecycle` | The **Lifecycle** tab of the **Ontology** view, whose own address is `#/graph?tab=lifecycle` |
+
+The **Back** button then works as if you had opened the new address directly.
+
+### The status strip
+
+The strip **Status** stands above the board of the **Tasks** view. It has one button for each status, in the order of the columns:
+
+- First the ten built-in statuses, from `proposed` to `failed`. Then the project's own statuses.
+- Each button shows the status's number of cards under the filters that are set.
+- An own status says which built-in status it refines, such as "refines in-review". It shows even when it has no items.
+
+All statuses are on when the page opens. A tick marks a status whose column shows. A hidden one has an empty circle and its name struck out.
+
+- Click a status that is on to hide its column. Click it again to show the column.
+- The choice stands in the page's address, so a saved link keeps it.
+- While the **Parked** filter is on, every status shows. The buttons cannot be pressed, and the strip says "Parked shows every status."
+
+### Editing the project's own statuses
+
+Click **Edit statuses**, beside the strip. The modal **Statuses of `<project>`** opens, with the editor of the project's own statuses. Add, change and remove a status there. Core refuses a change that it cannot make, and the editor shows its reason.
+
+The editor's sentence "The Lifecycle tab shows how items move from one status to the next." links to the **Lifecycle** tab of the **Ontology** view.
+
+The button needs one chosen project. When the project's own statuses cannot be read, the page says "The project's own statuses could not be read:" with the reason. The button still opens the editor.
+
+### The filters of Tasks
+
+The filters stand behind the button **Filters**, with a filter icon, beside the title **Tasks**. The modal **Filters** is closed when the page opens. Click the button to open it. It holds:
+
+- **Project**. A change of project clears **Type**, **PRD** and **Feature**.
+- **Type**, **PRD** and **Feature**.
+- **Assigned to me**.
+- **Parked**, with the project's number of parked items, such as "Parked (3)".
+
+Beside the button stand the chosen project, such as "Project: vertair", and, while the modal is closed, each filter that is set, in words, such as "Type: story". Each has a button that removes it. **Clear filters** removes them all; the project and the status strip stay as they are.
+
+The button shows how many filters are set. A screen reader names it "Filters", or "Filters, 2 set" when two are set. The project and the statuses do not count.
 
 ### What the Lifecycle tab shows
+
+Open the **Ontology** view and click the tab **Lifecycle**, beside **Look up**.
 
 The tab is read-only. It has two parts, one below the other:
 
@@ -967,6 +1013,38 @@ Below the paths stand two more parts:
 - **What can happen on the way**: five groups that can interrupt a story, a part of a story, a task or a bug: **Waiting for another item**, **A question to a person**, **A usage limit**, **A failure** and **A cancellation**. Each group lists its moves and, under **The way back**, how the work goes on. A release and a decision can also wait for another item.
 - **All moves**: closed at first. Click it to list the full sentence of every move, grouped by the kind of item. It also lists the moves that no path shows.
 
+### Where a person approves
+
+Seven places in the lifecycle wait for a person to accept or refuse a result. Each one stands in a box with the mark **Human Approval**. Click the box to open its text:
+
+- **Who decides**.
+- **How it is passed**.
+- **How it is failed**, and **Where a failure leads**, for each way that it is failed.
+
+Below the box stand the words of each failure, such as "Returns to in-progress.", whether the box is open or closed. A line at the side of the drawing leads from the box back to the step or status where the work goes on.
+
+**Define** has three of them. Each stands below its step, with its name, and a person decides each one:
+
+| Step | Name | How it is passed | How it is failed | Where a failure leads |
+|---|---|---|---|---|
+| 2, Draft the PRD | PRD approval | The person explicitly approves the document. | The document is revised until approval-blocking questions are resolved. | Returns to Draft the PRD. |
+| 4, Draft feature docs | Approval of the feature documents | Every feature included in the build is approved. | Blocking questions stay open, or the features do not fit together. | Returns to Draft feature docs. |
+| | | | The PRD has a gap. | Returns to Draft the PRD. |
+| 7, Draft the build brief | Approval of the build brief | The human approves the build brief before any build agents launch. | The person does not approve it. | Returns to Draft the build brief. |
+| | | | The PRD proves wrong. The audit runs again after its correction. | Returns to Draft the PRD. |
+| | | | A feature document proves wrong. The audit runs again after its correction. | Returns to Draft feature docs. |
+
+**Build and release** has four of them. Each stands below its status on its path, and a person decides each one. The texts name the move, as a move's button does:
+
+| Path | Below the status | How it is passed | How it is failed | Where a failure leads |
+|---|---|---|---|---|
+| **Story** | `in-review` | From in-review to done. A person accepts every criterion of the story. | From in-review to in-progress. A person rejects a criterion, and the story goes back to work. | Returns to in-progress. |
+| **Task or bug** | `in-review` | From in-review to done. A person can set any status of a task or a bug by hand. | From in-review to in-progress. A person can set any status of a task or a bug by hand. | Returns to in-progress. |
+| **Release** | `in-review` | From in-review to done. A person approves the release candidate. | From in-review to cancelled. A person cancels the release before it is merged. | Ends at cancelled. A new item starts at proposed. |
+| **Approval** | `ready` | From ready to done. The person approves the document. | From ready to cancelled. The person sends the document back. | Ends at cancelled. A new item starts at ready. |
+
+When a failure ends the item, the status `cancelled` stands beside the box, and the line leads from there to the first status of a new item.
+
 ### Reading a path
 
 Click the name of a path to open it, and again to close it. A path reads from top to bottom:
@@ -975,7 +1053,8 @@ Click the name of a path to open it, and again to close it. A path reads from to
 - The **moves** between two statuses stand beside a line. Each reads "From `<status>` to `<status>`", with the sentence that says what causes it below.
 - An **Event** is a box with a dashed edge and the mark **Event**, such as **Development** or **Beta**. It is something that happens between two statuses, not a move. Some events change no status, such as **The merge**.
 - **Waits for a person** on a status means that the item stays at that status until a person acts. On a group of **What can happen on the way**, it means that the way back needs a person.
-- Below the steps, a path can list its exceptions: the moves and events off its main line, such as a story that a person rejects.
+- A box with the mark **Human Approval** below a status is a place where a person approves; see [Where a person approves](#where-a-person-approves).
+- Below the steps, a path can list its exceptions: the moves and events off its main line, such as a correction that Vertair prepares. A move that fails a gate, such as a story that a person rejects, stands at its gate and not among the exceptions.
 
 Click a move to open its text directly below it:
 
@@ -1304,7 +1383,7 @@ In every other case Core creates no task. It also creates none:
 ## Answering decisions
 
 A decision is a question that an agent or a manager puts to a person, with numbered options.
-A decision is a work item of its own type, `decision`. The **Type** filter of the **Tasks** view finds decisions by that type. Vertair starts no agent for a decision, and the modal offers no agent for it. The task that carries the answer on to an agent stays a `task`.
+A decision is a work item of its own type, `decision`. The **Type** filter of the **Tasks** view, behind its button **Filters**, finds decisions by that type. Vertair starts no agent for a decision, and the modal offers no agent for it. The task that carries the answer on to an agent stays a `task`.
 The **Decisions** view, in the header beside **Tasks**, lists the open decisions. Open one to see its card.
 
 Each decision has a number, shown on its card as **Decision 7**, for example.
@@ -1385,7 +1464,7 @@ If Core refuses the close, its reason shows beside the button.
 
 An approval asks one person to approve one version of one document in the library. A session or a PM Agent asks for it and names the person. The approval is a work item of the type `approval`.
 
-The **Type** filter of the **Tasks** view finds your approvals. The **Decisions** list shows no approval. Click an approval to open it in its modal.
+The **Type** filter of the **Tasks** view, behind its button **Filters**, finds your approvals. The **Decisions** list shows no approval. Click an approval to open it in its modal.
 
 ### What the card shows
 
@@ -1448,8 +1527,8 @@ You can ask the PM Drafting Agent to write a new PRD.
 
 ### Where the form opens
 
-Open a project's **Tasks** view and click **New PRD**. The form **New PRD** opens with that project chosen.
-The button shows even when the project has no work items yet.
+Open the **Features** view and click **New PRD**, beside its title. The form **New PRD** opens with the project of the view chosen.
+The button shows even when the project has no features yet, while the view loads and after a failed read. The **Tasks** view has no **New PRD**.
 
 ### The form
 
