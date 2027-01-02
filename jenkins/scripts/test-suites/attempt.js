@@ -35,8 +35,8 @@ const CAUSE = {
 
 const realClock = {
   now: () => Date.now(),
-  // Unreferenced, so that a pending check of the limit keeps no process alive.
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms).unref()),
+  // Never unreferenced: while the runner waits for a service, this timer is all that keeps the process alive.
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 };
 
 // How often the suite's own limit is checked while it runs (REQ-09), and the
