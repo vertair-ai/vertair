@@ -163,3 +163,65 @@ test('engine-disk.sh makes a disk of the size the setting names, and refuses one
     assert.equal(b.calls, '', `${bad}: nothing is made`);
   }
 });
+
+const REPO = path.join(__dirname, '..', '..');
+const START = path.join(REPO, 'scripts', 'start-test-engine.sh');
+
+// Runs scripts/start-test-engine.sh with a stand-in for docker and a folder in
+// the place of /sys/block. `busy` loop devices have a backing file, and
+// `named` ones stand in a project's compose file.
+function start({ env = '', busy = [], named = [], dockerExit = 0 } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-engine-'));
+  const made = (...p) => { const d = path.join(dir, ...p); fs.mkdirSync(d, { recursive: true }); return d; };
+  for (let n = 0; n < 8; n += 1) {
+    made('block', `loop${n}`);
+    if (busy.includes(n)) fs.writeFileSync(path.join(made('block', `loop${n}`, 'loop'), 'backing_file'), 'x');
+  }
+  for (const n of named) fs.writeFileSync(path.join(made('projects', `p${n}`), 'docker-compose.yml'), `devices: ["/dev/loop${n}"]\n`);
+  const bin = made('bin');
+  fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh\necho "$@ loop=$TEST_ENGINE_LOOP_DEVICE" >> "${dir}/calls"\nexit ${dockerExit}\n`, { mode: 0o755 });
+  const hqEnv = path.join(dir, '.env');
+  fs.writeFileSync(hqEnv, env);
+  const { TEST_ENGINE_LOOP_DEVICE: _unset, ...rest } = process.env;
+  const r = spawnSync('bash', [START], {
+    encoding: 'utf8',
+    env: { ...rest, PATH: `${bin}:${process.env.PATH}`, HQ_ENV: hqEnv, PROJECTS_DIR: path.join(dir, 'projects'), VERTAIR_SYS_BLOCK_DIR: path.join(dir, 'block') },
+  });
+  const calls = fs.existsSync(path.join(dir, 'calls')) ? fs.readFileSync(path.join(dir, 'calls'), 'utf8') : '';
+  const out = { ...r, calls, env: fs.readFileSync(hqEnv, 'utf8') };
+  fs.rmSync(dir, { recursive: true, force: true });
+  return out;
+}
+
+test('the starter picks a loop device that nothing uses and no project names, keeps it in .env and starts the engine', () => {
+  const r = start({ env: 'A=1\n', busy: [0], named: [1] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.env, /^A=1\n\nTEST_ENGINE_LOOP_DEVICE=\/dev\/loop2\n$/);
+  assert.match(r.calls, /jenkins\/docker-compose\.yml up -d --build test-engine loop=\/dev\/loop2\n$/);
+});
+
+test('the starter keeps a device that .env already names', () => {
+  const r = start({ env: 'TEST_ENGINE_LOOP_DEVICE=/dev/loop5\n' });
+  assert.equal(r.env, 'TEST_ENGINE_LOOP_DEVICE=/dev/loop5\n');
+  assert.match(r.calls, /loop=\/dev\/loop5\n$/);
+});
+
+test('an engine that does not start, and a host without a free loop device, only warn', () => {
+  const failed = start({ dockerExit: 1 });
+  assert.equal(failed.status, 0);
+  assert.match(failed.stderr, /did not start/);
+  const none = start({ busy: [0, 1, 2, 3, 4, 5, 6, 7] });
+  assert.equal(none.status, 0);
+  assert.match(none.stderr, /no free loop device/);
+  assert.equal(none.calls, '');
+});
+
+test('both scripts that start Jenkins start it alone, and the engine after it', () => {
+  for (const name of ['init-jenkins.sh', 'setup-beta-vm.sh']) {
+    const text = fs.readFileSync(path.join(REPO, 'scripts', name), 'utf8');
+    const ups = text.split('\n').filter((l) => /docker-compose\.yml" (up|build)\b/.test(l));
+    assert.ok(ups.length > 0);
+    for (const l of ups) assert.match(l, / jenkins\)?$/, `${name}: ${l}`);
+    assert.ok(text.indexOf('start-test-engine.sh"') > text.lastIndexOf(ups.at(-1)), name);
+  }
+});

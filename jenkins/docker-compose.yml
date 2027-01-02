@@ -86,9 +86,9 @@ services:
   test-engine-disk:
     # Attaches the disk file of the pipeline's test engine and ends, at each
     # `docker compose up`, as a project's engine-disk does (Docker
-    # Templates/docker-compose.template). scripts/setup-beta-vm.sh sets
+    # Templates/docker-compose.template). scripts/start-test-engine.sh sets
     # TEST_ENGINE_LOOP_DEVICE to a loop device that no project names. After a
-    # restart of the host, run `docker compose up -d` here again: until then
+    # restart of the host, run scripts/start-test-engine.sh again: until then
     # the engine does not start. The disk is TEST_ENGINE_DISK_BYTES large when
     # the file is first made; an existing file keeps its size.
     build: { context: "../Docker Templates", dockerfile: Dockerfile-engine }

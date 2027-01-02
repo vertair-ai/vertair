@@ -122,7 +122,7 @@ export GITHUB_TOKEN JENKINS_ADMIN_PASSWORD JENKINS_URL
 
 # ── Build ─────────────────────────────────────────────────────────────────────
 step "Building Jenkins image (plugins install during build — takes a few minutes)..."
-docker compose -f "$JENKINS_DIR/docker-compose.yml" build
+docker compose -f "$JENKINS_DIR/docker-compose.yml" build jenkins
 ok "Image built."
 
 # ── Start ─────────────────────────────────────────────────────────────────────
@@ -134,8 +134,11 @@ if docker ps -a --format '{{.Names}}' | grep -q '^vertair-jenkins$'; then
   docker rm -f vertair-jenkins
 fi
 
-docker compose -f "$JENKINS_DIR/docker-compose.yml" up -d
+docker compose -f "$JENKINS_DIR/docker-compose.yml" up -d jenkins
 ok "Container started."
+
+# The container engine for declared test suites. Jenkins does not depend on it.
+HQ_ENV="$HQ_ENV" "$SCRIPT_DIR/start-test-engine.sh"
 
 # ── Wait for Jenkins ──────────────────────────────────────────────────────────
 step "Waiting for Jenkins to become ready (this takes ~60s on first boot)..."

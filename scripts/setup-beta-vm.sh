@@ -47,11 +47,8 @@
 #      the `deploy-ssh-key` credential ("SSH Username with private key"),
 #      then recreates the Jenkins container if it is running, so the
 #      credential exists without a manual Jenkins UI step
-#   8. Before that recreation, picks a free loop device for the disk of the
-#      pipeline's test engine (jenkins/docker-compose.yml's test-engine-disk,
-#      Pipeline Test Suites REQ-06), the way scripts/init-project.sh picks
-#      one for a project's engine, and sets TEST_ENGINE_LOOP_DEVICE in the
-#      .env file. A device already set there is kept.
+#   8. After that recreation, starts the pipeline's test engine with
+#      scripts/start-test-engine.sh. Jenkins does not depend on it.
 #
 # What this script deliberately does NOT do (still separate steps):
 #   - The read-only GitHub deploy key (beta-vm/README.md step 3) is
@@ -309,37 +306,11 @@ set_env_var DEPLOY_SSH_KEY_FILE "$DEPLOY_KEY"
 set_env_var DEPLOY_KNOWN_HOSTS_FILE "$DEPLOY_KNOWN_HOSTS"
 echo "  DEPLOY_SSH_KEY_FILE and DEPLOY_KNOWN_HOSTS_FILE set in $HQ_ENV"
 
-# --- Step 8: The loop device of the pipeline's test engine ---
-# The number of a loop device that nothing uses and no project's compose file
-# names, as scripts/init-project.sh's engine_free_loop finds one. It searches
-# upward from 0, while project setup searches downward from 7, so the two
-# rarely want the same device.
-PROJECTS_DIR="${PROJECTS_DIR:-$REPO_ROOT/projects}"
-test_engine_free_loop() {
-  local blocks="${VERTAIR_SYS_BLOCK_DIR:-/sys/block}" most n
-  most="$(cat /sys/module/loop/parameters/max_loop 2>/dev/null || echo 8)"
-  (( most >= 8 )) || most=8
-  for n in $(seq 0 $((most - 1))); do
-    [[ -d "$blocks/loop$n" && ! -e "$blocks/loop$n/loop/backing_file" ]] || continue
-    if ! grep -Eqs "/dev/loop$n([^0-9]|\$)" "$PROJECTS_DIR"/*/docker-compose.yml; then echo "$n"; return 0; fi
-  done
-  return 1
-}
-if [[ -n "${TEST_ENGINE_LOOP_DEVICE:-}" ]]; then
-  echo "  The test engine's disk keeps $TEST_ENGINE_LOOP_DEVICE (TEST_ENGINE_LOOP_DEVICE in $HQ_ENV)."
-elif TEST_ENGINE_LOOP="$(test_engine_free_loop)"; then
-  set_env_var TEST_ENGINE_LOOP_DEVICE "/dev/loop$TEST_ENGINE_LOOP"
-  echo "  TEST_ENGINE_LOOP_DEVICE=/dev/loop$TEST_ENGINE_LOOP set in $HQ_ENV, for the disk of the pipeline's test engine."
-else
-  echo "  ** This host has no free loop device for the disk of the pipeline's test engine, so vertair-test-engine" >&2
-  echo "     does not start and a declared test run ends as an infrastructure failure. Load the module, now and at" >&2
-  echo "     each start, or raise its max_loop option, then run this script again:" >&2
-  echo "       sudo modprobe loop && echo loop | sudo tee /etc/modules-load.d/loop.conf" >&2
-fi
 if [[ "$(docker inspect -f '{{.State.Running}}' vertair-jenkins 2>/dev/null || true)" == "true" ]]; then
   (set -o allexport; source "$HQ_ENV"; set +o allexport
-   docker compose -f "$REPO_ROOT/jenkins/docker-compose.yml" up -d --force-recreate)
+   docker compose -f "$REPO_ROOT/jenkins/docker-compose.yml" up -d --force-recreate jenkins)
   echo "  Jenkins recreated; it now holds the deploy-ssh-key credential."
+  HQ_ENV="$HQ_ENV" "$REPO_ROOT/scripts/start-test-engine.sh"
 else
   echo "  Jenkins is not running; scripts/init-jenkins.sh creates the deploy-ssh-key credential when it starts it."
 fi
