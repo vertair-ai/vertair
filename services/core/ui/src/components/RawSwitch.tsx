@@ -11,6 +11,8 @@ export function RawSwitch({ raw, onChange }: { raw: boolean; onChange: (raw: boo
         aria-checked={raw}
         aria-label="Raw Markdown"
         title="Toggle raw markdown"
+        // The focus stays in a table cell, so that Raw opens at the cell's source.
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => onChange(!raw)}
         className={`relative h-5 w-9 shrink-0 cursor-pointer rounded-full border-none p-0 transition-colors duration-[120ms] ease-in-out ${raw ? 'bg-border' : 'bg-primary'}`}
       >

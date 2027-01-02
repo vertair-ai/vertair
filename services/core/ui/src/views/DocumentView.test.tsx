@@ -941,14 +941,22 @@ describe('the facts in Vertair and the open approval requests (Facts about a Doc
     [REF]: { bytes: enc('Body\n'), id: 'd1', status: status(s) },
     [OTHER]: { bytes: enc('Other\n'), id: 'd2', status: status({ id: 'd2' }) },
   });
+  /** Core sends both facts, here without a value. */
+  const NO_FACTS = { documentIdentifier: null, targetVersion: null };
   const panel = () => screen.getByRole('region', { name: 'Facts in Vertair' });
   const notice = () => screen.queryByRole('region', { name: 'Open approval requests' });
   const statusReads = (api: { requests: { method: string; path: string }[] }) => api.requests.filter((r) => r.method === 'GET' && r.path === '/api/documents/d1/status').length;
   const WAITING = 'An approval of this document is waiting for anna. A change makes the request unusable.';
   const CHANGED = 'This document changed after the approval was requested. A new approval request is needed.';
 
+  test('a Core that sends no facts gets no form for them', async () => {
+    await openDocument('', { files: registered() });
+    expect(within(panel()).getByRole('button', { name: 'Set status' })).toBeInTheDocument();
+    expect(within(panel()).queryByRole('button', { name: 'Edit facts' })).toBeNull();
+  });
+
   test('a saved fact appears without a second open', async () => {
-    const { user, api } = await openDocument('', { files: registered() });
+    const { user, api } = await openDocument('', { files: registered(NO_FACTS) });
     const reads = statusReads(api);
     await user.click(within(panel()).getByRole('button', { name: 'Edit facts' }));
     await user.type(within(panel()).getByLabelText('Target version'), 'v11.1');
@@ -964,7 +972,7 @@ describe('the facts in Vertair and the open approval requests (Facts about a Doc
 
   test("a refusal keeps the typed value and shows Core's text in the form", async () => {
     const { user } = await openDocument('', {
-      files: registered(),
+      files: registered(NO_FACTS),
       factsRefusal: () => ({ status: 409, error: 'DOCUMENT_ID_IN_USE', message: 'Another document has the Document ID FEATURE-SAMPLE.' }),
     });
     await user.click(within(panel()).getByRole('button', { name: 'Edit facts' }));
@@ -1022,7 +1030,7 @@ describe('the facts in Vertair and the open approval requests (Facts about a Doc
   });
 
   test('with the facts form open and a value typed, a save of the text keeps the form and the value, and the notice stays during the read', async () => {
-    const { user, api, save } = await openDocument('', { files: registered({ openApprovals: [{ workItem: 'w1', assignee: 'anna', changed: false }] }) });
+    const { user, api, save } = await openDocument('', { files: registered({ ...NO_FACTS, openApprovals: [{ workItem: 'w1', assignee: 'anna', changed: false }] }) });
     await user.click(within(panel()).getByRole('button', { name: 'Edit facts' }));
     await user.type(within(panel()).getByLabelText('Target version'), 'v12');
     let release: () => void = () => undefined;
@@ -1032,7 +1040,7 @@ describe('the facts in Vertair and the open approval requests (Facts about a Doc
       if (req.method !== 'GET' || req.path !== '/api/documents/d1/status') return undefined;
       reading = true;
       await held;
-      return { status: 200, body: status({ openApprovals: [{ workItem: 'w1', assignee: 'anna', changed: true }] }) };
+      return { status: 200, body: status({ ...NO_FACTS, openApprovals: [{ workItem: 'w1', assignee: 'anna', changed: true }] }) };
     });
     caretAt('Body');
     typeText('!');
