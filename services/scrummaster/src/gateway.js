@@ -1744,6 +1744,10 @@ async function handleCreatePersonTask(data, { workItemId, project, pmActor, ctx 
   if (data.settlesNothing !== undefined && !isSettlesNothingList(data.settlesNothing)) {
     missing.push('a settlesNothing list of 1 to 20 different whole numbers above zero');
   }
+  if (data.personTaskId !== undefined && data.personTaskId !== null
+    && !(typeof data.personTaskId === 'string' && SUBTASK_ID.test(data.personTaskId))) {
+    missing.push('a personTaskId that is a UUID (present, but not a UUID)');
+  }
   if (missing.length > 0) {
     await reportMissingFields(workItemId, 'create_person_task', missing, [], ctx);
     return null;
@@ -1752,9 +1756,12 @@ async function handleCreatePersonTask(data, { workItemId, project, pmActor, ctx 
   const client = redis.getClient();
   const ids = await mintIdsOnce(client, 'pm-create-person-task', ctx.messageId,
     withRecordTask ? ['personTaskId', 'recordTaskId'] : ['personTaskId']);
+  // The id the tool gives, as `create_subtask` does, so the tool can read the
+  // task back; a redelivery carries the same id. Without it, the minted one.
+  const personTaskId = data.personTaskId || ids.personTaskId;
 
   const personTask = {
-    id: ids.personTaskId,
+    id: personTaskId,
     project,
     type: 'task',
     parentId: data.parentId,
@@ -1789,7 +1796,7 @@ async function handleCreatePersonTask(data, { workItemId, project, pmActor, ctx 
       command: 'createLink',
       actor: pmActor,
       fromWorkItemId: ids.recordTaskId,
-      toWorkItemId: ids.personTaskId,
+      toWorkItemId: personTaskId,
       linkType: 'records',
     }, { dedupeKey: `${ctx.messageId}:records-link` });
     // Decisions in the UI REQ-03: the open decision relates to the step item
@@ -1798,18 +1805,18 @@ async function handleCreatePersonTask(data, { workItemId, project, pmActor, ctx 
     await canonicalWorkItems.publishCommand(ctx.projectName, {
       command: 'createLink',
       actor: pmActor,
-      fromWorkItemId: ids.personTaskId,
+      fromWorkItemId: personTaskId,
       toWorkItemId: data.parentId,
       linkType: 'relates-to',
     }, { dedupeKey: `${ctx.messageId}:affects-link` });
   }
   console.log(
-    `[gateway] create_person_task from ${workItemId}: ${ids.personTaskId} for "${data.assigneeUser}"` +
+    `[gateway] create_person_task from ${workItemId}: ${personTaskId} for "${data.assigneeUser}"` +
     (withRecordTask
       ? `, record task ${ids.recordTaskId} linked to it by "records", related to ${data.parentId} by "relates-to"`
       : '')
   );
-  return ids;
+  return { ...ids, personTaskId };
 }
 
 // The fields of Core's `recordDecision` command (decision-records.md REQ-07).

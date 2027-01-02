@@ -617,6 +617,86 @@ test('REQ-12: a redelivered create_person_task sends the same ids', async (t) =>
 });
 
 // ---------------------------------------------------------------------------
+// The gateway uses the id of the person's task that the tool gives
+// ---------------------------------------------------------------------------
+
+const GIVEN_PERSON_TASK_ID = '0b7e7c52-3f0a-4c1e-9a52-6f1d2e3c4b5a';
+
+test('create_person_task with a record task and a personTaskId: the decision, the records link and the relates-to link carry that id, and the record task has another', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = harness(t, { assignee: 'pm-adjudicating-agent' });
+  const outcome = await handleA2ASubmission(envelope({
+    parts: op({
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide the store',
+      description: 'Question key: k-1', recordTaskDescription: 'Question key: k-1', personTaskId: GIVEN_PERSON_TASK_ID,
+    }),
+  }), PROJECT);
+  assert.deepEqual(out.commands.map(c => c.payload.command), ['create', 'create', 'createLink', 'createLink']);
+  const [person, record, link, affects] = out.commands;
+  assert.equal(person.payload.input.id, GIVEN_PERSON_TASK_ID);
+  assert.equal(link.payload.linkType, 'records');
+  assert.equal(link.payload.toWorkItemId, GIVEN_PERSON_TASK_ID);
+  assert.equal(link.payload.fromWorkItemId, record.payload.input.id);
+  assert.equal(affects.payload.linkType, 'relates-to');
+  assert.equal(affects.payload.fromWorkItemId, GIVEN_PERSON_TASK_ID);
+  assert.notEqual(record.payload.input.id, GIVEN_PERSON_TASK_ID);
+  assert.equal(typeof record.payload.input.id, 'string');
+  assert.ok(record.payload.input.id.length > 0);
+  assert.equal(outcome.personTaskId, GIVEN_PERSON_TASK_ID);
+});
+
+test('create_person_task with a personTaskId, delivered twice, sends the same id twice', async (t) => {
+  const env = envelope({
+    parts: op({
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'p', displayName: 'D', description: 'd',
+      recordTaskDescription: 'r', personTaskId: GIVEN_PERSON_TASK_ID,
+    }),
+  });
+  const fakeRedis = fakeRedisClient();
+  const runs = [];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    registerTask('pm-adjudicating-agent');
+    const out = harness(t, { assignee: 'pm-adjudicating-agent', fakeRedis });
+    await handleA2ASubmission(env, PROJECT);
+    runs.push(out.commands.map(c => [c.payload, c.opts]));
+    t.mock.restoreAll();
+  }
+  assert.deepEqual(runs[1], runs[0]);
+  assert.equal(runs[0][0][0].input.id, GIVEN_PERSON_TASK_ID);
+  assert.equal(runs[1][0][0].input.id, GIVEN_PERSON_TASK_ID);
+});
+
+test('create_person_task without a personTaskId: the gateway makes the id, as before', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = harness(t, { assignee: 'pm-adjudicating-agent' });
+  const outcome = await handleA2ASubmission(envelope({
+    parts: op({
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide the store',
+      description: 'Question key: k-1', recordTaskDescription: 'Question key: k-1',
+    }),
+  }), PROJECT);
+  const [person, record, link, affects] = out.commands;
+  assert.match(person.payload.input.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+  assert.equal(person.payload.input.id, outcome.personTaskId);
+  assert.notEqual(person.payload.input.id, record.payload.input.id);
+  assert.equal(link.payload.toWorkItemId, outcome.personTaskId);
+  assert.equal(affects.payload.fromWorkItemId, outcome.personTaskId);
+});
+
+test('create_person_task with a personTaskId that is not a UUID is refused, and creates nothing', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = harness(t, { assignee: 'pm-adjudicating-agent' });
+  const outcome = await handleA2ASubmission(envelope({
+    parts: op({
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'D',
+      description: 'd', personTaskId: 'not-a-uuid',
+    }),
+  }), PROJECT);
+  assert.equal(outcome, null);
+  assert.deepEqual(out.commands.filter(c => c.payload.command === 'create'), []);
+});
+
+// ---------------------------------------------------------------------------
 // Decision and Approval Types REQ-06 — a PM Agent asks a person for an approval
 // ---------------------------------------------------------------------------
 
