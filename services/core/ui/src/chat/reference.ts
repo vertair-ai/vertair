@@ -29,7 +29,6 @@ export const PAGE_NAMES: Record<ViewName, string> = {
   decisions: 'Decisions',
   documents: 'Documents',
   graph: 'Ontology',
-  workflow: 'Workflow',
   prototypes: 'Prototypes',
   'new-prd': 'New PRD',
   'new-work-item': 'New work item',

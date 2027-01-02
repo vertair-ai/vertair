@@ -27,8 +27,11 @@ describe('the reference of each view (REQ-07)', () => {
     ['documents, the folder list', '#/documents?list=folders', { page: 'Documents', address: '#/documents?list=folders' }],
     ['ontology', '#/graph', { page: 'Ontology', address: '#/graph' }],
     ['ontology, a lookup', '#/graph?q=work%20item', { page: 'Ontology', address: '#/graph?q=work+item' }],
-    ['workflow', '#/workflow', { page: 'Workflow', address: '#/workflow' }],
-    ['workflow, filtered', '#/workflow?project=shop&tab=lifecycle', { page: 'Workflow', address: '#/workflow?project=shop&tab=lifecycle' }],
+    ['ontology, the Lifecycle tab', '#/graph?tab=lifecycle', { page: 'Ontology', address: '#/graph?tab=lifecycle' }],
+    // R26: the old addresses of the Workflow page name its new places.
+    ['the old workflow address', '#/workflow', { page: 'Tasks', address: '#/tasks' }],
+    ['the old statuses tab', '#/workflow?project=shop&tab=statuses', { page: 'Tasks', address: '#/tasks?project=shop' }],
+    ['the old lifecycle tab', '#/workflow?project=shop&tab=lifecycle', { page: 'Ontology', address: '#/graph?tab=lifecycle' }],
     ['prototypes', '#/prototypes', { page: 'Prototypes', address: '#/prototypes' }],
     ['prototypes, filtered', '#/prototypes?project=shop', { page: 'Prototypes', address: '#/prototypes?project=shop' }],
     ['new PRD', '#/new-prd?project=shop', { page: 'New PRD', address: '#/new-prd?project=shop' }],
@@ -86,6 +89,8 @@ describe('the words of the reference (REQ-07)', () => {
     expect(referenceWords(ref('#/tasks'))).toBe('Tasks');
     expect(referenceWords(ref('#/documents?ref=prd-ui', DOC))).toBe('document · Work in the UI · unsaved changes');
     expect(referenceWords(ref('#/features?open=row-3', FEATURE))).toBe('feature · Features View');
+    // R26: a message stored before the Workflow page went keeps its page as plain text, and still shows it.
+    expect(referenceWords({ page: 'Workflow', address: '#/workflow?project=shop&tab=lifecycle' })).toBe('Workflow');
   });
 });
 

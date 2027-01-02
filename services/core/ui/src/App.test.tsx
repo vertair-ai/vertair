@@ -1,7 +1,8 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import type { Decision } from './platform/decisions';
 import { featureDetail, mockApi, renderApp, SEEDED_FEATURES } from './testing/mockApi';
 import { answered, decision, mockDecisions } from './views/decisions/mockDecisions';
+import { mockWorkflow } from './views/workflow/mockWorkflow';
 
 // The overview's activity read (Delivery Monitoring REQ-08) answers no rows here.
 vi.mock('./platform/activity', async (actual) => ({ ...(await actual<typeof import('./platform/activity')>()), readActivity: () => Promise.resolve([]) }));
@@ -51,14 +52,74 @@ test('each view opens in one click from any other, and the current one is marked
   await user.click(screen.getByRole('link', { name: 'Ontology' }));
   expect(await screen.findByRole('heading', { name: 'Ontology' })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Ontology' })).toHaveAttribute('aria-current', 'page');
-  await user.click(screen.getByRole('link', { name: 'Workflow' }));
-  expect(await screen.findByRole('heading', { name: 'Workflow' })).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Workflow' })).toHaveAttribute('aria-current', 'page');
   await user.click(screen.getByRole('link', { name: 'Prototypes' }));
   expect(await screen.findByRole('heading', { name: 'Prototypes' })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Prototypes' })).toHaveAttribute('aria-current', 'page');
   await user.click(screen.getByRole('link', { name: 'Overview' }));
   expect(await screen.findByRole('heading', { name: 'Overview' })).toBeInTheDocument();
+});
+
+describe('A6: the Workflow page is gone, and its old addresses open its new places (R24, R25)', () => {
+  const BETA = [...WORK, { ...WORK[0], id: 'w2', project: 'beta', display_name: 'Beta item' }];
+
+  test('the menu has no "Workflow"', async () => {
+    mockApi({ workItems: WORK });
+    renderApp('#/overview');
+    const nav = await screen.findByRole('navigation', { name: 'Views' });
+    expect(within(nav).queryByRole('link', { name: /Workflow/ })).toBeNull();
+    expect(nav).not.toHaveTextContent('Workflow');
+  });
+
+  test.each(['#/workflow?project=beta', '#/workflow?project=beta&tab=statuses'])('%s opens Tasks with the same project', async (hash) => {
+    mockApi({ workItems: BETA });
+    renderApp(hash);
+    expect(await screen.findByRole('heading', { name: 'Tasks' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Beta item' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Story one' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Tasks' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  test('#/workflow opens Tasks', async () => {
+    mockApi({ workItems: WORK });
+    renderApp('#/workflow');
+    expect(await screen.findByRole('heading', { name: 'Tasks' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Tasks' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  test('#/workflow?tab=lifecycle opens the Lifecycle tab of Ontology, whatever project it names', async () => {
+    const api = mockApi({ workItems: WORK });
+    mockWorkflow(api);
+    renderApp('#/workflow?project=alpha&tab=lifecycle');
+    expect(await screen.findByRole('heading', { name: 'Ontology' })).toBeInTheDocument();
+    expect(within(screen.getByRole('tablist', { name: 'Ontology tabs' })).getByRole('tab', { name: 'Lifecycle' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('heading', { name: 'Define' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Ontology' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  test('an open item in an old address stays open', async () => {
+    mockApi({ workItems: BETA });
+    renderApp('#/workflow?project=beta&tab=statuses&item=w2');
+    expect(await screen.findByRole('heading', { name: 'Tasks' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: /Beta item/ })).toBeInTheDocument();
+  });
+
+  test('after Overview and then an old address, Back shows Overview', async () => {
+    const api = mockApi({ workItems: BETA });
+    mockWorkflow(api);
+    renderApp('#/overview');
+    await screen.findByRole('heading', { name: 'Overview' });
+    for (const hash of ['#/workflow?project=beta', '#/workflow?tab=lifecycle']) {
+      act(() => {
+        window.location.hash = hash;
+      });
+      expect(await screen.findByRole('heading', { name: hash.includes('lifecycle') ? 'Ontology' : 'Tasks' })).toBeInTheDocument();
+      // Reading the old address as its new place writes no address of its own, so Back leads to the page before it.
+      expect(window.location.hash).toBe(hash);
+      act(() => window.history.back());
+      expect(await screen.findByRole('heading', { name: 'Overview' })).toBeInTheDocument();
+      expect(window.location.hash).toBe('#/overview');
+    }
+  });
 });
 
 test('a fragment naming the task view and a project opens that board', async () => {
@@ -159,14 +220,14 @@ describe('the view links on a narrow window (BF-091)', () => {
     renderApp('#/overview');
     const nav = await screen.findByRole('navigation', { name: 'Views' });
     const links = within(nav).getAllByRole('link');
-    expect(links.map((l) => l.textContent?.split(' ')[0])).toEqual(['Overview', 'Features', 'Tasks', 'Decisions', 'Documents', 'Ontology', 'Workflow', 'Prototypes']);
+    expect(links.map((l) => l.textContent?.split(' ')[0])).toEqual(['Overview', 'Features', 'Tasks', 'Decisions', 'Documents', 'Ontology', 'Prototypes']);
     for (const l of links) expect(l).toHaveClass('shrink-0', 'whitespace-nowrap');
     expect(nav).toHaveClass('overflow-x-auto', 'min-w-0');
   });
 });
 
 describe('the Search button (Universal Search REQ-01)', () => {
-  const views = ['#/overview', '#/tasks', '#/decisions', '#/documents', '#/graph', '#/workflow', '#/prototypes'];
+  const views = ['#/overview', '#/tasks', '#/decisions', '#/documents', '#/graph', '#/prototypes'];
 
   test.each(views)('%s has exactly one button named Search, in the header, directly after the product name and outside the list of views', async (hash) => {
     mockApi({ workItems: WORK, files: { 'git/library/strategy/a.md': 'Hi\n' } });
