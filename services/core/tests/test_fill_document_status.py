@@ -366,7 +366,8 @@ def test_shared_a_confirmed_run_of_one_project_fills_the_documents_of_the_other_
 def test_shared_a_project_that_is_not_connected_gets_the_present_error(shelf):
     """A second library: each project is then connected only to the
     repository of its own name, and neither library has one."""
-    import_into(shelf, 'second-library', {'notes/a.md': b'# A\n'}, folder=FOLDER)
+    # The import command refuses a second library, so it is made here as an older install could have it.
+    gitrepo.Repo('second-library').create()
     assert gitrepo.list_repos() == sorted([SHELF, 'second-library'])
     before = state()
     with pytest.raises(CommandError, match=f"'{NAMED}' is not a project with a library repository"):
