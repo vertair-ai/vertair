@@ -984,6 +984,8 @@ def test_documents_req09_a_put_again_whose_earlier_document_is_not_in_the_librar
 def test_documents_req09_a_put_again_whose_earlier_document_is_in_another_project_answers_400(lib, pm_agents):
     person()
     session = manager()
+    # An older install with two libraries: each project has the one of its own name (Shared Library REQ-01).
+    gitrepo.Repo(PROJECT).create()
     gitrepo.Repo('library').create()
     other = str(import_into(lib, {'x.md': b'# X\n'}, repo='library')['strategy/x.md'].id)
     earlier = put_decision(session)
