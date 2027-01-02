@@ -866,14 +866,14 @@ export const MOVES: WorkItemMoves = {
       "kinds": [
         "decision"
       ],
-      "from": "\"needs-clarification\"",
-      "to": "\"ready\"",
+      "from": "any open status",
+      "to": "\"in-progress\"",
       "maker": "Vertair itself",
-      "sentence": "The person's answer settles a decision that stood at \"needs-clarification\", so the decision can be closed.",
+      "sentence": "The person's answer settles the decision, and Vertair records the answer.",
       "conditions": {
         "decision": []
       },
-      "full_sentence": "Vertair itself moves a decision from \"needs-clarification\" to \"ready\". The person's answer settles a decision that stood at \"needs-clarification\", so the decision can be closed."
+      "full_sentence": "Vertair itself moves a decision from any open status to \"in-progress\". The person's answer settles the decision, and Vertair records the answer."
     },
     {
       "id": "correction-prepared",
@@ -1041,7 +1041,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "proposed"
           ],
-          "waits_for_person": true
+          "waits_for_person": true,
+          "gate": null
         },
         {
           "type": "moves",
@@ -1058,7 +1059,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "ready"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         },
         {
           "type": "moves",
@@ -1075,7 +1077,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "in-progress"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         },
         {
           "type": "event",
@@ -1132,7 +1135,23 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "in-review"
           ],
-          "waits_for_person": true
+          "waits_for_person": true,
+          "gate": {
+            "decides": "A person",
+            "pass": {
+              "id": "story-accepted",
+              "from": "in-review",
+              "to": "done"
+            },
+            "fail": {
+              "id": "story-rejected",
+              "from": "in-review",
+              "to": "in-progress"
+            },
+            "returns_to": "in-progress",
+            "ends_at": null,
+            "words": "Returns to in-progress."
+          }
         },
         {
           "type": "moves",
@@ -1149,7 +1168,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "done"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         }
       ],
       "exceptions": [
@@ -1180,7 +1200,8 @@ export const MOVES: WorkItemMoves = {
             "proposed",
             "waiting-on-dependency"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         },
         {
           "type": "moves",
@@ -1202,7 +1223,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "ready"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         },
         {
           "type": "moves",
@@ -1219,7 +1241,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "in-progress"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         },
         {
           "type": "event",
@@ -1266,7 +1289,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "done"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         }
       ],
       "exceptions": [
@@ -1296,7 +1320,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "proposed"
           ],
-          "waits_for_person": true
+          "waits_for_person": true,
+          "gate": null
         },
         {
           "type": "moves",
@@ -1313,7 +1338,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "ready"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         },
         {
           "type": "moves",
@@ -1330,7 +1356,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "in-progress"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         },
         {
           "type": "event",
@@ -1377,7 +1404,23 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "in-review"
           ],
-          "waits_for_person": true
+          "waits_for_person": true,
+          "gate": {
+            "decides": "A person",
+            "pass": {
+              "id": "hand-task",
+              "from": "in-review",
+              "to": "done"
+            },
+            "fail": {
+              "id": "hand-task",
+              "from": "in-review",
+              "to": "in-progress"
+            },
+            "returns_to": "in-progress",
+            "ends_at": null,
+            "words": "Returns to in-progress."
+          }
         },
         {
           "type": "moves",
@@ -1394,7 +1437,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "done"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         }
       ],
       "exceptions": [
@@ -1452,7 +1496,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "proposed"
           ],
-          "waits_for_person": true
+          "waits_for_person": true,
+          "gate": null
         },
         {
           "type": "moves",
@@ -1469,7 +1514,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "in-progress"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         },
         {
           "type": "event",
@@ -1492,7 +1538,23 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "in-review"
           ],
-          "waits_for_person": true
+          "waits_for_person": true,
+          "gate": {
+            "decides": "A person",
+            "pass": {
+              "id": "release-approved",
+              "from": "in-review",
+              "to": "done"
+            },
+            "fail": {
+              "id": "release-cancelled",
+              "from": "in-review",
+              "to": "cancelled"
+            },
+            "returns_to": "proposed",
+            "ends_at": "cancelled",
+            "words": "Ends at cancelled. A new item starts at proposed."
+          }
         },
         {
           "type": "event",
@@ -1521,7 +1583,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "done"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         },
         {
           "type": "event",
@@ -1563,12 +1626,31 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "ready"
           ],
-          "waits_for_person": true
+          "waits_for_person": true,
+          "gate": null
+        },
+        {
+          "type": "moves",
+          "moves": [
+            {
+              "id": "decision-answered",
+              "from": "ready",
+              "to": "in-progress"
+            }
+          ]
+        },
+        {
+          "type": "status",
+          "statuses": [
+            "in-progress"
+          ],
+          "waits_for_person": false,
+          "gate": null
         },
         {
           "type": "event",
-          "name": "The answer and its record",
-          "text": "The person answers. A task then writes the answer into the document that it belongs to.",
+          "name": "The record of the answer",
+          "text": "A task writes the answer into the document that it belongs to.",
           "moves": []
         },
         {
@@ -1576,12 +1658,12 @@ export const MOVES: WorkItemMoves = {
           "moves": [
             {
               "id": "decision-marked-done",
-              "from": "ready",
+              "from": "in-progress",
               "to": "done"
             },
             {
               "id": "decision-closed",
-              "from": "ready",
+              "from": "in-progress",
               "to": "done"
             }
           ]
@@ -1591,7 +1673,8 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "done"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         }
       ],
       "exceptions": [
@@ -1606,12 +1689,6 @@ export const MOVES: WorkItemMoves = {
           "id": "decision-put-again",
           "from": "any open status",
           "to": "cancelled"
-        },
-        {
-          "type": "move",
-          "id": "decision-answered",
-          "from": "needs-clarification",
-          "to": "ready"
         }
       ]
     },
@@ -1627,7 +1704,23 @@ export const MOVES: WorkItemMoves = {
           "statuses": [
             "ready"
           ],
-          "waits_for_person": true
+          "waits_for_person": true,
+          "gate": {
+            "decides": "A person",
+            "pass": {
+              "id": "approval-given",
+              "from": "ready",
+              "to": "done"
+            },
+            "fail": {
+              "id": "approval-sent-back",
+              "from": "ready",
+              "to": "cancelled"
+            },
+            "returns_to": "ready",
+            "ends_at": "cancelled",
+            "words": "Ends at cancelled. A new item starts at ready."
+          }
         },
         {
           "type": "moves",
@@ -1650,7 +1743,8 @@ export const MOVES: WorkItemMoves = {
             "done",
             "cancelled"
           ],
-          "waits_for_person": false
+          "waits_for_person": false,
+          "gate": null
         }
       ],
       "exceptions": []

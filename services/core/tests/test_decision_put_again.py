@@ -176,7 +176,7 @@ def test_req06_the_older_form_is_put_again_too(lib, pm_agents):
     target = new_item(status='waiting-on-dependency')
     earlier = put_decision(session, block=MORE_INFO_BLOCK, affects={'id': target})
     store.append_comment(earlier, 'alice', '2. Need more info')
-    assert status_of(earlier) == 'ready'
+    assert status_of(earlier) == 'in-progress'
 
     later = put_decision(session, block=MORE_INFO_BLOCK, rePresents=earlier)
 
@@ -195,7 +195,7 @@ def test_req06_an_agents_put_again_of_an_own_answer_moves_nothing(lib, pm_agents
 
     later = agent_decision(re_presents=earlier)
 
-    assert status_of(earlier) == 'ready'
+    assert status_of(earlier) == 'in-progress'
     assert (affects_links(earlier), affects_links(later)) == ([(target, 'blocks')], [])
 
 
@@ -486,7 +486,7 @@ def test_req06_a_decision_with_marks_whose_answer_names_an_option_without_a_mark
     earlier = agent_decision(marks=[2])
     block(earlier, target)
     store.append_comment(earlier, 'alice', '1. The cheaper one')
-    assert status_of(earlier) == 'ready'
+    assert status_of(earlier) == 'in-progress'
     ran = []
     real = store._take_over_re_presented
 
@@ -499,7 +499,7 @@ def test_req06_a_decision_with_marks_whose_answer_names_an_option_without_a_mark
     later = agent_decision(re_presents=earlier)
 
     assert ran == [later]
-    assert status_of(earlier) == 'ready'
+    assert status_of(earlier) == 'in-progress'
     assert (affects_links(earlier), affects_links(later)) == ([(target, 'blocks')], [])
     assert status_of(target) == 'ready'
 

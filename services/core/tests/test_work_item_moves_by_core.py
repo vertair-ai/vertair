@@ -84,7 +84,7 @@ def test_parts_finished_leaves_a_decision_with_a_settling_answer_open_when_its_l
 
     person_moves(child, 'done')
 
-    assert store.get_work_item(decision).status == 'ready'
+    assert store.get_work_item(decision).status == 'in-progress'
 
 
 # --------------------------------------------------------- the story's parts
@@ -254,10 +254,10 @@ def test_decision_sent_back_by_the_record_task_through_the_command(lib):
 
     handle_command(build_envelope(Kind.WORK_ITEM_COMMAND, LIBRARY_PROJECT, payload={
         'command': 'transitionStatus', 'actor': 'backend-agent', 'workItemId': str(decision),
-        'status': 'needs-clarification', 'expectedStatus': 'ready',
+        'status': 'needs-clarification', 'expectedStatus': 'in-progress',
     }))
 
-    assert_moved(decision, 'decision-sent-back', 'ready', 'needs-clarification')
+    assert_moved(decision, 'decision-sent-back', 'in-progress', 'needs-clarification')
 
 
 def test_decision_sent_back_by_the_upgrade_command(lib):
@@ -267,4 +267,4 @@ def test_decision_sent_back_by_the_upgrade_command(lib):
     out, err = run_send_back('--apply', decision)
 
     assert (out, err) == ([decision], [])
-    assert_moved(decision, 'decision-sent-back', 'ready', 'needs-clarification')
+    assert_moved(decision, 'decision-sent-back', 'in-progress', 'needs-clarification')

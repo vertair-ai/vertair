@@ -98,7 +98,7 @@ def answered_decision(status: str) -> tuple[str, str]:
     link = WorkItemLink.objects.get(to_work_item_id=decision, link_type=store.RECORDS_LINK_TYPE)
     assert WorkItem.objects.get(pk=link.from_work_item_id).status == 'ready', (
         'the answer did not start the recording of the decision')
-    assert WorkItem.objects.get(pk=decision).status == status, 'the answer moved the decision'
+    assert WorkItem.objects.get(pk=decision).status == 'in-progress', 'the answer did not move the decision'
     return decision, str(link.from_work_item_id)
 
 
@@ -159,7 +159,7 @@ def test_the_record_of_the_answer_closes_the_decision(clean_db):
     send_command(decision, {**decision_payload(actor=PM_ACTOR),
                             'workItemIds': [decision], 'recordTaskId': record_task})
 
-    assert_moved(decision, 'decision-closed', 'ready', 'done')
+    assert_moved(decision, 'decision-closed', 'in-progress', 'done')
 
 
 # ---------------------------------------------------------------------------
