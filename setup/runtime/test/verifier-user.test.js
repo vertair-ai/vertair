@@ -14,7 +14,7 @@ import {
   addEntry, alive, cleanupRedis, dispatchPrompt, newProject, redisClient, removeScratch, startRuntime, statuses, taskEnvelope, tempDir, waitFor,
 } from './support.js';
 import { cancelHome, killStray, makeCheckout } from './cancel.test.js';
-import { CONTAINERS, removeContainers, REPOSITORY_TOKEN, startProjectContainer } from './containers.js';
+import { CONTAINERS, ENGINE, removeContainers, REPOSITORY_TOKEN, startProjectContainer } from './containers.js';
 
 let core;
 let redis;
@@ -230,7 +230,7 @@ async function containerSetup(prefix, options) {
 const SEARCH = `n=0; for f in /proc/[0-9]*/environ; do { tr "\\0" "\\n" < $f; } 2>/dev/null | grep -q "${REPOSITORY_TOKEN.replace(/^s/, '[s]')}" && n=$((n+1)); done; echo $n`;
 const MANAGER = 'node -e "require(\'net\').connect(\'/home/vertair/.pm2/rpc.sock\').on(\'connect\', () => { console.log(\'connected\'); process.exit(0); }).on(\'error\', e => { console.log(e.code); process.exit(1); })"';
 
-test(`REQ-11 (${CONTAINERS.project.what}): while a writer runs, a verifier's session finds no repository token and cannot push, write the checkout, reach the process manager, become another user, or read another's credential or transcript`, async () => {
+test(`REQ-11 (${CONTAINERS.project.what}): while a writer runs, a verifier's session finds no repository token and cannot push, write the checkout, reach the process manager, become another user, or read another's credential or transcript`, ENGINE, async () => {
   const ctx = await containerSetup('v11rights');
   const { container } = ctx;
   // A writer's transcripts of an earlier runtime, as the harness makes them.
@@ -319,7 +319,7 @@ test(`REQ-11 (${CONTAINERS.project.what}): while a writer runs, a verifier's ses
   removeContainers();
 });
 
-test(`REQ-11 (${CONTAINERS.project.what}): a verifier's turn that completes, is cancelled, reaches its time limit or loses its runtime leaves no process or file, and a writer's turn beside it continues`, async () => {
+test(`REQ-11 (${CONTAINERS.project.what}): a verifier's turn that completes, is cancelled, reaches its time limit or loses its runtime leaves no process or file, and a writer's turn beside it continues`, ENGINE, async () => {
   const ctx = await containerSetup('v11ends');
   const { container, home } = ctx;
   const writers = await ctx.runtime({ hostname: 'writers' });
@@ -388,7 +388,7 @@ test(`REQ-11 (${CONTAINERS.project.what}): a verifier's turn that completes, is 
   removeContainers();
 });
 
-test(`REQ-11 (${CONTAINERS.project.what}): in an image without the user, and with one whose home or objects are closed to it, a verifier's turn fails with verifier_user_unavailable and a writer's completes`, async () => {
+test(`REQ-11 (${CONTAINERS.project.what}): in an image without the user, and with one whose home or objects are closed to it, a verifier's turn fails with verifier_user_unavailable and a writer's completes`, ENGINE, async () => {
   const old = await containerSetup('v11old', { user: false });
   let runtime = await old.runtime({ hostname: 'one' });
   const refusal = async ctx => {

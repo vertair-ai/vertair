@@ -3,8 +3,10 @@
 // of Core. No test calls a model: the stub harness answers every turn from
 // directives in its prompt.
 //
-// The test Redis is the one REDIS_TEST_URL names (the test lane's); no port
-// is written here.
+// The test Redis is the one TEST_REDIS names, `<host>:<port>`, the setting a
+// declared suite gives; when it is unset, the one REDIS_TEST_URL names (the
+// test lane's), and otherwise the test compose file's, localhost:16399
+// (services/core/docker-compose.test.yml).
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -28,10 +30,16 @@ export const TEST_MODULES = path.join(here, 'fixtures', 'modules');
 export const GLOBAL_MODULES = (process.env.NODE_PATH || '').split(':').find(Boolean)
   || execSync('npm root -g', { encoding: 'utf8' }).trim();
 
-export function redisUrl() {
-  const url = process.env.REDIS_TEST_URL;
-  assert.ok(url, 'REDIS_TEST_URL must name the test lane\'s Redis');
-  return url;
+export const DEFAULT_TEST_REDIS = 'localhost:16399';
+
+export function redisUrl(env = process.env) {
+  if (env.TEST_REDIS) {
+    const match = /^([^\s:/]+):(\d+)$/.exec(env.TEST_REDIS);
+    const port = match ? Number(match[2]) : NaN;
+    assert.ok(match && port >= 1 && port <= 65535, `TEST_REDIS must be <host>:<port>, such as localhost:16399; it is "${env.TEST_REDIS}"`);
+    return `redis://${match[1]}:${port}`;
+  }
+  return env.REDIS_TEST_URL || `redis://${DEFAULT_TEST_REDIS}`;
 }
 
 export async function redisClient() {

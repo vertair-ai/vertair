@@ -9,6 +9,11 @@
 //
 // A container shares the host's network, so the test Redis and the fake of
 // Core on the host's loopback answer it.
+//
+// A declared suite, which VERTAIR_TEST_RESULTS marks, has no container engine.
+// There each test that starts a container is skipped with the reason
+// NEEDS_ENGINE, as node:test reports a skip, so the count of skipped tests
+// shows it; such a test passes ENGINE as its options. Without it they run.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -18,6 +23,11 @@ import { promisify } from 'node:util';
 import { FAST_TIMINGS, redisUrl, SETUP_DIR, waitFor } from './support.js';
 
 const run = promisify(execFile);
+
+export const NEEDS_ENGINE = 'needs a container engine';
+// A test's options for a test that starts a container, in the environment given.
+export const engineOptions = (env = process.env) => (env.VERTAIR_TEST_RESULTS ? { skip: NEEDS_ENGINE } : {});
+export const ENGINE = engineOptions();
 
 // The agent and its stream that each kind of container serves, and the image.
 export const CONTAINERS = {
@@ -38,6 +48,7 @@ export function removeContainers() {
 // harness home (cancelHome); `args` are further `docker run` arguments.
 // `installed` leaves the image's own harness in place of the stand-in.
 export async function startContainer(kind, { home, args = [], installed = false }) {
+  assert.ok(!process.env.VERTAIR_TEST_RESULTS, `a declared suite starts no container: pass ENGINE to the test that starts ${CONTAINERS[kind].what}`);
   const { image } = CONTAINERS[kind];
   const name = `pa-test-${crypto.randomUUID().slice(0, 8)}`;
   const mounts = ['-v', `${SETUP_DIR}:/agent-docs:ro`];
