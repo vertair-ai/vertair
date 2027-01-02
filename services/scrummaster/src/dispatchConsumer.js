@@ -33,7 +33,7 @@ const streams = require('./streams');
 const canonicalWorkItems = require('./canonicalWorkItems');
 const taskStore = require('./a2a/taskStore');
 const handlers = require('./handlers');
-const { buildTaskPrompt, buildUnblockPrompt, buildResumedPrompt, buildRetryPrompt, withLastSessionSection, oneLine } = require('./prompt');
+const { buildTaskPrompt, buildUnblockPrompt, buildResumedPrompt, buildRetryPrompt, withLastSessionSection, withFailedSessionSection, oneLine } = require('./prompt');
 const dispatchContext = require('./dispatchContext');
 const lifecycle = require('./lifecycle');
 const { resolveDispatch } = require('./dispatchResolver');
@@ -940,6 +940,46 @@ async function dispatchRePrompt(full, dispatchId, evidence) {
   });
 }
 
+// The item's last session failed with a cause that asks for a new attempt
+// (Session Recovery REQ-03 to REQ-07): give its agent one new session, with the
+// failed dispatch's prompt and one more section. `dispatchId` is
+// recoveryDispatchId(reportId), and `evidence` is reprompt.js's
+// recoveryEvidence: the failed dispatch's id, path and evidence, the cause, and
+// its `resumes` when it has one. Called again with the same report, it finds
+// the dispatch's publish record or its hold, and sends nothing more (REQ-05):
+// a hold's own offers finish it. It makes no status move.
+async function dispatchRecovery(full, dispatchId, evidence, cause = evidence && evidence.cause) {
+  if (await admission.wasSent(dispatchId)) return;
+  const held = (await admission.readHolds(full.project))[String(full.id)];
+  if (held && held.dispatchId === dispatchId) return;
+  await sendRecovery(full, dispatchId, { ...evidence, cause });
+}
+
+// The new attempt through the gate, as every dispatch goes (REQ-06), for
+// dispatchRecovery and for the offer of its hold. A resume after a usage limit
+// of a new attempt comes here with the hold's own id and the path `recovery`,
+// so that its failure gets no further session (REQ-04).
+async function sendRecovery(full, dispatchId, evidence) {
+  const prepared = await prepareDispatch(full, dispatchId, { path: admission.PATHS.RECOVERY, dispatchId, evidence });
+  if (!prepared || prepared.held) return;
+  const { agent, effectiveConfiguration } = prepared;
+  await admission.dispatchAdmitted(full, prepared.admission, async () => {
+    const issueLike = await preparedIssueLike(full, prepared);
+    // When the failed dispatch was itself a resume after a usage limit, its
+    // prompt is chosen from the dispatch whose work it continues.
+    const buildEndedPrompt = await endedPrompt(full, issueLike, agent, {
+      ...evidence, endedDispatchId: evidence.resumes || evidence.endedDispatchId,
+    });
+    const { retrieved, record: memoryRecord } = await dispatchContext.retrieveForDispatch(issueLike);
+    await handlers.dispatchTask(issueLike, agent, {
+      dispatchId,
+      promptFactory: (task, message) => withFailedSessionSection(buildEndedPrompt(task, message, retrieved), evidence.cause),
+      memoryRecord,
+      effectiveConfiguration,
+    });
+  });
+}
+
 // The prompt that the ended dispatch's path and evidence give, chosen as each
 // path above chooses it. A person's Resume is read from the status row that the
 // ended arrival's id names, not from the newest row at `ready`, which after a
@@ -1079,11 +1119,13 @@ async function offerHeldItem(projectName, workItemId) {
 }
 
 function dispatchHeld(full, { path: heldPath, dispatchId, evidence }) {
-  const { ARRIVAL, REWORK, CLEARED_BLOCK, RE_PROMPT } = admission.PATHS;
+  const { ARRIVAL, REWORK, CLEARED_BLOCK, RE_PROMPT, RECOVERY } = admission.PATHS;
   if (heldPath === ARRIVAL) return dispatchArrival(full, dispatchId);
   if (heldPath === REWORK) return dispatchRework(full, dispatchId);
   if (heldPath === CLEARED_BLOCK) return dispatchClearedBlock(full, dispatchId);
   if (heldPath === RE_PROMPT) return dispatchRePrompt(full, dispatchId, evidence);
+  // Sent once, as a held re-prompt is: the gate reads its conditions again.
+  if (heldPath === RECOVERY) return sendRecovery(full, dispatchId, evidence);
   // A pipeline retry or a conflict. Required here, because gateway.js requires
   // this module.
   return require('./gateway')._redispatchImplementationOwner(full.id, evidence, { dispatchId, path: heldPath });
@@ -1237,6 +1279,9 @@ module.exports = {
   preparedIssueLike,
   // Exported for reprompt.js, which decides when a session was silent.
   dispatchRePrompt,
+  // Exported for gateway.js, which finds a failed session's new attempt
+  // (Session Recovery REQ-03).
+  dispatchRecovery,
   // Exported for conflictRecovery.js's reading of the open pull requests.
   projectRepository,
   returnedWorkEvidence,
