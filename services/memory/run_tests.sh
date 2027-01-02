@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs Memory's pytest suite against the shared test PostgreSQL container
+# Runs Memory's pytest suite against the Postgres named by TEST_POSTGRES, else
+# the shared test PostgreSQL container on localhost:15432
 # (services/core/docker-compose.test.yml's workitem-test-postgres-django),
 # in a database of Memory's own: pytest-django creates test_memory there and
 # never touches Core's test_workitem.
@@ -9,10 +10,25 @@
 # performed, as Core's preflight does: a test command reports, it does not
 # install.
 #
-# Run it the documented way, under the shared suite lock:
+# On the shared container, run it the documented way, under the shared suite
+# lock:
 #   flock /tmp/v4-wis-suite.lock timeout 15m ./run_tests.sh -q
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# A suite declared to the pipeline is given the address of its own Postgres
+# in TEST_POSTGRES, <host>:<port>. When set, it replaces PGHOST and PGPORT,
+# and the shared suite lock above is not needed. When unset, they stay as they
+# always were, so a developer's own run does not change. conftest.py reads the
+# same setting. The database is memory either way.
+if [ -n "${TEST_POSTGRES:-}" ]; then
+  if [[ ! "$TEST_POSTGRES" =~ ^(.+):([0-9]+)$ ]]; then
+    printf 'run_tests.sh: TEST_POSTGRES must be <host>:<port>, and is "%s"\n' "$TEST_POSTGRES" >&2
+    exit 78
+  fi
+  PGHOST="${BASH_REMATCH[1]}"
+  PGPORT="${BASH_REMATCH[2]}"
+fi
 
 export PGHOST="${PGHOST:-localhost}"
 export PGPORT="${PGPORT:-15432}"

@@ -1,19 +1,42 @@
 """Memory's test configuration.
 
-The suite runs on the host against the shared test PostgreSQL container
-(run_tests.sh exports the connection); each test gets its own temporary
-harness volume and archive under pytest's tmp_path, and a clock it moves by
-hand so REQ-06's 35-minute interval is exercised without waiting for it.
+The suite runs against the Postgres named by TEST_POSTGRES, else the shared
+test PostgreSQL container on localhost:15432 (run_tests.sh exports the
+connection); each test gets its own temporary harness volume and archive
+under pytest's tmp_path, and a clock it moves by hand so REQ-06's 35-minute
+interval is exercised without waiting for it.
 """
 
 import os
 from datetime import datetime, timedelta, timezone as dt_timezone
 
-os.environ.setdefault('PGHOST', 'localhost')
-os.environ.setdefault('PGPORT', '15432')
-os.environ.setdefault('PGUSER', 'workitem')
-os.environ.setdefault('PGPASSWORD', 'workitem')
-os.environ.setdefault('PGDATABASE', 'memory')
+
+def apply_test_address(environ):
+    """Points the suite at its Postgres.
+
+    A test suite declared to the pipeline runs with its own Postgres, and is
+    given its address in `TEST_POSTGRES`, `<host>:<port>`. When set, it
+    replaces PGHOST and PGPORT. When unset or empty, they stay as they always
+    were — whatever the caller exported, else Core's shared test Postgres on
+    localhost:15432 — so a developer's own run does not change. The database
+    is `memory` either way, unless the caller exported another. A value of any
+    other shape stops the run: a suite pointed at the wrong address fails
+    every test, and none of those failures says why."""
+    value = environ.get('TEST_POSTGRES', '')
+    if value:
+        host, _, port = value.rpartition(':')
+        if not host or not port.isdigit():
+            raise SystemExit(f"conftest.py: TEST_POSTGRES must be <host>:<port>, and is {value!r}")
+        environ['PGHOST'], environ['PGPORT'] = host, port
+    else:
+        environ.setdefault('PGHOST', 'localhost')
+        environ.setdefault('PGPORT', '15432')
+    environ.setdefault('PGUSER', 'workitem')
+    environ.setdefault('PGPASSWORD', 'workitem')
+    environ.setdefault('PGDATABASE', 'memory')
+
+
+apply_test_address(os.environ)
 
 import pytest  # noqa: E402
 
