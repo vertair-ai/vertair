@@ -689,9 +689,10 @@ def test_shared_req09_a_planned_row_of_a_shared_prd_belongs_to_each_of_its_proje
 
 
 def test_shared_req09_a_planned_row_merges_with_a_specification_of_the_project_of_the_request(shelf):
-    response = ask(manager(), shelf_body(shelf, [key(shelf['alpha']), row(shelf, 'gamma')]))
+    alice = manager()
+    response = ask(alice, shelf_body(shelf, [key(shelf['alpha']), row(shelf, 'gamma')]))
     assert response.status_code == 201, response.content
-    refused(ask(manager(), shelf_body(shelf, [key(shelf['beta']), row(shelf, 'delta')])), 400,
+    refused(ask(alice, shelf_body(shelf, [key(shelf['beta']), row(shelf, 'delta')])), 400,
             'FEATURES_OF_TWO_PROJECTS')
 
 
