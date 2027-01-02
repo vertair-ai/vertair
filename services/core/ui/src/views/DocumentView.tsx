@@ -7,6 +7,7 @@ import type { TableTarget } from '../editor/tables';
 import { CommentsSidebar } from '../components/CommentsSidebar';
 import { UnsavedChangesDialog, type UnsavedChoice } from '../components/UnsavedChangesDialog';
 import { ConflictDialog, type ConflictChoice } from '../components/ConflictDialog';
+import { ReloadDialog } from '../components/ReloadDialog';
 import { useOpenQuestion } from '../chat/openQuestion';
 import { useReportOpen } from '../chat/openThing';
 import { FolderSidebar } from '../components/FolderSidebar';
@@ -25,7 +26,7 @@ import { MarkdownEditor, type EditorHandle, type EditorSelection } from '../edit
 import { setLinkHandler } from '../editor/openLink';
 import { useDocument } from '../document/useDocument';
 import { guardClose } from '../platform/lifecycle';
-import { GateError, NoAnswerError } from '../platform/api';
+import { ApiError, GateError, NoAnswerError } from '../platform/api';
 import { linkTarget, openWeb, refusedText } from '../platform/linkTarget';
 import { OpenLinkBar } from '../components/OpenLinkBar';
 import { useTouch } from '../components/useTouch';
@@ -198,9 +199,11 @@ export function DocumentView({
   const following = useRef(false);
   const [asking, setAsking] = useState<{ name: string; resolve: (c: UnsavedChoice) => void } | null>(null);
   const [conflict, setConflict] = useState<{ name: string; deleted: boolean; resolve: (c: ConflictChoice) => void } | null>(null);
+  // The question before a reload of unsaved text (Document UI Improvement REQ-08): true answers "Discard and reload".
+  const [reloadAsk, setReloadAsk] = useState<{ name: string; resolve: (reload: boolean) => void } | null>(null);
   // Its two dialogs are blocking questions, drawn inside the view. The view stays mounted in a hidden element on another
   // page, so they count only while it is active (Chat on every page, REQ-01).
-  useOpenQuestion(active && (asking !== null || conflict !== null));
+  useOpenQuestion(active && (asking !== null || conflict !== null || reloadAsk !== null));
   // The chat's page reference (REQ-07): the document shown and whether it has unsaved changes. The view stays mounted while
   // hidden, so it reports only while it is active.
   useReportOpen('documents-view', active && opened !== null ? { kind: 'document', id: opened.id ?? opened.ref, title: opened.name, unsaved: session.dirty } : null);
@@ -521,6 +524,85 @@ export function DocumentView({
     },
     [rawAll, opened, listing, refreshListing, openRef, openFile],
   );
+  // True from the press of Reload until its end, question and wait for a save included: a second press does nothing then.
+  // A ref, because two quick presses come before a render.
+  const reloadRun = useRef(false);
+  // True while the document is read again: the button says "Reloading…" and is disabled.
+  const [reloading, setReloading] = useState(false);
+  /**
+   * Reads the open document, its status and the listing again (Document UI Improvement REQ-08). It waits for a running save,
+   * asks first when the text is unsaved, and drops every answer that comes after another document was opened. The new text
+   * replaces the old one as one undo step, and the document is then clean. A failed read of the text changes nothing and
+   * shows the error; a failed read of the status or the listing keeps the new text and shows its error.
+   */
+  const reload = useCallback(async () => {
+    const id = activeRef.current;
+    const doc = opened;
+    if (reloadRun.current || id === null || doc === null) return;
+    reloadRun.current = true;
+    const stillOpen = () => activeRef.current === id && openedRefNow.current === doc.ref;
+    try {
+      // A save that runs ends first, with any save remembered behind it.
+      for (let run = saveRun.current; run !== null; run = saveRun.current) await (run.again ?? run.promise);
+      if (!stillOpen()) return;
+      const tab = session.peek(id);
+      if (tab === null) return;
+      const mayDiscard = async () => {
+        const yes = await new Promise<boolean>((resolve) => setReloadAsk({ name: tab.meta.name, resolve }));
+        setReloadAsk(null);
+        return yes && stillOpen();
+      };
+      if (tab.dirty && !(await mayDiscard())) return;
+      setReloading(true);
+      const [read, readStat, readList] = await Promise.allSettled([
+        readDocument(doc.ref),
+        doc.id === null ? Promise.resolve(null) : readStatus(doc.id),
+        readListing(),
+      ]);
+      if (!stillOpen()) return;
+      if (readList.status === 'fulfilled') setListing(readList.value);
+      const gone = (read.status === 'rejected' && read.reason instanceof ApiError && read.reason.status === 404) || (readList.status === 'fulfilled' && locate(readList.value, doc.ref) === null);
+      if (gone) {
+        setError(`${doc.name} is not in the library.`);
+        return;
+      }
+      if (read.status === 'rejected') {
+        failed(read.reason);
+        return;
+      }
+      const decoded = decodeText(read.value.bytes);
+      if (decoded === null) {
+        // No longer text: it opens as it would from the library, with its size and the download.
+        setReloading(false);
+        await loadRef.current(doc.ref);
+        return;
+      }
+      // Text typed while the document was read is unsaved text too: it is not discarded without the question.
+      if (!tab.dirty && session.peek(id)?.dirty && !(await mayDiscard())) return;
+      if (editor.current === null) return;
+      const before = session.peek(id)?.meta ?? tab.meta;
+      setError(null);
+      // In the same turn, so that the unsaved sign does not flash between the new text and its record.
+      editor.current.replaceText(decoded);
+      session.reloaded(id, { ...before, etag: read.value.etag }, decoded);
+      if (readStat.status === 'fulfilled' && readStat.value !== null) {
+        setStatus(readStat.value);
+        setFactsStatus(readStat.value);
+        setBriefId(readStat.value.documentType === BUILD_BRIEF ? doc.id : null);
+      } else if (readStat.status === 'rejected') failed(readStat.reason);
+      if (readList.status === 'rejected') failed(readList.reason);
+      reloadByStatus();
+    } finally {
+      reloadRun.current = false;
+      setReloading(false);
+    }
+  }, [opened, session.peek, session.reloaded, reloadByStatus]);
+  // Track B6's notice "This document has changed" calls the reload through this ref.
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
   const followRef = useRef(followLink);
   followRef.current = followLink;
   // Ctrl/Cmd+click on a link in the text or in a table cell.
@@ -822,6 +904,11 @@ export function DocumentView({
               </button>
             )}
             {meta !== null && (
+              <button type="button" onClick={() => void reloadRef.current()} disabled={reloading} className="score-ui cursor-pointer rounded-control border border-border bg-transparent px-3 py-1 text-foreground disabled:cursor-default disabled:opacity-50">
+                {reloading ? 'Reloading…' : 'Reload'}
+              </button>
+            )}
+            {meta !== null && (
               <button type="button" aria-pressed={commentsOpen} onClick={() => { setSelectedKey(null); setDraft(null); setCommentsOpen((o) => !o); }} className={`score-ui cursor-pointer rounded-control border px-3 py-1 ${commentsOpen ? 'border-foreground bg-foreground text-background' : 'border-border bg-transparent text-foreground hover:bg-surface'}`}>
                 Comments
               </button>
@@ -978,6 +1065,7 @@ export function DocumentView({
       )}
       {conflict !== null && <ConflictDialog name={conflict.name} deleted={conflict.deleted} onChoose={conflict.resolve} />}
       {asking !== null && <UnsavedChangesDialog name={asking.name} onChoose={asking.resolve} />}
+      {reloadAsk !== null && <ReloadDialog name={reloadAsk.name} onCancel={() => reloadAsk.resolve(false)} onReload={() => reloadAsk.resolve(true)} />}
     </div>
   );
 }
