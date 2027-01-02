@@ -35,8 +35,51 @@ const CAUSE = {
 
 const realClock = {
   now: () => Date.now(),
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  // Unreferenced, so that a pending check of the limit keeps no process alive.
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms).unref()),
 };
+
+// How often the suite's own limit is checked while it runs (REQ-09), and the
+// real pause before each check.
+const LIMIT_CHECK_MS = 1000;
+const LIMIT_PAUSE_MS = 10;
+
+// Resolves to true once `limitMs` have passed since `startMs` on `clock`, and
+// to false once `state.done` is set. Before each check it also waits a short
+// real pause, so that a clock of a test, whose sleep returns at once, cannot
+// run through the limit before the suite's command has had its turn.
+async function limitPassed(clock, startMs, limitMs, state) {
+  for (;;) {
+    await new Promise((r) => setTimeout(r, LIMIT_PAUSE_MS));
+    if (state.done) return false;
+    const elapsed = clock.now() - startMs;
+    if (elapsed >= limitMs) return true;
+    await clock.sleep(Math.min(LIMIT_CHECK_MS, limitMs - elapsed));
+  }
+}
+
+// Runs the suite's container and stops it with `docker kill` when it runs
+// longer than the suite's `timeoutMinutes` (REQ-09). Resolves to
+// {code, timedOut}.
+async function startWithLimit(engine, suite, container, logFile, clock) {
+  const state = { done: false };
+  const started = clock.now();
+  const ran = engine.docker(['start', '-a', container], { logFile });
+  const finished = ran.then(
+    () => 'finished',
+    () => 'finished',
+  );
+  const limitMs = suite.timeoutMinutes * 60 * 1000;
+  const first = await Promise.race([finished, limitPassed(clock, started, limitMs, state).then((p) => (p ? 'limit' : 'finished'))]);
+  state.done = true;
+  if (first === 'limit') {
+    await engine.docker(['kill', container]).catch(() => {});
+    const result = await ran;
+    return { code: result.code, timedOut: true };
+  }
+  const result = await ran;
+  return { code: result.code, timedOut: false };
+}
 
 function labelArgs(labels) {
   return ['--label', `${LABEL_RUN}=${labels.run}`, '--label', `${LABEL_EXPIRES}=${labels.expires}`];
@@ -229,8 +272,9 @@ async function runAttempt({ engine, suite, commit, number, labels, cwd = process
     }
 
     fs.mkdirSync(path.dirname(logFile), { recursive: true });
-    const ran = await engine.docker(['start', '-a', container], { logFile });
+    const ran = await startWithLimit(engine, suite, container, logFile, clock);
     outcome.exitCode = ran.code;
+    outcome.timedOut = ran.timedOut;
 
     fs.mkdirSync(path.dirname(resultFile), { recursive: true });
     fs.rmSync(resultFile, { force: true });
@@ -248,4 +292,4 @@ async function runAttempt({ engine, suite, commit, number, labels, cwd = process
   }
 }
 
-module.exports = { serviceArgs, suiteArgs, runAttempt, READY_INTERVAL_MS };
+module.exports = { serviceArgs, suiteArgs, runAttempt, READY_INTERVAL_MS, LIMIT_CHECK_MS };
