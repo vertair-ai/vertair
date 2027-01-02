@@ -2,7 +2,7 @@ import type { WorkItemMoves } from '../../platform/moves';
 
 /**
  * A full answer of `GET /api/work-item-moves` (work-item paths REQ-12): the output of
- * `services/core/workitems/move_paths.py` `drawing()` at Source 67a5400, with every row, start, path and group.
+ * `services/core/workitems/move_paths.py` `drawing()` at Source 24591ea, with every row, start, path and group.
  * The texts of the paths, moves, events and groups live here and in Core, never in the view.
  */
 export const MOVES: WorkItemMoves = {
