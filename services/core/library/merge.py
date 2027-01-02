@@ -26,7 +26,10 @@ One merge, under ``gitrepo.git_lock``:
    names its governing PRD in ``governingPrds``, by path or artifact id; the
    four refusals are ``_governing_prds``'s (Governing PRD Link REQ-03). They
    are decided from the call alone, so an added file the call gives no type
-   holds nobody's merge up (REQ-09).
+   holds nobody's merge up (REQ-09). ``documentProjects`` names the projects
+   of an added PRD or Feature Specification; its five refusals are
+   ``_document_projects``'s (Shared Library REQ-04). A specification whose
+   PRD this merge adds is judged by the projects the call gives that PRD.
 4. **Commit.** One commit on ``main`` with the merged tree and ``main`` as
    its only parent (a squash), the actor in its ``Actor:`` trailer;
    ``main``'s checkout fast-forwards to it.
@@ -38,7 +41,10 @@ One merge, under ``gitrepo.git_lock``:
    commit: each added file is registered with the merge's actor (a path
    that already has a record keeps it, its type and its governing PRD, and is
    announced instead), the added PRDs before the documents they govern, and each
-   changed registered document is announced with the commit. If that
+   changed registered document is announced with the commit. Each new
+   specification's project is judged again under the PRDs' locks (Shared
+   Library REQ-04): when it no longer fits, the specification is registered
+   without a project and named in ``failed``. If that
    transaction fails the merge stands, the response says ``coreNotified``
    ``no``, and the next reconcile pass makes the announcements (REQ-19).
 7. **Automatic collaboration** (Automatic Collaboration REQ-01), still under
@@ -61,7 +67,7 @@ from django.db.models import Q
 from artifacts.models import (FEATURE_TYPE, PRD_NO_RECORD, PRD_ONLY_FOR_FEATURE, PRD_REQUIRED, PRD_TYPE, PRD_WRONG_TYPE,
                               Artifact, DocumentType, MetadataRefused, lock_records, require_prd)
 
-from . import announce, collaboration, gitrepo
+from . import announce, collaboration, document_projects as projects_of, gitrepo
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +99,15 @@ def _merge_tree(repo: gitrepo.Repo, ours: str, theirs: str) -> tuple[str, list[s
 # right to set metadata, so the merge never applies them.
 KEPT_RECORD = ('the document already had a record: the type and the governing PRD were not applied; '
                'the metadata call sets them')
+
+# Shared Library REQ-04: the same for the projects the call names.
+KEPT_PROJECTS = ('the document already had a record: the projects were not applied; the metadata call sets them')
+KEPT_RECORD_AND_PROJECTS = ('the document already had a record: the type, the governing PRD and the projects were '
+                            'not applied; the metadata call sets them')
+
+# Shared Library REQ-04: the reasons ``_document_projects`` refuses a merge.
+PROJECTS_ONLY_FOR_NEW = f'only a new {PRD_TYPE} or a new {FEATURE_TYPE} of this merge has projects in documentProjects'
+ONE_PROJECT_ONLY = f'a {FEATURE_TYPE} belongs to one project'
 
 REGULAR_FILE_MODES = ('100644', '100755')
 
@@ -159,11 +174,14 @@ def _unregistrable(repo: gitrepo.Repo, relative: str) -> str | None:
 
 
 def _notify_core(repo: gitrepo.Repo, *, commit: str, actor: str, added: list[str], changed: list[str],
-                 document_types: dict[str, str], prds: dict[str, uuid.UUID | str]) -> dict:
+                 document_types: dict[str, str], prds: dict[str, uuid.UUID | str],
+                 document_projects: dict[str, list[str]] | None = None) -> dict:
     """REQ-17's registration and REQ-18's announcement, in one transaction.
     Never raises: a failure is ``coreNotified`` ``no``. ``prds`` is what
     ``_governing_prds`` returned: each added specification's PRD, by id, or by
-    path when this merge registers it."""
+    path when this merge registers it. ``document_projects`` is the call's
+    ``documentProjects``, which ``_document_projects`` has checked."""
+    document_projects = document_projects or {}
     registered, announced, failed = [], [], []
     try:
         with transaction.atomic():
@@ -183,9 +201,15 @@ def _notify_core(repo: gitrepo.Repo, *, commit: str, actor: str, added: list[str
                     named = prds[relative]
                     prd = locked.get(named) if isinstance(named, uuid.UUID) else new_prds.get(named)
                 if record is not None:
-                    if document_type == FEATURE_TYPE and (
-                            record.document_type_id != FEATURE_TYPE or prd is None or record.governing_prd_id != prd.pk):
-                        failed.append({'path': relative, 'reason': KEPT_RECORD})
+                    kept_link = document_type == FEATURE_TYPE and (
+                        record.document_type_id != FEATURE_TYPE or prd is None or record.governing_prd_id != prd.pk)
+                    # Shared Library REQ-04: an entry for a path with a record
+                    # changes nothing, as for its type and its PRD.
+                    kept_projects = relative in document_projects
+                    if kept_link or kept_projects:
+                        reason = (KEPT_RECORD_AND_PROJECTS if kept_link and kept_projects
+                                  else KEPT_RECORD if kept_link else KEPT_PROJECTS)
+                        failed.append({'path': relative, 'reason': reason})
                     announce.announce_change(record, commit=commit)
                     announced.append({'path': relative, 'id': str(record.id)})
                     continue
@@ -200,8 +224,16 @@ def _notify_core(repo: gitrepo.Repo, *, commit: str, actor: str, added: list[str
                         failed.append({'path': relative, 'reason': f'registered with no type and no governing PRD: '
                                                                    f'{err}. Set both with the metadata call'})
                         document_type = prd = None
+                projects = list(document_projects.get(relative, ()))
+                if document_type == FEATURE_TYPE:
+                    projects, reason = _project_under_lock(repo, relative, prd, projects)
+                    if reason is not None:
+                        failed.append({'path': relative, 'reason': reason})
+                elif document_type != PRD_TYPE:
+                    projects = []
                 artifact = announce.register_git_file(repo.record_path(relative), commit=commit, actor=actor,
-                                                      document_type=document_type, governing_prd=prd)
+                                                      document_type=document_type, governing_prd=prd,
+                                                      projects=projects)
                 if document_type == PRD_TYPE:
                     new_prds[relative] = artifact
                 registered.append({'path': relative, 'id': str(artifact.id)})
@@ -214,6 +246,103 @@ def _notify_core(repo: gitrepo.Repo, *, commit: str, actor: str, added: list[str
         logger.exception('library merge %s: Core was not notified; the next reconcile pass announces it', commit)
         return {'coreNotified': 'no', 'registered': [], 'announced': [], 'failed': []}
     return {'coreNotified': 'yes', 'registered': registered, 'announced': announced, 'failed': failed}
+
+
+def _project_under_lock(repo: gitrepo.Repo, relative: str, prd: Artifact,
+                        named: list[str]) -> tuple[list[str], str | None]:
+    """The project a new specification stores, judged again with its PRD's
+    row locked (Shared Library REQ-04), and why it lost the one the call
+    named, or None. ``prd`` is the PRD as it is now: a record this merge
+    locked, or one it has just registered."""
+    answer = projects_of.of(_will_be(repo, relative, FEATURE_TYPE, []), prd=prd)
+    if not answer.choices:
+        # A PRD of one project, or none: the specification stores nothing.
+        if named and tuple(named) != answer.names:
+            return [], (f'registered without a project: the project {named[0]} is no longer one of its {PRD_TYPE}, '
+                        f'whose projects are: {", ".join(answer.names) or "none"}. Set it with the metadata call')
+        return [], None
+    if named and named[0] in answer.choices:
+        return named[:1], None
+    if named:
+        why = f'the project {named[0]} is no longer one of its {PRD_TYPE}'
+    else:
+        why = f'its {PRD_TYPE} has become shared and documentProjects named no project for it'
+    return [], (f'registered without a project: {why}; the projects of its {PRD_TYPE}: '
+                f'{", ".join(answer.choices)}. Set it with the metadata call')
+
+
+def _will_be(repo: gitrepo.Repo, relative: str, type_name: str | None, projects) -> Artifact:
+    """An unsaved record of an added file as it will be registered, for
+    ``document_projects.of``."""
+    return Artifact(file=repo.record_path(relative), document_type_id=type_name, projects=list(projects or ()))
+
+
+def validate_document_projects(document_projects) -> dict[str, list[str]]:
+    """``{path: [project, ...]}``, each list of different, non-empty names
+    (Shared Library REQ-04). What each names is checked against the merge
+    (``_document_projects``)."""
+    if document_projects is None:
+        return {}
+    if not isinstance(document_projects, dict) or not all(
+            isinstance(path, str) and isinstance(names, list) and names
+            and all(isinstance(name, str) and name for name in names) and len(set(names)) == len(names)
+            for path, names in document_projects.items()):
+        raise MergeRefused(400, {'error': 'documentProjects must map a path to a list of different, non-empty '
+                                          'project names'})
+    return {path: list(names) for path, names in document_projects.items()}
+
+
+def _document_projects(repo: gitrepo.Repo, *, added: list[str], document_types: dict[str, str],
+                       prds: dict[str, uuid.UUID | str],
+                       document_projects: dict[str, list[str]]) -> None:
+    """REQ-04's five refusals (Shared Library), each with every path it
+    concerns, decided from the call and the records before anything is
+    committed. ``prds`` is what ``_governing_prds`` returned. A specification
+    whose PRD this merge adds is judged by the projects the call gives that
+    PRD; a PRD without an entry belongs to its present answer."""
+    def refuse(error: str, paths):
+        if paths:
+            raise MergeRefused(400, {'error': error, 'paths': sorted(paths)})
+
+    if not document_projects and not any(name == FEATURE_TYPE for name in document_types.values()):
+        return
+    # 5. Only a new PRD or a new specification of this request.
+    refuse(PROJECTS_ONLY_FOR_NEW, [path for path in document_projects
+                                   if path not in added or document_types.get(path) not in (PRD_TYPE, FEATURE_TYPE)])
+    # 4. Every name is registered and connected to this repository.
+    unknown = sorted({name for names in document_projects.values() for name in names
+                      if not projects_of.is_connected(name, repo.name)})
+    refuse(f'not a project connected to the library repository {repo.name}: {", ".join(unknown)}',
+           [path for path, names in document_projects.items() if set(names) & set(unknown)])
+    # 3. A specification belongs to one project.
+    refuse(ONE_PROJECT_ONLY, [path for path, names in document_projects.items()
+                              if document_types.get(path) == FEATURE_TYPE and len(names) > 1])
+
+    existing = {named for named in prds.values() if isinstance(named, uuid.UUID)}
+    records = {row.pk: row for row in Artifact.objects.filter(pk__in=existing)}
+    new_prds = {path: _will_be(repo, path, PRD_TYPE, document_projects.get(path))
+                for path, name in document_types.items() if name == PRD_TYPE}
+    wrong, missing = {}, {}
+    for path, name in document_types.items():
+        if name != FEATURE_TYPE:
+            continue
+        named = prds.get(path)
+        prd = records.get(named) if isinstance(named, uuid.UUID) else new_prds.get(named)
+        answer = projects_of.of(_will_be(repo, path, FEATURE_TYPE, []), prd=prd)
+        given = document_projects.get(path)
+        prd_names = answer.choices or answer.names
+        if answer.choices and not given:
+            missing[path] = prd_names
+        elif given and given[0] not in prd_names:
+            wrong[path] = (given[0], prd_names)
+    # 2. A specification names a project that its PRD does not have.
+    if wrong:
+        refuse('; '.join(sorted({f'the project {project} is not one of its {PRD_TYPE}, whose projects are: '
+                                 f'{", ".join(names) or "none"}' for project, names in wrong.values()})), wrong)
+    # 1. A specification of a shared PRD names no project.
+    if missing:
+        refuse('; '.join(sorted({f'a project is missing in documentProjects; the projects of its {PRD_TYPE}: '
+                                 f'{", ".join(names)}' for names in missing.values()})), missing)
 
 
 def validate_document_types(document_types) -> dict[str, str]:
@@ -284,7 +413,8 @@ def _governing_prds(repo: gitrepo.Repo, *, added: list[str], document_types: dic
 
 
 def merge(repo: gitrepo.Repo, *, actor: str, document_types: dict[str, str],
-          governing_prds: dict[str, str] | None = None, on_behalf_of: str | None = None) -> dict:
+          governing_prds: dict[str, str] | None = None, on_behalf_of: str | None = None,
+          document_projects: dict[str, list[str]] | None = None) -> dict:
     """Squash-merge the working tree into ``main``. Returns the response
     body; raises ``MergeRefused`` when nothing was committed for a reason
     the caller answers. ``on_behalf_of``, given only for a chat session's
@@ -327,6 +457,8 @@ def merge(repo: gitrepo.Repo, *, actor: str, document_types: dict[str, str],
                         'paths': too_long})
                 prds = _governing_prds(repo, added=added, document_types=document_types,
                                        governing_prds=governing_prds or {})
+                _document_projects(repo, added=added, document_types=document_types, prds=prds,
+                                   document_projects=document_projects or {})
         except BaseException:
             # The index goes back to work's commit; the files are untouched.
             with contextlib.suppress(gitrepo.WorkTreeRefused):
@@ -343,6 +475,6 @@ def merge(repo: gitrepo.Repo, *, actor: str, document_types: dict[str, str],
         work_equals_main = _catch_up(repo, work_before=work_before, snapshot=snapshot, target=commit)
         body = {'result': 'merged', 'commit': commit, 'actor': actor, 'workEqualsMain': work_equals_main}
         body.update(_notify_core(repo, commit=commit, actor=actor, added=added, changed=changed,
-                                 document_types=document_types, prds=prds))
+                                 document_types=document_types, prds=prds, document_projects=document_projects))
         collaboration.after_merge(repo, commit=commit, added=added, changed=changed)
         return body

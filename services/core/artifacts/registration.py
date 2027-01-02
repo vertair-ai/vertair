@@ -36,8 +36,8 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import events, storage
-from .models import (SOURCE_AGENT, UNSET, Artifact, DocumentType, MetadataRefused, check_governing_prd,
-                     lock_records, record_governing_prd, start_as_draft)
+from .models import (FEATURE_TYPE, PRD_TYPE, SOURCE_AGENT, UNSET, Artifact, DocumentType, MetadataRefused,
+                     check_governing_prd, lock_records, record_governing_prd, start_as_draft)
 
 
 class RegistrationRefused(Exception):
@@ -82,13 +82,25 @@ def _confined_source(agent_id: str, incoming_path: str) -> str:
 def _governing_prd(document_type: str | None, governing_prd) -> Artifact | None:
     """The PRD a file registered with this type links, or the refusal
     (Governing PRD Link REQ-04). Its row is locked until the caller's
-    transaction ends."""
+    transaction ends. A specification of a shared PRD is refused here too
+    (Shared Library REQ-04): this route names no project, so it is added by
+    a merge into the library, which does."""
     try:
         with transaction.atomic():
             records = {} if governing_prd is UNSET else lock_records([governing_prd])
-            return check_governing_prd(Artifact(), document_type, governing_prd, records)
+            prd = check_governing_prd(Artifact(), document_type, governing_prd, records)
     except MetadataRefused as err:
         raise RegistrationRefused(err.http_status, str(err)) from None
+    if prd is not None and document_type == FEATURE_TYPE:
+        # The ``library`` app imports this app, so its module is imported here.
+        from library import document_projects
+
+        names = document_projects.of(prd).names
+        if len(names) > 1:
+            raise RegistrationRefused(400, f'its {PRD_TYPE} is shared by the projects {", ".join(names)}: a '
+                                           f'{FEATURE_TYPE} of a shared {PRD_TYPE} names one of them, so add the '
+                                           'file by a merge into the library, with its project in documentProjects')
+    return prd
 
 
 def register_incoming(*, agent_id: str, session_id: str, incoming_path: str, original_filename: str,
