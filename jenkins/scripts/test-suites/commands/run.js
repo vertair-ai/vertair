@@ -19,6 +19,10 @@
 // test failure, and the suites not tested keep their cause; otherwise any
 // cause writes test-evidence/infrastructure with the first cause (REQ-12).
 //
+// Every printed line and every written file passes through `scrub` (REQ-14),
+// and the suites' logs are scrubbed as each attempt ends (S/attempt.js). It
+// writes test-evidence/evidence.json (REQ-14), also for a plan with no suite.
+//
 // Exit 0 passed, or nothing to run; 1 a suite failed; 3 infrastructure
 // failure; 64 when there is no plan.json.
 
@@ -32,6 +36,8 @@ const { runSuites, notTestedOutcome, isPassed, PASSED_SECOND } = require('../run
 const { checkSpace } = require('../space');
 const { writeInfrastructure, watchFirstCall, ENGINE_CAUSE } = require('../causes');
 const { buildSummary } = require('../summary');
+const { buildEvidence, writeEvidence } = require('../evidence');
+const { secretValues, scrub, scrubbingWriter } = require('../scrub');
 const sweep = require('./sweep');
 const { selectedSuites } = require('./limit');
 
@@ -42,31 +48,34 @@ const DESCRIPTION_FILE = 'description.txt';
 // The build's description, word for word (REQ-09).
 const description = (names) => `Tests passed on the second attempt: ${names.join(', ')}`;
 
-function writeDescription(cwd, names) {
+function writeDescription(cwd, names, secrets) {
   const file = path.join(cwd, RUN_DIR, DESCRIPTION_FILE);
   if (names.length === 0) {
     fs.rmSync(file, { force: true });
     return;
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${description(names)}\n`);
+  fs.writeFileSync(file, scrub(`${description(names)}\n`, secrets));
 }
 
-function writePassed(cwd, names) {
+function writePassed(cwd, names, secrets) {
   const file = path.join(cwd, RUN_DIR, PASSED_FILE);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, names.join(' '));
+  fs.writeFileSync(file, scrub(names.join(' '), secrets));
 }
 
 // Writes test-evidence/summary.txt and prints the summary as the last lines.
-function writeSummary(cwd, out, text) {
+function writeSummary(cwd, out, raw, secrets) {
+  const text = scrub(raw, secrets);
   const file = path.join(cwd, EVIDENCE_DIR, SUMMARY_FILE);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${text}\n`);
   out.write(`${text}\n`);
 }
 
-async function main(_args, env = {}, { cwd = process.cwd(), out = process.stdout, engine, host, clock } = {}) {
+async function main(_args, env = {}, { cwd = process.cwd(), out: rawOut = process.stdout, engine, host, clock } = {}) {
+  const secrets = secretValues(env);
+  const out = scrubbingWriter(rawOut, secrets);
   const plan = readPlan(cwd);
   if (plan === null) {
     process.stderr.write('test-suites: run: there is no plan.json; run `plan` first\n');
@@ -78,8 +87,10 @@ async function main(_args, env = {}, { cwd = process.cwd(), out = process.stdout
     return EXIT.USAGE;
   }
   if (suites.length === 0) {
-    // Nothing runs: no summary, as no requirement gives one for this run.
-    writePassed(cwd, []);
+    // Nothing runs: no summary, as no requirement gives one for this run. The
+    // evidence holds the plan's scope and cause, and every suite `not run`.
+    writePassed(cwd, [], secrets);
+    writeEvidence(cwd, buildEvidence({ plan, outcome: notTestedOutcome(plan, null) }), secrets);
     return EXIT.PASSED;
   }
 
@@ -106,14 +117,15 @@ async function main(_args, env = {}, { cwd = process.cwd(), out = process.stdout
     }
   }
 
-  writePassed(cwd, outcome.suites.filter((s) => isPassed(s.status)).map((s) => s.name));
-  writeDescription(cwd, outcome.suites.filter((s) => s.status === PASSED_SECOND).map((s) => s.name));
-  writeSummary(cwd, out, buildSummary({ plan, outcome, buildUrl: env.BUILD_URL, cwd }));
+  writePassed(cwd, outcome.suites.filter((s) => isPassed(s.status)).map((s) => s.name), secrets);
+  writeDescription(cwd, outcome.suites.filter((s) => s.status === PASSED_SECOND).map((s) => s.name), secrets);
+  writeEvidence(cwd, buildEvidence({ plan, outcome }), secrets);
+  writeSummary(cwd, out, buildSummary({ plan, outcome, buildUrl: env.BUILD_URL, cwd }), secrets);
   // A suite that failed both attempts takes precedence over any cause.
   if (outcome.suites.some((s) => s.status === 'failed')) return EXIT.FAILED;
   const cause = outcome.infra || (outcome.suites.find((s) => s.status === 'not tested') || {}).reason;
   if (cause) {
-    writeInfrastructure(cwd, cause);
+    writeInfrastructure(cwd, scrub(cause, secrets));
     return EXIT.INFRASTRUCTURE;
   }
   return EXIT.PASSED;

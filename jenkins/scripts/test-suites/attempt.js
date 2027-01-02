@@ -18,6 +18,7 @@ const { spawn } = require('node:child_process');
 const { EVIDENCE_DIR, RUN_DIR } = require('./paths');
 const { readResults } = require('./results');
 const { LABEL_RUN, LABEL_EXPIRES } = require('./engine');
+const { secretValues, scrubFile } = require('./scrub');
 
 const READY_INTERVAL_MS = 2000;
 const RESULTS_DIR_IN_CONTAINER = '/vertair-results';
@@ -211,7 +212,9 @@ async function waitReady(engine, suite, service, id, clock) {
 
 // One attempt of one suite. Resolves to
 // {number, exitCode, durationSeconds, results, timedOut, infra, log}.
-async function runAttempt({ engine, suite, commit, number, labels, cwd = process.cwd(), clock = realClock }) {
+// `secrets` are the values to remove from the log (REQ-14), by default those
+// of the controller's environment.
+async function runAttempt({ engine, suite, commit, number, labels, cwd = process.cwd(), clock = realClock, secrets }) {
   const started = clock.now();
   const logName = `${suite.name}-${number}.log`;
   const logFile = path.join(cwd, EVIDENCE_DIR, logName);
@@ -288,6 +291,8 @@ async function runAttempt({ engine, suite, commit, number, labels, cwd = process
       await engine.docker(['rm', '-f', '-v', id]).catch(() => {});
     }
     if (networkCreated) await engine.docker(['network', 'rm', network]).catch(() => {});
+    // The attempt has ended: its log loses every secret before anything reads it.
+    scrubFile(logFile, secrets || secretValues(process.env));
     outcome.durationSeconds = Math.round((clock.now() - started) / 1000);
   }
 }
