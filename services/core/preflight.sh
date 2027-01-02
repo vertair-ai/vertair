@@ -132,7 +132,21 @@ suite_lock_state() {
   if flock -n "$LOCK_FILE" true 2>/dev/null; then printf 'free\n'; else printf 'other\n'; fi
 }
 
-PREFLIGHT_LOCK_STATE="$(suite_lock_state)" \
+# A suite declared to the pipeline is given its own Postgres and Redis, named
+# by TEST_POSTGRES and TEST_REDIS (run_tests.sh has already exported PGHOST and
+# PGPORT from them). With both set, this run shares no service with any other
+# run, so there is no suite lock to take, and the lock file is not touched:
+# even `flock -n` creates it. The state is `declared`, and it never reaches
+# the terminate-and-drop path — backends on a test database of a suite's own
+# fresh Postgres mean something this script cannot explain, so it refuses.
+# With either unset, the lock is read as it always was.
+if [ -n "${TEST_POSTGRES:-}" ] && [ -n "${TEST_REDIS:-}" ]; then
+  lock_state=declared
+else
+  lock_state="$(suite_lock_state)"
+fi
+
+PREFLIGHT_LOCK_STATE="$lock_state" \
 PREFLIGHT_LOCK_FILE="$LOCK_FILE" \
 PREFLIGHT_ORPHAN_IDLE_S="$ORPHAN_IDLE_S" \
 PREFLIGHT_TEST_DB="test_${PGDATABASE:?preflight.sh needs the suite environment — run it through ./run_tests.sh, which exports PGDATABASE and the rest}" \
@@ -186,6 +200,10 @@ try:
     conn = psycopg2.connect(host=PGHOST, port=PGPORT, user=os.environ['PGUSER'],
                             password=os.environ['PGPASSWORD'], dbname=os.environ['PGDATABASE'])
 except psycopg2.OperationalError as exc:
+    if LOCK_STATE == 'declared':
+        print(f'\nrun_tests.sh preflight: cannot reach the test Postgres at {PGHOST}:{PGPORT}, '
+              f'the address in TEST_POSTGRES ({str(exc).strip()}).\n', file=sys.stderr)
+        sys.exit(1)
     # Not row 4, but this check is the first thing to touch Postgres, so a
     # stopped test container would otherwise meet a traceback here instead of
     # pytest's own message.
@@ -211,6 +229,17 @@ with conn.cursor() as cur:
         # interactive=False; only connections stop that, so there is nothing
         # here to fix.
         sys.exit(0)
+
+    if LOCK_STATE == 'declared':
+        print(f'\nrun_tests.sh preflight: {TEST_DB} has {len(backends)} other connection(s). '
+              f'TEST_POSTGRES and TEST_REDIS are set, so this run is a declared suite with a '
+              f'Postgres of its own at {PGHOST}:{PGPORT}, and it takes no suite lock. Without the '
+              f'lock nothing proves these backends are a dead run\'s, so they are not touched.',
+              file=sys.stderr)
+        for pid, state, query, idle in backends:
+            print(f'    pid {pid:<8} {state or "?":<20} idle {idle or 0:.0f}s    last statement: {query!r}',
+                  file=sys.stderr)
+        sys.exit(1)
 
     if LOCK_STATE == 'other':
         refuse(f'{TEST_DB} has {len(backends)} other connection(s), and a process that is not an '

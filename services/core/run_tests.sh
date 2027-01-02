@@ -8,6 +8,29 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# A suite declared to the pipeline is given the addresses of its own services
+# in TEST_POSTGRES and TEST_REDIS, each <host>:<port>. A set one replaces the
+# address variables below; an unset one leaves them as they always were, so a
+# developer's own run does not change. conftest.py reads the same two settings.
+# With both set, preflight.sh takes no suite lock: see "declared" there.
+split_address() {
+  local name="$1" value="$2"
+  if [[ ! "$value" =~ ^(.+):([0-9]+)$ ]]; then
+    printf 'run_tests.sh: %s must be <host>:<port>, and is "%s"\n' "$name" "$value" >&2
+    exit 78
+  fi
+}
+if [ -n "${TEST_POSTGRES:-}" ]; then
+  split_address TEST_POSTGRES "$TEST_POSTGRES"
+  PGHOST="${BASH_REMATCH[1]}"
+  PGPORT="${BASH_REMATCH[2]}"
+fi
+if [ -n "${TEST_REDIS:-}" ]; then
+  split_address TEST_REDIS "$TEST_REDIS"
+  REDIS_TEST_URL="redis://${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
+  REDIS_URL="$REDIS_TEST_URL"
+fi
+
 export PGHOST="${PGHOST:-localhost}"
 export PGPORT="${PGPORT:-15432}"
 export PGUSER="${PGUSER:-workitem}"
