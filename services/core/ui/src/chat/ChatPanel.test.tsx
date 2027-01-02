@@ -115,6 +115,7 @@ describe('the Chat panel (REQ-01)', () => {
       const c = reply.querySelector<HTMLElement>('.cm-content')!;
       expect(c.textContent).toContain('Summary');
       expect(c.textContent).not.toContain('**');
+      expect(c.textContent).not.toContain('`');
       return c;
     });
     expect(shown.textContent).not.toContain('##');
