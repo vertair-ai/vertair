@@ -20,6 +20,21 @@ const REPORTS_KEPT = 20;
 
 const rePromptId = reportId => `re-prompt:${reportId}`;
 
+// Session Recovery REQ-05: the new attempt after a failed session takes its id
+// from the failed report, as the re-prompt does from a silent one. One report
+// is silent or has a recovery, never both, so the two ids never meet.
+const recoveryDispatchId = reportId => `recovery:${reportId}`;
+
+// The new attempt's evidence (REQ-06): the failed dispatch's id, path and
+// evidence, the cause, and the failed dispatch's `resumes` when it has one.
+// `failed` is the flight's latest dispatch, the failed session's own.
+function recoveryEvidence(failed, cause) {
+  return {
+    kind: 'recovery', endedDispatchId: failed.dispatchId, path: failed.path, evidence: failed.evidence ?? null, cause,
+    ...(failed.resumes ? { resumes: failed.resumes } : {}),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // The mark and the verdict
 // ---------------------------------------------------------------------------
@@ -188,6 +203,25 @@ function isWanted(full, flight, held, dispatchIds) {
     && !(held && !dispatchIds.includes(held.dispatchId));
 }
 
+// Session Recovery REQ-06's four conditions for a new attempt, in the form
+// isWanted takes them: the latest dispatch is the failed one or the new
+// attempt itself; the item has an agent and was not reassigned, is at no
+// baseline that waits for nobody, and has no status row after the failed
+// dispatch but its own move to `in-progress` (itemStillWaits: every move
+// counts, not only a dispatching one); and no other dispatch holds it. The
+// time is the latest dispatch's, as isWanted takes it.
+//
+// A resume after a usage limit of a new attempt skips them, as isWanted's
+// resume does (Session Recovery REQ-04, Quota-Aware Dispatch REQ-04).
+function isRecoveryWanted(full, flight, held, dispatchIds) {
+  if (full && held && held.resumes && dispatchIds.includes(held.dispatchId)) return true;
+  return Boolean(full && flight && flight.latestDispatch)
+    && dispatchIds.includes(flight.latestDispatch.dispatchId)
+    && !NOT_WAITING_FOR_AN_AGENT.includes(full.status)
+    && itemStillWaits(full, flight.latestDispatch.at)
+    && !(held && !dispatchIds.includes(held.dispatchId));
+}
+
 // ---------------------------------------------------------------------------
 // After a silent session
 // ---------------------------------------------------------------------------
@@ -272,6 +306,9 @@ module.exports = {
   markSubmitted,
   recoveryCause,
   itemStillWaits,
+  recoveryDispatchId,
+  recoveryEvidence,
+  isRecoveryWanted,
   judgeReport,
   isWanted,
   answerSilentSession,

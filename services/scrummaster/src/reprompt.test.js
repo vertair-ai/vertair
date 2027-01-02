@@ -1238,3 +1238,51 @@ test('Session Recovery REQ-02: a report for an item with no flight record is not
   const verdict = await judgeReport(PROJECT, { messageId: nextId(), taskId: 'Z', correlationId: 'x', payload: { status: 'failed', reason: 'timeout' } }, async () => { throw new Error('not read'); });
   assert.deepEqual(verdict, { silent: false, repeated: false, recovery: null, ownPath: null });
 });
+
+// ---------------------------------------------------------------------------
+// Session Recovery REQ-06 — the conditions of the new attempt
+// ---------------------------------------------------------------------------
+
+const { isRecoveryWanted, recoveryDispatchId } = require('./reprompt');
+
+test('Session Recovery REQ-06: isRecoveryWanted holds REQ-06\'s four conditions', () => {
+  const AT = '2026-01-01T00:01:00.000Z';
+  const FAILED = 'ev-arrival';
+  const OWN = recoveryDispatchId('session-1:status');
+  const ids = [FAILED, OWN];
+  const rows = [
+    { id: 'r1', field: 'status', old_value: 'proposed', new_value: 'ready', occurred_at: '2026-01-01T00:00:00.000Z' },
+    { id: 'r2', field: 'status', old_value: 'ready', new_value: 'in-progress', occurred_at: '2026-01-01T00:01:01.000Z' },
+  ];
+  const item = (over = {}) => ({
+    id: 'A', status: 'in-progress', baseline: 'in-progress', assignee_agent_id: 'backend-agent', history: rows, ...over,
+  });
+  const flight = (dispatchId = FAILED) => ({ workItemId: 'A', latestDispatch: { dispatchId, at: AT, path: 'arrival', evidence: null } });
+
+  assert.equal(OWN, 'recovery:session-1:status');
+  assert.equal(isRecoveryWanted(item(), flight(), undefined, ids), true, 'the plain case');
+  assert.equal(isRecoveryWanted(item(), flight(OWN), undefined, ids), true, 'the latest dispatch is this new attempt');
+  assert.equal(isRecoveryWanted(item(), flight(OWN), { dispatchId: OWN }, ids), true, 'its own hold');
+
+  assert.equal(isRecoveryWanted(item(), flight('ev-later'), undefined, ids), false, 'a later dispatch is the latest');
+  assert.equal(isRecoveryWanted(item(), { workItemId: 'A' }, undefined, ids), false, 'no latest dispatch');
+  assert.equal(isRecoveryWanted(null, flight(), undefined, ids), false, 'no item');
+  assert.equal(isRecoveryWanted(item({ assignee_agent_id: null }), flight(), undefined, ids), false, 'no agent');
+  const reassigned = [...rows, { id: 'a1', field: 'assignee_agent_id', old_value: 'backend-agent', new_value: 'frontend-agent', occurred_at: '2026-01-01T00:02:00.000Z' }];
+  assert.equal(isRecoveryWanted(item({ assignee_agent_id: 'frontend-agent', history: reassigned }), flight(), undefined, ids), false, 'reassigned');
+  for (const status of ['done', 'cancelled', 'failed', 'needs-clarification']) {
+    const moved = [...rows, { id: 'r3', field: 'status', old_value: 'in-progress', new_value: status, occurred_at: '2026-01-01T00:02:00.000Z' }];
+    assert.equal(isRecoveryWanted(item({ status, baseline: status, history: moved }), flight(), undefined, ids), false, status);
+    // At such a baseline even with no row after the dispatch.
+    assert.equal(isRecoveryWanted(item({ status: 'custom', baseline: status }), flight(), undefined, ids), false, `baseline ${status}`);
+  }
+  // Every move of a person counts, not only one that dispatches the item.
+  for (const status of ['in-review', 'ready', 'waiting-on-dependency']) {
+    const moved = [...rows, { id: 'r3', field: 'status', old_value: 'in-progress', new_value: status, occurred_at: '2026-01-01T00:02:00.000Z' }];
+    assert.equal(isRecoveryWanted(item({ status, baseline: status, history: moved }), flight(), undefined, ids), false, status);
+  }
+  assert.equal(isRecoveryWanted(item(), flight(), { dispatchId: 'pipeline-retry-1' }, ids), false, 'another dispatch is held');
+  // A resume after a usage limit of the new attempt skips the conditions.
+  const resume = { dispatchId: 'usage-limit:report-1', resumes: FAILED, limitedDispatch: OWN };
+  assert.equal(isRecoveryWanted(item({ status: 'ready', baseline: 'ready' }), flight(OWN), resume, [FAILED, resume.dispatchId]), true);
+});

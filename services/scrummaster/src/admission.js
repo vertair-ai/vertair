@@ -53,12 +53,16 @@
 //                    none. Another status, or another newest row, means that
 //                    the item has left the status it was held in
 //     path           'arrival' | 'rework' | 'cleared-block' | 'pipeline-retry'
-//                    | 'conflict' | 're-prompt'
+//                    | 'conflict' | 're-prompt' | 'recovery'
 //     dispatchId     the dispatch id the release will use
 //     evidence       the retry's evidence object, as buildRetryPrompt takes it;
 //                    for a re-prompt, { kind: 're_prompt', endedDispatchId,
 //                    path, evidence }, which names the dispatch whose session
-//                    reported nothing and holds its path and evidence; or null
+//                    reported nothing and holds its path and evidence; for a
+//                    new attempt after a failed session (Session Recovery
+//                    REQ-06), { kind: 'recovery', endedDispatchId, path,
+//                    evidence, cause }, and `resumes` when the failed dispatch
+//                    had one; or null
 //     firstHeldAt    the time of the first hold
 //     reasons        every current reason, a non-empty list. Each has `kind`,
 //                    `workItemId` (the item waited for, or null for a reason
@@ -135,7 +139,14 @@ const PATHS = Object.freeze({
   PIPELINE_RETRY: 'pipeline-retry',
   CONFLICT: 'conflict',
   RE_PROMPT: 're-prompt',
+  RECOVERY: 'recovery',
 });
+
+// The paths of a dispatch's second session (Session Recovery REQ-04). Such a
+// dispatch has no status move of its own, and its item is read again where it
+// is admitted or held.
+const SECOND_SESSION_PATHS = [PATHS.RE_PROMPT, PATHS.RECOVERY];
+const isSecondSession = attempt => SECOND_SESSION_PATHS.includes(attempt.path);
 
 // Bounds the walk up an item's parents, as dispatchConsumer.js's walk is.
 const MAX_PARENT_WALK = 32;
@@ -535,19 +546,22 @@ async function clarifyForStoppedBlockers(full) {
   return inProjectQueue(full.project, () => clarify(full, blockers));
 }
 
-// The item to go on with: `full`, or for a re-prompt the item read again,
-// because it may have changed since the attempt began. Null for a re-prompt
-// that its item no longer needs (Delivery Monitoring REQ-04). Decides inside
-// the project's queue only: outside it, the answer is a first look.
+// The item to go on with: `full`, or for a re-prompt or a new attempt the item
+// read again, because it may have changed since the attempt began. Null for a
+// second session that its item no longer needs (Delivery Monitoring REQ-04,
+// Session Recovery REQ-06). Decides inside the project's queue only: outside
+// it, the answer is a first look.
 async function itemStillWanting(full, attempt) {
-  if (attempt.path !== PATHS.RE_PROMPT) return full;
+  if (!isSecondSession(attempt)) return full;
   const current = await canonicalWorkItems.getWorkItem(full.id, { full: true });
   const flight = (await readFlights(full.project))[String(full.id)];
   const held = (await readHolds(full.project))[String(full.id)];
   // Required here, because reprompt.js requires this module.
-  const { isWanted } = require('./reprompt');
-  if (isWanted(current, flight, held, [attempt.evidence.endedDispatchId, attempt.dispatchId])) return current;
-  console.log(`[admission] ${full.id} does not need the re-prompt ${attempt.dispatchId} — not dispatched`);
+  const { isWanted, isRecoveryWanted } = require('./reprompt');
+  const wanted = attempt.path === PATHS.RECOVERY ? isRecoveryWanted : isWanted;
+  if (wanted(current, flight, held, [attempt.evidence.endedDispatchId, attempt.dispatchId])) return current;
+  const what = attempt.path === PATHS.RECOVERY ? 'new attempt' : 're-prompt';
+  console.log(`[admission] ${full.id} does not need the ${what} ${attempt.dispatchId} — not dispatched`);
   return null;
 }
 
@@ -726,7 +740,8 @@ function admit(requested, grantedTools, attempt) {
     if (await attemptIsOver(requested, attempt, holds[id])) return { held: holds[id] || attempt };
     const full = await itemStillWanting(requested, attempt);
     if (!full) return { unwanted: true };
-    const isRePrompt = attempt.path === PATHS.RE_PROMPT;
+    // A re-prompt or a new attempt: a dispatch's second session.
+    const isRePrompt = isSecondSession(attempt);
     const writer = isWriter(full.assignee_agent_id, grantedTools);
     const failed = baselineStatus(full) === 'failed';
 

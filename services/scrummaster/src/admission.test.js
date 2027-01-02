@@ -839,7 +839,7 @@ test('REQ-05: a second retry message for the same item and build sends none, and
   assert.equal(w.sentTo('A'), 2);
 });
 
-test('REQ-05: dispatchTask is called in dispatchConsumer.js four times and in gateway.js once, and nowhere else', () => {
+test('REQ-05: dispatchTask is called in dispatchConsumer.js five times and in gateway.js once, and nowhere else', () => {
   const found = {};
   for (const dir of ['src', 'scripts']) {
     const root = path.join(__dirname, '..', dir);
@@ -849,7 +849,7 @@ test('REQ-05: dispatchTask is called in dispatchConsumer.js four times and in ga
       if (count) found[`${dir}/${file}`] = count;
     }
   }
-  assert.deepEqual(found, { 'src/dispatchConsumer.js': 4, 'src/gateway.js': 1, 'src/handlers.js': 1 });
+  assert.deepEqual(found, { 'src/dispatchConsumer.js': 5, 'src/gateway.js': 1, 'src/handlers.js': 1 });
 });
 
 // ---------------------------------------------------------------------------
@@ -2881,4 +2881,170 @@ test('Quota-Aware Dispatch REQ-04: the arrival of the limit\'s move adds nothing
   const held = w.hold('A');
   assert.deepEqual([held.path, held.dispatchId, held.evidence, held.resumes],
     ['pipeline-retry', 'usage-limit:report-1', { buildUrl: BUILD }, stopped]);
+});
+
+// ---------------------------------------------------------------------------
+// Session Recovery REQ-04 and REQ-06 — the new attempt after a failed session
+// passes the gate like every dispatch
+// ---------------------------------------------------------------------------
+
+const { dispatchRecovery } = require('./dispatchConsumer');
+const { recoveryDispatchId, recoveryEvidence } = require('./reprompt');
+
+// The new attempt for the failed session of the item's latest dispatch, as
+// gateway.js calls it (track T4). The failed dispatch is the one that was
+// latest at the first call: a repeat of the report names the same one.
+const newAttempt = (w, id, reportId = 'session-1:status', cause = 'process') => {
+  w.failedDispatch = w.failedDispatch || w.records('flights')[id].latestDispatch;
+  return dispatchRecovery(structuredClone(w.items[id]), recoveryDispatchId(reportId),
+    recoveryEvidence(w.failedDispatch, cause), cause);
+};
+const newAttempts = (w, id) => w.sent.filter(message => message.id === id && /## YOUR LAST SESSION FAILED/.test(message.prompt)).length;
+// A in flight, dispatched for its arrival.
+async function failedInFlight(t) {
+  const w = world(t);
+  w.add('A', { files: ['src/a/'] });
+  await arrive('A', 'ev-a');
+  assert.equal(w.sentTo('A'), 1);
+  return w;
+}
+// ... and B, which is not done, blocks it now.
+function blockedByB(w) {
+  w.add('B', { status: 'in-progress', agent: null, assignee_user: 'pat' });
+  w.block('A', 'B');
+}
+
+test('Session Recovery REQ-06: with a pause on the project the new attempt is held with one hold comment, and goes out once after the reset', async t => {
+  const w = await failedInFlight(t);
+  await paused();
+  await newAttempt(w, 'A');
+  await newAttempt(w, 'A');
+  assertPauseHold(w, 'A', 'recovery', 1);
+  assert.equal(w.hold('A').dispatchId, 'recovery:session-1:status');
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('A'), 1, 'not before the reset');
+
+  // A restart during the pause neither sends it early nor loses it.
+  w.restart();
+  await offerHeldWork(PROJECT);
+  await newAttempt(w, 'A');
+  assert.equal(w.sentTo('A'), 1);
+  assert.equal(w.hold('A').path, 'recovery');
+
+  unpause(w);
+  await offerHeldWork(PROJECT);
+  await offerHeldWork(PROJECT);
+  await newAttempt(w, 'A');
+  assert.equal(w.sentTo('A'), 2);
+  assert.equal(newAttempts(w, 'A'), 1);
+  assert.equal(w.hold('A'), undefined);
+  assert.equal(heldComments(w, 'A').length, 1);
+  assert.deepEqual(w.moves('A'), ['in-progress']);
+});
+
+test('Session Recovery REQ-06: a new attempt held for a blocker goes out once when the blocker is done', async t => {
+  const w = await failedInFlight(t);
+  blockedByB(w);
+  await newAttempt(w, 'A');
+  assert.equal(w.hold('A').path, 'recovery');
+  assert.deepEqual(w.hold('A').reasons.map(reason => [reason.kind, reason.workItemId]), [['blocker', 'B']]);
+  assert.equal(w.sentTo('A'), 1);
+  await moved(w, 'B', 'done');
+  await offersSettled();
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('A'), 2);
+  assert.equal(newAttempts(w, 'A'), 1);
+  assert.equal(w.hold('A'), undefined);
+  assert.deepEqual(w.moves('A'), ['in-progress']);
+});
+
+// REQ-06's overlap case has no state to start from: the item of a new attempt
+// is in flight itself, and an item in flight is not compared with the others
+// again (Dispatch Admission REQ-05 step 5), as for a re-prompt.
+test('Session Recovery REQ-06: a new attempt of an item in flight is not held behind a writer whose files overlap', async t => {
+  const w = await failedInFlight(t);
+  w.add('C', { files: ['src/c/'] });
+  await arrive('C');
+  w.items.A.writes_files = ['src/c/'];
+  await newAttempt(w, 'A');
+  assert.equal(w.hold('A'), undefined);
+  assert.equal(newAttempts(w, 'A'), 1);
+});
+
+test('Session Recovery REQ-06: a held new attempt whose item a person moves to ready is not sent, and the arrival gives one dispatch', async t => {
+  const w = await failedInFlight(t);
+  blockedByB(w);
+  await newAttempt(w, 'A');
+  assert.equal(w.hold('A').path, 'recovery');
+  await moved(w, 'A', 'ready', 'ev-ready');
+  await moved(w, 'B', 'done');
+  await offersSettled();
+  await offerHeldWork(PROJECT);
+  await newAttempt(w, 'A');
+  assert.equal(w.sentTo('A'), 2);
+  assert.equal(newAttempts(w, 'A'), 0);
+  assert.equal(w.records('flights').A.latestDispatch.path, 'arrival');
+  assert.ok(!w.moves('A').includes('failed'));
+});
+
+for (const change of ['cancelled', 'reassigned']) {
+  test(`Session Recovery REQ-06: a held new attempt whose item is ${change} is not sent, and the item does not move to failed`, async t => {
+    const w = await failedInFlight(t);
+    blockedByB(w);
+    await newAttempt(w, 'A');
+    assert.equal(w.hold('A').path, 'recovery');
+    if (change === 'cancelled') {
+      await moved(w, 'A', 'cancelled');
+    } else {
+      w.items.A.history.push({ id: 'assign-1', field: 'assignee_agent_id', old_value: 'backend-agent', new_value: 'frontend-agent', actor: 'a-person', occurred_at: new Date(Date.now() + 5).toISOString() });
+      w.items.A.assignee_agent_id = 'frontend-agent';
+    }
+    await moved(w, 'B', 'done');
+    await offersSettled();
+    await offerHeldWork(PROJECT);
+    assert.equal(w.sentTo('A'), 1);
+    assert.equal(newAttempts(w, 'A'), 0);
+    assert.equal(w.hold('A'), undefined);
+    assert.ok(!w.moves('A').includes('failed'));
+    assert.equal(w.items.A.status, change === 'cancelled' ? 'cancelled' : 'in-progress');
+  });
+}
+
+test('Session Recovery REQ-06: a pipeline retry queued when the report arrives goes out once with its own evidence, and no new attempt does', async t => {
+  const w = await failedInFlight(t);
+  blockedByB(w);
+  await retry('A', 'ev-retry');
+  assert.equal(w.hold('A').path, 'pipeline-retry');
+  const evidence = w.hold('A').evidence;
+  await newAttempt(w, 'A');
+  assert.equal(w.hold('A').path, 'pipeline-retry', 'the retry keeps its hold');
+  await moved(w, 'B', 'done');
+  await offersSettled();
+  await offerHeldWork(PROJECT);
+  await newAttempt(w, 'A');
+  assert.equal(w.sentTo('A'), 2);
+  assert.equal(newAttempts(w, 'A'), 0);
+  const latest = w.records('flights').A.latestDispatch;
+  assert.deepEqual([latest.path, latest.evidence], ['pipeline-retry', evidence]);
+});
+
+test('Session Recovery REQ-04: a new attempt stopped at a recognised limit is resumed with the path recovery', async t => {
+  const w = await failedInFlight(t);
+  await newAttempt(w, 'A');
+  assert.equal(w.sentTo('A'), 2);
+  const attempt = latestOf(w, 'A');
+  assert.equal(attempt.path, 'recovery');
+  await limitStop(w, 'A');
+  const held = w.hold('A');
+  assert.deepEqual([held.path, held.dispatchId, held.evidence, held.limitedDispatch],
+    ['recovery', 'usage-limit:report-1', attempt.evidence, 'recovery:session-1:status']);
+  await statusChanged('A', 'ev-limit-move');
+  unpause(w);
+  await offerHeldWork(PROJECT);
+  await offerHeldWork(PROJECT);
+  assert.equal(w.sentTo('A'), 3);
+  assert.equal(newAttempts(w, 'A'), 2);
+  const resume = latestOf(w, 'A');
+  assert.deepEqual([resume.path, resume.dispatchId], ['recovery', 'usage-limit:report-1']);
+  assert.equal(w.items.A.status, 'in-progress');
 });

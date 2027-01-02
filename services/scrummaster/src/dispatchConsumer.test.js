@@ -946,3 +946,184 @@ test('Decision and Approval Types REQ-10, the control: a task on the same paths 
     t.mock.method(redis, 'getClient', () => fakeRedis);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Session Recovery REQ-05 to REQ-07 — dispatchRecovery, the new attempt after
+// a failed session. The dispatches go through the real admission queue. Core
+// is an in-memory stand-in that applies ScrumMaster's commands, and Redis is a
+// Map that outlives a restart, as in reprompt.test.js. The session is a
+// stand-in: it sends nothing here, because the new attempt is started by a
+// call that T4 makes from gateway.js.
+// ---------------------------------------------------------------------------
+
+const { fromStreamFields } = require('./envelope');
+const { dispatchRecovery } = require('./dispatchConsumer');
+const { recoveryDispatchId, recoveryEvidence } = require('./reprompt');
+const { withFailedSessionSection } = require('./prompt');
+const { _redispatchImplementationOwner: redispatchOwner } = require('./gateway');
+
+function recoveryWorld(t) {
+  t.mock.reset();
+  const w = { items: {}, archive: {}, sent: [], commands: [], redis: new Map() };
+  let ids = 0;
+  const tick = () => { const from = Date.now(); while (Date.now() === from); return Date.now(); };
+  const now = () => { const at = tick(); tick(); return new Date(at).toISOString(); };
+  w.add = (id, { status = 'ready', agent = 'backend-agent', ...over } = {}) => {
+    w.items[id] = {
+      id, project: PROJECT, type: 'task', status: 'proposed', baseline: 'proposed', external_key: null, parent_id: null,
+      display_name: `Item ${id}`, description: '', comments: [], links: [], artifacts: [], assignee_agent_id: agent, assignee_user: null,
+      writes_files: ['src/a/'], writes_services: null, history: [], ...over,
+    };
+    w.move(id, status);
+  };
+  w.move = (id, status, { actor = 'a-person' } = {}) => {
+    const item = w.items[id];
+    if (item.status === status) return;
+    item.history.push({ id: `row-${++ids}`, field: 'status', old_value: item.status, new_value: status, actor, occurred_at: now() });
+    Object.assign(item, { status, baseline: status });
+  };
+  const read = value => (value ? structuredClone(value) : null);
+  t.mock.method(canonicalWorkItems, 'getWorkItem', async id => read(w.items[id]));
+  t.mock.method(canonicalWorkItems, 'getMode', async () => ({ mode: 'local', jiraProjectKey: null }));
+  t.mock.method(canonicalWorkItems, 'listParkedItems', async () => []);
+  t.mock.method(canonicalWorkItems, 'getA2ATask', async id => read(w.archive[id] && { taskId: id, messages: w.archive[id], steps: [] }));
+  t.mock.method(admission, 'listProjectWorkItems', async () => read(Object.values(w.items).map(({ baseline, history, links, ...row }) => row)));
+  const alive = () => { if (w.stopped) throw new Error('this process has stopped'); };
+  const keys = new Set();
+  t.mock.method(canonicalWorkItems, 'publishCommand', async (project, payload, { dedupeKey } = {}) => {
+    alive();
+    if (dedupeKey && keys.has(dedupeKey)) return;
+    if (dedupeKey) keys.add(dedupeKey);
+    w.commands.push(payload);
+    if (payload.command === 'transitionStatus') w.move(payload.workItemId, payload.status, { actor: payload.actor });
+    else if (payload.command === 'appendComment') w.items[payload.workItemId].comments.push({ author: payload.author, body: payload.body, source: payload.sourceMessageId, created_at: now() });
+  });
+  t.mock.method(redis, 'getClient', () => ({
+    async set(key, value, opts = {}) {
+      alive();
+      if (opts.NX && w.redis.has(key)) return null;
+      w.redis.set(key, value);
+      if (w.stopAfterLatest && key === admission.recordsKey('flights', PROJECT)
+        && JSON.parse(value).A?.latestDispatch?.path === 'recovery') w.stopped = true;
+      return 'OK';
+    },
+    async get(key) { alive(); return w.redis.has(key) ? w.redis.get(key) : null; },
+    async sMembers() { alive(); return []; },
+    async del(key) { alive(); return w.redis.delete(key) ? 1 : 0; },
+    async eval(script, { keys: [, idemKey], arguments: [messageId, , ...pairs] }) {
+      alive();
+      if (w.redis.has(idemKey)) return null;
+      const message = fromStreamFields({ [pairs[0]]: pairs[1] }).payload;
+      w.redis.set(idemKey, messageId);
+      w.sent.push({ id: message.taskId, prompt: message.parts[0].text, dispatchId: idemKey.split(':dispatch:')[1] });
+      (w.archive[message.taskId] = w.archive[message.taskId] || []).push({ messageId: message.messageId, direction: 'dispatch', timestamp: now(), referenceMessageId: message.referenceMessageId, metadata: message.metadata });
+      if (w.stopAfterSend) w.stopped = true;
+      return '1-0';
+    },
+  }));
+  t.mock.method(redis, 'releaseOnce', async key => { w.redis.delete(key); });
+  t.mock.method(handlers, 'findBlockedMarker', async () => null);
+  for (const level of ['log', 'warn', 'error']) t.mock.method(console, level, () => {});
+  w.flight = id => JSON.parse(w.redis.get(admission.recordsKey('flights', PROJECT)) || '{}')[id];
+  w.sentTo = id => w.sent.filter(message => message.id === id);
+  w.recoveries = id => w.sentTo(id).filter(message => /^recovery:/.test(message.dispatchId));
+  w.restart = () => {
+    w.stopped = w.stopAfterSend = w.stopAfterLatest = false;
+    admission._reset();
+    taskStore._reset();
+    _resetOffers();
+    admission.requireRebuild(PROJECT);
+  };
+  w.restart();
+  return w;
+}
+
+let recoveryMessages = 0;
+const recoveryNext = () => `rec-${++recoveryMessages}`;
+const recoveryEvent = (eventType, id) => handleWorkItemEventEnvelope({ messageId: recoveryNext(), payload: { eventType, workItemId: id, data: { id } } }, PROJECT);
+const RECOVERY_RETRY = { kind: 'pipeline_failure', build_url: 'http://j/7', build_number: 7 };
+
+// How an item gets the dispatch whose session fails.
+const FAILED_DISPATCH = {
+  arrival: async w => { w.add('A'); await recoveryEvent('work_item.created', 'A'); },
+  rework: async w => {
+    w.add('A'); await recoveryEvent('work_item.created', 'A');
+    w.move('A', 'in-review'); w.move('A', 'in-progress'); await recoveryEvent('work_item.status_changed', 'A');
+  },
+  'a pipeline retry': async w => {
+    w.add('A'); await recoveryEvent('work_item.created', 'A');
+    await redispatchOwner('A', RECOVERY_RETRY, { dispatchId: recoveryNext() });
+  },
+};
+
+// The new attempt for the failed session of A's latest dispatch, as T4 calls it.
+function recover(w, reportId = 'session-1:status', cause = 'process') {
+  const failed = w.flight('A').latestDispatch;
+  return dispatchRecovery(structuredClone(w.items.A), recoveryDispatchId(reportId), recoveryEvidence(failed, cause), cause);
+}
+
+test('Session Recovery REQ-05: the new dispatch has the id recovery:<report id>, and its evidence names the failed dispatch and the cause', async t => {
+  const w = recoveryWorld(t);
+  await FAILED_DISPATCH['a pipeline retry'](w);
+  const failed = w.flight('A').latestDispatch;
+  assert.equal(recoveryDispatchId('session-1:status'), 'recovery:session-1:status');
+  await recover(w, 'session-1:status', 'timeout');
+  const [sent] = w.recoveries('A');
+  assert.equal(sent.dispatchId, 'recovery:session-1:status');
+  const { at, ...latest } = w.flight('A').latestDispatch;
+  assert.ok(Date.parse(at));
+  assert.deepEqual(latest, {
+    dispatchId: 'recovery:session-1:status', path: 'recovery',
+    evidence: { kind: 'recovery', endedDispatchId: failed.dispatchId, path: 'pipeline-retry', evidence: failed.evidence, cause: 'timeout' },
+  });
+  // The failed dispatch's `resumes`, when it has one, is carried.
+  assert.deepEqual(recoveryEvidence({ ...failed, resumes: 'first' }, 'process').resumes, 'first');
+  assert.equal('resumes' in recoveryEvidence(failed, 'process'), false);
+});
+
+test('Session Recovery REQ-05: dispatchRecovery called twice and three times with one report publishes once, and makes no status move', async t => {
+  const w = recoveryWorld(t);
+  await FAILED_DISPATCH.arrival(w);
+  const moves = w.commands.filter(c => c.command === 'transitionStatus').length;
+  await recover(w);
+  await recover(w);
+  assert.equal(w.recoveries('A').length, 1);
+  await recover(w);
+  assert.equal(w.recoveries('A').length, 1);
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.commands.filter(c => c.command === 'transitionStatus').length, moves);
+  assert.equal(w.items.A.status, 'in-progress');
+});
+
+for (const stop of ['stopAfterLatest', 'stopAfterSend']) {
+  test(`Session Recovery REQ-05: dispatchRecovery stopped by ${stop === 'stopAfterSend' ? 'a stop after the publish' : 'a stop after the latest-dispatch write'} and called again after a restart publishes once in all`, async t => {
+    const w = recoveryWorld(t);
+    await FAILED_DISPATCH.arrival(w);
+    const failed = w.flight('A').latestDispatch;
+    w[stop] = true;
+    await recover(w).catch(() => {});
+    assert.equal(w.stopped, true);
+    w.restart();
+    // The latest dispatch names the new attempt by now: the evidence is the one
+    // that T4 rebuilds from the stored entry.
+    await dispatchRecovery(structuredClone(w.items.A), recoveryDispatchId('session-1:status'), recoveryEvidence(failed, 'process'), 'process');
+    await dispatchRecovery(structuredClone(w.items.A), recoveryDispatchId('session-1:status'), recoveryEvidence(failed, 'process'), 'process');
+    await offerHeldWork(PROJECT);
+    assert.equal(w.recoveries('A').length, 1);
+    assert.equal(w.sentTo('A').length, 2);
+  });
+}
+
+for (const [name, dispatch] of Object.entries(FAILED_DISPATCH)) {
+  for (const cause of ['timeout', 'process']) {
+    test(`Session Recovery REQ-07: the new attempt after ${name} failed (${cause}) has the failed prompt and the section of a failed session`, async t => {
+      const w = recoveryWorld(t);
+      await dispatch(w);
+      const failed = w.sentTo('A').at(-1);
+      await recover(w, 'session-1:status', cause);
+      const [again] = w.recoveries('A');
+      assert.equal(again.prompt, withFailedSessionSection(failed.prompt, cause));
+      assert.doesNotMatch(again.prompt, /## YOUR LAST SESSION DID NOT REPORT/);
+    });
+  }
+}
