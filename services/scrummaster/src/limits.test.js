@@ -242,7 +242,7 @@ for (const mode of [LOCAL, EXTERNAL]) {
       assert.deepEqual(held.reasons.map(reason => reason.kind), ['usage-limit']);
       assert.deepEqual(pauseOf(), { id: `pause:${report.messageId}`, startedAt: pauseOf().startedAt, resetAt: RESET });
       // Judged as every report is, and not a silent one.
-      assert.deepEqual(w.records('flights').A.reports.at(-1), { id: report.messageId, silent: false });
+      assert.deepEqual(w.records('flights').A.reports.at(-1), { id: report.messageId, silent: false, recovery: null, ownPath: 'arrival' });
     };
     check();
     const comments = w.items.A.comments.length;
