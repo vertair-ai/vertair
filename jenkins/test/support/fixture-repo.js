@@ -18,6 +18,9 @@ const GIT_ENV = {
   GIT_CONFIG_GLOBAL: os.devNull,
   GIT_TERMINAL_PROMPT: '0',
 };
+// The suite also runs inside a build. The build's own settings say which commit
+// it compares with, so no test may inherit them.
+for (const name of ['CHANGE_ID', 'CHANGE_TARGET', 'CHANGE_BRANCH', 'BRANCH_NAME', 'BUILD_TAG', 'BUILD_URL', 'JENKINS_HOME']) delete GIT_ENV[name];
 
 function runGit(args, cwd) {
   return execFileSync('git', args, { cwd, env: GIT_ENV, stdio: ['ignore', 'pipe', 'pipe'] })
