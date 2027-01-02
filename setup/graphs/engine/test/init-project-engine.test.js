@@ -441,6 +441,10 @@ test('REQ-08: each project gets a loop device of its own, and none that is in us
     fs.writeFileSync(path.join(other, 'docker-compose.yml'), 'devices: ["/dev/loop6:/dev/loop6"]\n');
     assert.match(project.setup(), /on \/dev\/loop5/);
   });
+  withProject({ loops: { 7: null, 6: null } }, project => {
+    fs.writeFileSync(path.join(project.root, 'nonexistent.env'), 'TEST_ENGINE_LOOP_DEVICE=/dev/loop7\n');
+    assert.match(project.setup(), /on \/dev\/loop6/, "the device of the pipeline's test engine stays free for it");
+  });
   withProject({ loops: { 7: '/some/file' } }, project => {
     assert.match(project.setup(), /no free loop device[\s\S]*sudo modprobe loop/);
     assert.doesNotMatch(project.compose(), /engine-\w+:/);

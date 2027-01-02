@@ -84,6 +84,10 @@ services:
       - test-engine
 
   test-engine-disk:
+    # The profile keeps a plain `docker compose up -d` from starting the
+    # engine: only scripts/start-test-engine.sh, which names the engine and
+    # picks its loop device, does.
+    profiles: [test-engine]
     # Attaches the disk file of the pipeline's test engine and ends, at each
     # `docker compose up`, as a project's engine-disk does (Docker
     # Templates/docker-compose.template). scripts/start-test-engine.sh sets
@@ -117,6 +121,7 @@ services:
     # tcp://test-engine:2376. Its limits are for everything that runs in it.
     build: { context: "../Docker Templates", dockerfile: Dockerfile-engine }
     container_name: vertair-test-engine
+    profiles: [test-engine]
     depends_on:
       test-engine-disk:
         condition: service_completed_successfully
