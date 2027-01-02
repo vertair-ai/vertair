@@ -84,11 +84,13 @@ describe('REQ-11: lists are laid out by depth', () => {
     const e = show(doc);
     const l = lines(e.view.contentDOM);
     expect(l.filter((x) => x.first).map((x) => [x.text, x.depth])).toEqual([
-      ['task', '0'],
+      [' task', '0'],
       ['•bullet', '0'],
       ['1. number', '0'],
     ]);
     expect(e.q('.cm-task-box')).toHaveLength(1);
+    // The space after the box stays in the text and is drawn with no width.
+    expect(e.q('.cm-task-gap').map((n) => n.textContent)).toEqual([' ']);
     expect(e.q('.cm-list-box > .cm-bullet')).toHaveLength(1);
     // The number and its space share one box.
     expect(e.q('.cm-list-box.cm-list-number').map((n) => n.textContent)).toEqual(['1. ']);

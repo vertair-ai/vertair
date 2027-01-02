@@ -333,10 +333,10 @@ function build(view: EditorView): Built {
         }
         case 'TaskMarker': {
           const checked = doc.sliceString(n.from, n.to) !== '[ ]';
-          // The box and its 8px gap fill the marker box, so the space after `[ ]` is part of the widget: the task's text then
-          // begins at the same edge as a bullet's or a number's.
-          const gap = /[ \t]/.test(doc.sliceString(n.to, n.to + 1)) ? 1 : 0;
-          hide(n.from, n.to + gap, Decoration.replace({ widget: new Checkbox(checked) }));
+          hide(n.from, n.to, Decoration.replace({ widget: new Checkbox(checked) }));
+          // The box and its 8px gap fill the marker box, so the space after `[ ]` is drawn with no width: the task's text then
+          // begins at the same edge as a bullet's or a number's. The space stays in the text.
+          if (/[ \t]/.test(doc.sliceString(n.to, n.to + 1))) out.push(mark('cm-task-gap').range(n.to, n.to + 1));
           if (checked && n.node.parent) out.push(mark('cm-task-done').range(n.to, n.node.parent.to));
           return;
         }

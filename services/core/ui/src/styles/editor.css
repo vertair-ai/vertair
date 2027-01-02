@@ -58,6 +58,7 @@
 .doc-editor .cm-bullet { padding-right: 3px; font-size: 1.3em; line-height: 1; color: var(--muted-foreground); }
 .doc-editor .cm-list-number { color: var(--muted-foreground); }
 .doc-editor .cm-task-src { position: absolute; transform: translateX(-100%); text-indent: 0; color: var(--muted-foreground); }
+.doc-editor .cm-task-gap { font-size: 0; }
 .doc-editor .cm-task-done { color: var(--muted-foreground); text-decoration: line-through; }
 /* Task checkbox: 18px, 4px radius, 1.5px primary border; with its 8px gap it fills the 26px marker box. When done, a tick
    masked in the theme's primary colour. */
