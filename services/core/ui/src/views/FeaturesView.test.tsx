@@ -240,6 +240,61 @@ test('"This project has no features." when the list is empty', async () => {
   expect(await screen.findByText('This project has no features.')).toBeInTheDocument();
 });
 
+// Workflow moves into Tasks and Ontology, R14 and A5, second half: New PRD stands on Features, in the row of the title.
+describe('A5: New PRD on Features (R14)', () => {
+  const newPrd = () => screen.getByRole('link', { name: 'New PRD' });
+  const PROJECTS = [
+    { project: 'vertair-source', folder: 'vertair-source/prds', repository: 'vertair-source', reason: null },
+    { project: 'alpha', folder: 'alpha/prds', repository: 'alpha', reason: null },
+  ];
+
+  test('it stands in the row of the title, a row that wraps on a phone', async () => {
+    await open();
+    const row = screen.getByRole('heading', { name: 'Features', level: 1 }).parentElement!;
+    expect(newPrd().parentElement).toBe(row);
+    expect(row).toHaveClass('flex-wrap', 'min-w-0', 'max-w-full');
+  });
+
+  test('it shows while the page loads, with the project of the address, or none without one', async () => {
+    for (const [hash, href] of [
+      ['#/features', '#/new-prd'],
+      ['#/features?project=alpha', '#/new-prd?project=alpha'],
+    ]) {
+      const api = mockApi();
+      api.on((req) => (req.path.startsWith('/api/features') ? new Promise(() => {}) : undefined));
+      renderApp(hash);
+      expect(await screen.findByText('Loading features…')).toBeInTheDocument();
+      expect(newPrd()).toHaveAttribute('href', href);
+      cleanup();
+    }
+  });
+
+  test('it shows after a failed read, with the project of the address', async () => {
+    const api = mockApi();
+    api.on((req) => (req.path.startsWith('/api/features') ? { status: 500, body: { error: 'Core could not read the library.' } } : undefined));
+    renderApp('#/features?project=alpha');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Core could not read the library.');
+    expect(newPrd()).toHaveAttribute('href', '#/new-prd?project=alpha');
+  });
+
+  test('once the answer came, it names the project of the answer', async () => {
+    await open();
+    expect(newPrd()).toHaveAttribute('href', '#/new-prd?project=vertair-source');
+  });
+
+  test('in a project without features it shows, and the form opens with that project chosen', async () => {
+    mockApi({ prdRequestProjects: PROJECTS });
+    const user = renderApp('#/features?project=alpha');
+    expect(await screen.findByText('This project has no features.')).toBeInTheDocument();
+    const link = newPrd();
+    expect(link).toHaveAttribute('href', '#/new-prd?project=alpha');
+    await user.click(link);
+    expect(await screen.findByRole('form', { name: 'New PRD' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText('Project')).toHaveValue('alpha'));
+    expect(screen.getByLabelText('Folder')).toHaveValue('alpha/prds');
+  });
+});
+
 describe('one group at a time below 768 pixels', () => {
   test('In progress is chosen first; the groups that are not chosen carry the class that hides them below 768 pixels', async () => {
     await open();
@@ -306,7 +361,7 @@ describe('one group at a time below 768 pixels', () => {
 
 test('it offers no drag, no due date, no percentage, no timeline and no control that sets a state', async () => {
   await open('#/features?replaced=1');
-  const view = screen.getByRole('heading', { name: 'Features', level: 1 }).parentElement!;
+  const view = screen.getByRole('main');
   expect(view.querySelector('[draggable="true"]')).toBeNull();
   expect(view.querySelector('input[type="date"], input[type="datetime-local"], progress, meter')).toBeNull();
   expect(view.textContent).not.toMatch(/%|due|timeline/i);
@@ -328,7 +383,7 @@ test('each list and its label may grow no wider than the view, so a long title s
 describe('merging features (Reshape Features REQ-16)', () => {
   const MAY = [{ project: 'vertair-source', folder: 'vertair-source/prds', repository: 'vertair-source', reason: null }];
   const chosenText = () => document.querySelector<HTMLElement>('[data-field="chosen"]')!;
-  const view = () => screen.getByRole('heading', { name: 'Features', level: 1 }).parentElement!;
+  const view = () => screen.getByRole('main');
 
   async function openMay(hash = '#/features', options: Parameters<typeof mockApi>[0] = {}) {
     const api = mockApi({ prdRequestProjects: MAY, ...options });

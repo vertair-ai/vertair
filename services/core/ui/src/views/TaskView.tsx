@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ApiError, GateError } from '../platform/api';
 import { refusalText } from '../platform/library';
 import { createRelease } from '../platform/releases';
@@ -81,11 +81,28 @@ function Card({ item }: { item: WorkItem }) {
 /** What the form says when no answer arrived to a create. */
 const LOST = 'The release may or may not have been created. Look at the board before you create it again.';
 
+/** The row of the controls that create something, and the look of each control in it. The row wraps on a phone. */
+const ACTIONS_ROW = 'mb-3 flex min-w-0 max-w-full flex-wrap gap-2';
+const action = `${button} inline-flex items-center text-foreground no-underline`;
+
 /**
- * The "New release" control (Release REQ-01): a button, and a small form with one field, the name. It sits beside the board
- * and not in the filters, because the filters can be hidden. `onCreated` gets the new release's id; `onLost` reads the board again.
+ * The "New release" control (Release REQ-01, and R13 of "Workflow moves into Tasks and Ontology"): a button in the row of
+ * "New work item", with its look, and a small form with one field, the name, which opens below that row. It sits beside the
+ * board and not in the filters, because the filters can be hidden. `leading` is the rest of the row, which shows also without
+ * the button. The button shows only when `project` is one open project, and the form closes when it changes.
+ * `onCreated` gets the new release's id; `onLost` reads the board again.
  */
-function NewRelease({ project, onCreated, onLost }: { project: string; onCreated: (id: string) => void; onLost: () => void }) {
+function NewRelease({
+  project,
+  leading,
+  onCreated,
+  onLost,
+}: {
+  project: string | null;
+  leading: ReactNode;
+  onCreated: (id: string) => void;
+  onLost: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [sending, setSending] = useState(false);
@@ -128,7 +145,7 @@ function NewRelease({ project, onCreated, onLost }: { project: string; onCreated
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
-    if (busy.current || trimmed === '') return;
+    if (busy.current || trimmed === '' || project === null) return;
     busy.current = true;
     setSending(true);
     setNotice(null);
@@ -157,40 +174,45 @@ function NewRelease({ project, onCreated, onLost }: { project: string; onCreated
     }
   };
 
-  if (!open) {
-    return (
-      <div className="mb-3">
-        <button ref={opener} type="button" onClick={() => setOpen(true)} className={button}>
+  const row = (
+    <div className={ACTIONS_ROW}>
+      {leading}
+      {project !== null && (
+        <button ref={opener} type="button" aria-expanded={open} onClick={() => setOpen(true)} className={action}>
           New release
         </button>
-      </div>
-    );
-  }
-  return (
-    <form aria-label="New release" onSubmit={(e) => void submit(e)} className="mb-3 flex max-w-full flex-col gap-2 rounded-control border border-border p-3">
-      <label className="flex min-w-0 flex-col gap-1">
-        Name
-        <input
-          ref={field}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          className="w-full min-w-0 max-w-[24rem] rounded-control border border-border bg-surface-sunken px-2 py-1"
-        />
-      </label>
-      <div className="flex flex-wrap gap-2">
-        <button ref={sendButton} type="submit" disabled={sending || name.trim() === ''} className={button}>
-          Create release
-        </button>
-        <button type="button" onClick={close} className={button}>
-          Keep as it is
-        </button>
-      </div>
-      {notice !== null && (
-        <p role="alert" className="m-0 break-words text-[13px] text-destructive">
-          {notice}
-        </p>
       )}
-    </form>
+    </div>
+  );
+  if (!open || project === null) return row;
+  return (
+    <>
+      {row}
+      <form aria-label="New release" onSubmit={(e) => void submit(e)} className="mb-3 flex max-w-full flex-col gap-2 rounded-control border border-border p-3">
+        <label className="flex min-w-0 flex-col gap-1">
+          Name
+          <input
+            ref={field}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="w-full min-w-0 max-w-[24rem] rounded-control border border-border bg-surface-sunken px-2 py-1"
+          />
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <button ref={sendButton} type="submit" disabled={sending || name.trim() === ''} className={button}>
+            Create release
+          </button>
+          <button type="button" onClick={close} className={button}>
+            Keep as it is
+          </button>
+        </div>
+        {notice !== null && (
+          <p role="alert" className="m-0 break-words text-[13px] text-destructive">
+            {notice}
+          </p>
+        )}
+      </form>
+    </>
   );
 }
 
@@ -372,28 +394,23 @@ export function TaskView({ route, go }: { route: TasksRoute; go: (next: Route) =
         </p>
       )}
       {projects !== null && projects.length === 0 && <p className="text-muted-foreground">No work items.</p>}
-      {/* The "New PRD" control (New PRD REQ-03): a link to the form, which opens with this project chosen. It does not wait for a
-          project, because a project without work items can need its first PRD. Beside it, "New work item" (Write a Story REQ-04)
-          links to that form in the same way. */}
-      <div className="mb-3 flex flex-wrap gap-2">
-        <a href={formatRoute({ view: 'new-prd', project })} className={`${button} inline-flex items-center text-foreground no-underline`}>
-          New PRD
-        </a>
-        <a href={formatRoute({ view: 'new-work-item', project })} className={`${button} inline-flex items-center text-foreground no-underline`}>
-          New work item
-        </a>
-      </div>
-      {ready && (
-        <NewRelease
-          project={project}
-          onCreated={(id) => {
-            setReads((n) => n + 1);
-            // The new release's modal opens, as a card's link opens one.
-            set({ item: id });
-          }}
-          onLost={() => setReads((n) => n + 1)}
-        />
-      )}
+      {/* "New work item" (Write a Story REQ-04): a link to the form, which opens with this project chosen. It does not wait for a
+          project, because a project without work items can need its first one. "New release" stands in its row (R13), once one
+          project is open. "New PRD" stands on Features (R14). */}
+      <NewRelease
+        project={ready ? project : null}
+        leading={
+          <a href={formatRoute({ view: 'new-work-item', project })} className={action}>
+            New work item
+          </a>
+        }
+        onCreated={(id) => {
+          setReads((n) => n + 1);
+          // The new release's modal opens, as a card's link opens one.
+          set({ item: id });
+        }}
+        onLost={() => setReads((n) => n + 1)}
+      />
       {/* "Edit statuses" (R5) sits beside the strip and opens the editor of the project's own statuses. It needs one chosen
           project, and it stays after a failed read of the own statuses. The strip wraps (R11), and on a
           phone it goes under the button; the board below keeps its own sideways scroll. */}

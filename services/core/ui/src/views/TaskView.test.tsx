@@ -1031,34 +1031,47 @@ describe('REQ-01: create a release', () => {
   });
 });
 
-describe('the New PRD control (New PRD REQ-03)', () => {
-  test('shows without any work item, and then names no project', async () => {
+describe('A5: New work item and New release share one row, and New PRD is not on Tasks (R13, R14)', () => {
+  test('New release stands in the row of New work item, with the same look, and its form opens below the row', async () => {
+    const { user } = await open();
+    const item = screen.getByRole('link', { name: 'New work item' });
+    const release = screen.getByRole('button', { name: 'New release' });
+    const row = item.parentElement!;
+    expect(release.parentElement).toBe(row);
+    expect(row).toHaveClass('flex-wrap', 'min-w-0', 'max-w-full');
+    // The same look: the classes of the link are the classes of the button.
+    expect(release.className).toBe(item.className);
+    expect(release).toHaveAttribute('aria-expanded', 'false');
+    await user.click(release);
+    const form = screen.getByRole('form', { name: 'New release' });
+    expect(row.contains(form)).toBe(false);
+    expect(row.nextElementSibling).toBe(form);
+    expect(release).toHaveAttribute('aria-expanded', 'true');
+    // The row stays as it was while the form is open.
+    expect(screen.getByRole('button', { name: 'New release' }).parentElement).toBe(row);
+    expect(screen.getByRole('link', { name: 'New work item' }).parentElement).toBe(row);
+  });
+
+  test('there is no New PRD on Tasks, with items or without', async () => {
+    await open('#/tasks?project=beta');
+    expect(screen.queryByRole('link', { name: 'New PRD' })).toBeNull();
+    cleanup();
     mockApi({ username: 'alice', workItems: [] });
     renderApp('#/tasks');
     await screen.findByText('No work items.');
-    expect(screen.getByRole('link', { name: 'New PRD' })).toHaveAttribute('href', '#/new-prd');
-  });
-
-  test("opens the form at #/new-prd with the board's project", async () => {
-    const { api, user } = await open('#/tasks?project=beta');
-    const link = screen.getByRole('link', { name: 'New PRD' });
-    expect(link).toHaveAttribute('href', '#/new-prd?project=beta');
-    api.on((req) => (req.path === '/api/prd-requests/projects' ? { status: 200, body: [{ project: 'alpha', folder: null, repository: null, reason: null }, { project: 'beta', folder: 'beta/prds', repository: 'beta', reason: null }] } : undefined));
-    await user.click(link);
-    expect(await screen.findByRole('form', { name: 'New PRD' })).toBeInTheDocument();
-    expect(screen.getByLabelText('Project')).toHaveValue('beta');
-    expect(screen.getByLabelText('Folder')).toHaveValue('beta/prds');
+    expect(screen.queryByRole('link', { name: 'New PRD' })).toBeNull();
+    expect(screen.queryByText('New PRD')).toBeNull();
   });
 });
 
 describe('the New work item control (Write a Story REQ-04)', () => {
-  test('shows beside New PRD without any work item, and then names no project', async () => {
+  test('shows without any work item, alone in its row, and then names no project', async () => {
     mockApi({ username: 'alice', workItems: [] });
     renderApp('#/tasks');
     await screen.findByText('No work items.');
     const link = screen.getByRole('link', { name: 'New work item' });
     expect(link).toHaveAttribute('href', '#/new-work-item');
-    expect(link.parentElement).toBe(screen.getByRole('link', { name: 'New PRD' }).parentElement);
+    expect([...link.parentElement!.children]).toEqual([link]);
   });
 
   test("opens the form at #/new-work-item with the board's project", async () => {
