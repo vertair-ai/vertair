@@ -21,7 +21,7 @@ import pytest
 from semantics import declarations, driver, profile, specifications
 from semantics.declarations.core import CoreMetadata
 from semantics.derivation import Registry
-from tests.semantics_support import close, record, select
+from tests.semantics_support import close, facts, record, select
 from tests.test_semantics_declarations_support import _production_cache_is_fresh, meta_core  # noqa: F401 - fixtures
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -110,9 +110,9 @@ def _derive(store_path, profile_dir):
 
 @pytest.fixture
 def corpus(meta_core):
-    one = meta_core.upload(FEATURE)
+    one = meta_core.upload(FEATURE, **facts(UNDER_DOCUMENT_ID))
     record(one, UNDER_DOCUMENT_ID, filename='under-document-id.md')
-    two = meta_core.upload(FEATURE)
+    two = meta_core.upload(FEATURE, **facts(UNDER_DOC_REF))
     record(two, UNDER_DOC_REF, filename='under-doc-ref.md')
     return f'urn:vertair:artifact:{one}', f'urn:vertair:artifact:{two}'
 

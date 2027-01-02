@@ -17,7 +17,9 @@ function Badge({ status }: { status: 'open' | 'resolved' }) {
   return (
     <span
       className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-        status === 'open' ? 'bg-accent text-accent-foreground' : 'bg-border text-muted-foreground'
+        status === 'open'
+          ? 'bg-accent text-accent-foreground'
+          : 'border border-solid border-border bg-surface-sunken text-foreground'
       }`}
     >
       {status === 'open' ? 'Open' : 'Resolved'}

@@ -46,8 +46,9 @@ from semantics.declarations.events import STREAM, MetadataConsumer
 from semantics.query.endpoint import Endpoint
 from tests.extraction_support import REDIS_TEST_URL, drain
 from tests.extraction_support import extractor, spool_dir  # noqa: F401 - fixtures
-from tests.semantics_support import STAMP, close
-from tests.test_semantics_declarations_support import SIX_TYPES, _production_cache_is_fresh  # noqa: F401 - fixture
+from tests.semantics_support import STAMP, close, header_facts
+from tests.test_semantics_declarations_support import UNCHANGED, SIX_TYPES
+from tests.test_semantics_declarations_support import _production_cache_is_fresh  # noqa: F401 - fixture
 from tests.test_semantics_query_support import QueryLayer, documented, http
 
 PROFILE_DIR = profile.BUILT_IN
@@ -171,6 +172,7 @@ class AcceptanceCore:
             'updatedAt': artifact['updatedAt'].isoformat(),
             'documentType': artifact['type'], 'status': artifact['status'],
             'statusHistory': list(artifact['history']), 'latestCommit': None,
+            'documentIdentifier': artifact['documentIdentifier'], 'targetVersion': artifact['targetVersion'],
             'supersedes': [link(e, e['other']) for e in artifact['supersedes']],
             'supersededBy': [link(e, other) for other, a in self.artifacts.items() for e in a['supersedes']
                              if e['other'] == artifact_id],
@@ -198,25 +200,54 @@ class AcceptanceCore:
 
     # --- what an upload does ------------------------------------------------------
 
+    @staticmethod
+    def _facts(content: bytes) -> tuple[str | None, str | None]:
+        """The two facts of the record, from the content's header, as the
+        fill gives them (nothing for content that is not UTF-8 text)."""
+        try:
+            return header_facts(content.decode('utf-8'))
+        except UnicodeDecodeError:
+            return None, None
+
     def upload(self, content: bytes, filename: str = 'document.md') -> str:
         """An upload through the admin: stored, untyped, announced."""
         artifact_id = str(uuid.uuid4())
         now = self._tick()
+        identifier, version = self._facts(content)
         with self.lock:
             self.artifacts[artifact_id] = {'content': content, 'filename': filename, 'createdAt': now,
                                            'updatedAt': now, 'type': None, 'status': None, 'history': [],
-                                           'supersedes': []}
+                                           'supersedes': [], 'documentIdentifier': identifier,
+                                           'targetVersion': version}
         self._announce_upload(artifact_id, 'created')
         return artifact_id
 
     def reupload(self, artifact_id: str, content: bytes) -> datetime:
         """A re-upload under the same id: new bytes, a new ``updatedAt``; the
-        metadata, the status included, is untouched."""
+        metadata, the status included, is untouched; the two facts are the
+        new content's."""
         now = self._tick()
+        identifier, version = self._facts(content)
         with self.lock:
             self.artifacts[artifact_id]['content'] = content
             self.artifacts[artifact_id]['updatedAt'] = now
+            self.artifacts[artifact_id]['documentIdentifier'] = identifier
+            self.artifacts[artifact_id]['targetVersion'] = version
         self._announce_upload(artifact_id, 'replaced')
+        return now
+
+    def set_facts(self, artifact_id, *, document_identifier=UNCHANGED, target_version=UNCHANGED) -> datetime:
+        """Core's change of a document's Document ID or Target version: the
+        record and its ``updatedAt`` change; nothing is announced (a test
+        announces it). An argument left out is left as it is."""
+        now = self._tick()
+        with self.lock:
+            artifact = self.artifacts[artifact_id]
+            if document_identifier is not UNCHANGED:
+                artifact['documentIdentifier'] = document_identifier
+            if target_version is not UNCHANGED:
+                artifact['targetVersion'] = target_version
+            artifact['updatedAt'] = now
         return now
 
     def add_type(self, name, template='TEMPLATE-X.md', specification=False):

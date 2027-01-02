@@ -22,7 +22,7 @@ from semantics import declarations, driver, profile, specifications
 from semantics.declarations.core import CoreMetadata
 from semantics.derivation import Registry
 from semantics.query.endpoint import Endpoint
-from tests.semantics_support import record, close
+from tests.semantics_support import close, facts, record
 from tests.test_semantics_query_support import QueryLayer
 from tests.test_semantics_declarations_support import _production_cache_is_fresh, meta_core  # noqa: F401 - fixtures
 
@@ -51,15 +51,17 @@ class SpecLayer(QueryLayer):
                filename: str | None = None) -> str:
         """Upload a fixture to Core, typed, and record its extraction under
         the file name it is stored as (the fixture's own, by default)."""
-        artifact = self.core.upload(doc_type)
-        record(artifact, text if text is not None else fixture_text(name), filename=filename or name)
+        text = text if text is not None else fixture_text(name)
+        artifact = self.core.upload(doc_type, **facts(text))
+        record(artifact, text, filename=filename or name)
         return artifact
 
     def reupload(self, artifact: str, name: str, *, filename: str | None = None):
         """The same artifact id with new text: Core moves ``updatedAt`` and V6
         records a new current extraction."""
-        updated = self.core.reupload(artifact)
-        record(artifact, fixture_text(name), updated_at=updated, filename=filename or name)
+        text = fixture_text(name)
+        updated = self.core.reupload(artifact, **facts(text))
+        record(artifact, text, updated_at=updated, filename=filename or name)
 
     def rows(self, text: str) -> list[dict]:
         return self.sparql('PREFIX aig: <urn:vertair:ontology:>\n'

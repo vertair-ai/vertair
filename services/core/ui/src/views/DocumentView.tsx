@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import { EditToolbar } from '../components/EditToolbar';
 import { EditorContextMenu } from '../components/EditorContextMenu';
 import { TableToolbar } from '../components/TableToolbar';
@@ -184,6 +185,16 @@ export function DocumentView({
   // hidden, so it reports only while it is active.
   useReportOpen('documents-view', active && opened !== null ? { kind: 'document', id: opened.id ?? opened.ref, title: opened.name, unsaved: session.dirty } : null);
   const editor = useRef<EditorHandle>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const messageArea = useRef<HTMLDivElement>(null);
+  // Closing the error banner puts the focus back in the text; on a touch screen it goes to the title, so no keyboard opens.
+  // With no document open there is neither, so the area that held the banner takes it.
+  const closeError = () => {
+    setError(null);
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    if (!coarse && editor.current !== null) editor.current.focus();
+    else (titleRef.current ?? messageArea.current)?.focus();
+  };
   const threads = useMemo(() => (meta === null ? [] : listThreads(text)), [meta, text]);
   // A thread a person writes carries the session's username as its author (REQ-15).
   const authorName = username;
@@ -664,7 +675,7 @@ export function DocumentView({
           </button>
           {opened !== null && (
             <>
-              <h1 className="score-subheading m-0 flex min-w-[10rem] flex-1 md:min-w-0" title={opened.ref}>
+              <h1 ref={titleRef} tabIndex={-1} className="score-subheading m-0 flex min-w-[10rem] flex-1 outline-none md:min-w-0" title={opened.ref}>
               <span className="truncate">{opened.name}</span>
               {session.dirty && <span aria-label="unsaved changes" title="Unsaved changes" className="ml-1.5 shrink-0 text-primary">●</span>}
             </h1>
@@ -674,7 +685,7 @@ export function DocumentView({
               </button>
             )}
             {meta !== null && (
-              <button type="button" aria-pressed={commentsOpen} onClick={() => { setSelectedKey(null); setDraft(null); setCommentsOpen((o) => !o); }} className="score-ui cursor-pointer rounded-control border border-border bg-transparent px-3 py-1 text-foreground">
+              <button type="button" aria-pressed={commentsOpen} onClick={() => { setSelectedKey(null); setDraft(null); setCommentsOpen((o) => !o); }} className={`score-ui cursor-pointer rounded-control border px-3 py-1 ${commentsOpen ? 'border-foreground bg-foreground text-background' : 'border-border bg-transparent text-foreground hover:bg-surface'}`}>
                 Comments
               </button>
             )}
@@ -704,10 +715,19 @@ export function DocumentView({
           <TableToolbar target={tableTarget} onAction={(op) => editor.current?.tableAction(op)} onReturn={() => editor.current?.focusTableCell()} onLeave={() => editor.current?.releaseTable()} />
         )}
         {(error !== null || opened === null || binary !== null) && (
-          <div className="mx-auto box-border w-full max-w-[760px] shrink-0 px-4 pt-5 md:px-10">
+          <div ref={messageArea} tabIndex={-1} className="mx-auto box-border w-full max-w-[760px] shrink-0 px-4 pt-5 outline-none md:px-10">
             {error !== null && (
-              <div role="alert" className="mb-5 rounded-control border border-destructive px-3 py-2 text-[13px] text-destructive">
-                {error}
+              <div role="alert" className="mb-5 flex items-start gap-2 rounded-control border border-destructive px-3 py-2 text-[13px] text-destructive">
+                <span className="min-w-0 flex-1">{error}</span>
+                <button
+                  type="button"
+                  aria-label="Close message"
+                  title="Close message"
+                  onClick={closeError}
+                  className="-my-0.5 flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-control border-0 bg-transparent p-0 text-destructive hover:bg-surface"
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
               </div>
             )}
             {opened === null && error === null && <p className="text-muted-foreground">Choose a document in the tree to open it.</p>}

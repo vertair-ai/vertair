@@ -44,7 +44,7 @@ import pytest
 from tests.index_support import (  # noqa: F401 - fixtures
     FakeCore, archive_api, checkout, commit_all, core, index_once, redis_client)
 from tests.retrieval_support import StatusCore
-from tests.semantics_support import record
+from tests.semantics_support import facts, record
 from tests.test_semantics_assertions_support import SECRET, AssertionLayer
 from tests.test_semantics_declarations_support import _production_cache_is_fresh, meta_core  # noqa: F401
 
@@ -95,8 +95,9 @@ class SelectionLayer(AssertionLayer):
     def document(self, name=None, *, text=None, doc_type=FEATURE) -> str:
         """Upload a library file (typed ``doc_type``, or untyped with None)
         and record its extraction, as Core and memory-extraction do."""
-        artifact = self.core.upload(doc_type)
-        record(artifact, text if text is not None else fixture_text(name), filename=name or 'doc.md')
+        text = text if text is not None else fixture_text(name)
+        artifact = self.core.upload(doc_type, **facts(text))
+        record(artifact, text, filename=name or 'doc.md')
         return artifact
 
     def work_item(self, title, description='', *, spec=None) -> str:

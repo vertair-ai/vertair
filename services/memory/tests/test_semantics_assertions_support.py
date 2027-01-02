@@ -31,7 +31,7 @@ from pyoxigraph import NamedNode
 
 from semantics import assertions
 from tests.extraction_support import REDIS_TEST_URL
-from tests.semantics_support import record
+from tests.semantics_support import facts, record
 from tests.test_semantics_query_support import Response
 from tests.test_semantics_records_support import (  # noqa: F401 - fixtures
     STREAM, LoopbackArchive, LoopbackCore, RecordLayer, _production_cache_is_fresh, meta_core)
@@ -118,12 +118,13 @@ class AssertionLayer(RecordLayer):
     # --- documents ------------------------------------------------------------------
 
     def upload(self, name, *, filename=None, doc_type=FEATURE, text=None) -> str:
-        artifact = self.core.upload(doc_type)
-        record(artifact, text if text is not None else fixture_text(name), filename=filename or name.split('/')[-1])
+        text = text if text is not None else fixture_text(name)
+        artifact = self.core.upload(doc_type, **facts(text))
+        record(artifact, text, filename=filename or name.split('/')[-1])
         return artifact
 
     def reupload(self, artifact, text, filename='fixture.md'):
-        record(artifact, text, updated_at=self.core.reupload(artifact), filename=filename)
+        record(artifact, text, updated_at=self.core.reupload(artifact, **facts(text)), filename=filename)
 
     def assertions(self, entity) -> list[dict]:
         """The documented ``assertions`` query, for an entity's IRI or identifier."""

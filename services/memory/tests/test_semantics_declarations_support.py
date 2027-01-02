@@ -4,8 +4,9 @@
 v7.0 metadata, in the shapes ``services/core/artifacts/views.py`` returns:
 
     GET /artifacts/<id>?record=true   the record, with documentType, status,
-                                      statusHistory, latestCommit, supersedes
-                                      and supersededBy
+                                      statusHistory, latestCommit, supersedes,
+                                      supersededBy, documentIdentifier and
+                                      targetVersion
     GET /artifacts/document-types     {'documentTypes': [...]}, the whole table
     GET /artifacts                    the listing: id and updatedAt, no record read
 
@@ -44,6 +45,17 @@ SIX_TYPES = [
     ('Squash list', 'TEMPLATE-BUGFIXES.md', False),
     ('Doc-vs-Code Audit', 'TEMPLATE-AUDIT.md', False),
 ]
+
+
+# An argument of ``set_facts`` or ``reupload`` that was left out.
+UNCHANGED = object()
+
+
+def _set_facts(artifact: dict, document_identifier, target_version) -> None:
+    if document_identifier is not UNCHANGED:
+        artifact['documentIdentifier'] = document_identifier
+    if target_version is not UNCHANGED:
+        artifact['targetVersion'] = target_version
 
 
 class MetaCore:
@@ -125,6 +137,7 @@ class MetaCore:
             'id': artifact_id, 'path': f'{artifact_id[:2]}/{artifact_id}', 'originalFilename': 'f.md',
             'uploadedBy': 'admin', 'createdAt': STAMP.isoformat(), 'updatedAt': artifact['updatedAt'].isoformat(),
             'documentType': artifact['type'], 'status': '', 'statusHistory': [], 'latestCommit': '',
+            'documentIdentifier': artifact['documentIdentifier'], 'targetVersion': artifact['targetVersion'],
             'supersedes': [link(e, e['other']) for e in artifact['supersedes']],
             'supersededBy': [link(e, other) for other, a in self.artifacts.items() for e in a['supersedes']
                              if e['other'] == artifact_id],
@@ -132,16 +145,33 @@ class MetaCore:
 
     # --- what Core's admin and call do -----------------------------------------
 
-    def upload(self, doc_type=None, *, updated_at=None) -> str:
+    def upload(self, doc_type=None, *, updated_at=None, document_identifier=None, target_version=None) -> str:
         artifact_id = str(uuid.uuid4())
         with self.lock:
-            self.artifacts[artifact_id] = {'updatedAt': updated_at or STAMP, 'type': doc_type, 'supersedes': []}
+            self.artifacts[artifact_id] = {'updatedAt': updated_at or STAMP, 'type': doc_type, 'supersedes': [],
+                                           'documentIdentifier': document_identifier,
+                                           'targetVersion': target_version}
         return artifact_id
 
-    def reupload(self, artifact_id) -> datetime:
+    def reupload(self, artifact_id, *, document_identifier=UNCHANGED, target_version=UNCHANGED) -> datetime:
+        """New bytes under the same id: a new ``updatedAt``, and the two facts
+        of the new text where they are given."""
         with self.lock:
             now = self._tick()
-            self.artifacts[artifact_id]['updatedAt'] = now
+            artifact = self.artifacts[artifact_id]
+            artifact['updatedAt'] = now
+            _set_facts(artifact, document_identifier, target_version)
+        return now
+
+    def set_facts(self, artifact_id, *, document_identifier=UNCHANGED, target_version=UNCHANGED) -> datetime:
+        """Core's change of a document's Document ID or Target version: the
+        record and its ``updatedAt`` change; no message is sent (a test sends
+        it). An argument left out is left as it is."""
+        with self.lock:
+            now = self._tick()
+            artifact = self.artifacts[artifact_id]
+            _set_facts(artifact, document_identifier, target_version)
+            artifact['updatedAt'] = now
         return now
 
     def set_type(self, artifact_id, doc_type):

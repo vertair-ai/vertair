@@ -51,7 +51,7 @@ from semantics.derivation import Registry
 from semantics.query.endpoint import Endpoint
 from semantics.records.follow import RecordFollower
 from tests.extraction_support import REDIS_TEST_URL
-from tests.semantics_support import STAMP, close, record  # noqa: F401
+from tests.semantics_support import STAMP, close, facts, record  # noqa: F401
 from tests.test_semantics_declarations_support import (  # noqa: F401 - fixtures
     _production_cache_is_fresh, meta_core)
 from tests.test_semantics_query_support import QueryLayer
@@ -377,8 +377,9 @@ class RecordLayer(QueryLayer):
                 return
 
     def upload_fixture(self, text=None, doc_type=FEATURE) -> str:
-        artifact = self.core.upload(doc_type)
-        record(artifact, text if text is not None else fixture_text('fixture.md'), filename='fixture.md')
+        text = text if text is not None else fixture_text('fixture.md')
+        artifact = self.core.upload(doc_type, **facts(text))
+        record(artifact, text, filename='fixture.md')
         return artifact
 
     def rows(self, text: str) -> list[dict]:

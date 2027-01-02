@@ -43,7 +43,7 @@ from semantics.declarations.core import CoreMetadata
 from semantics.derivation import Derivation, Diagnostic, Registry, SourceReference, Statement
 from semantics.query.endpoint import Endpoint
 from semantics.vocabulary import AIG, RDF_TYPE, SH_VIOLATION, SH_WARNING
-from tests.semantics_support import STAMP, close, record  # noqa: F401
+from tests.semantics_support import STAMP, close, facts, record  # noqa: F401
 from tests.test_semantics_declarations_support import (  # noqa: F401 - fixtures
     _production_cache_is_fresh, meta_core)
 
@@ -213,7 +213,7 @@ class QueryLayer:
 
     def document(self, text, doc_type='Feature Specification') -> str:
         """Upload a document to Core, typed, and record its extraction."""
-        artifact = self.core.upload(doc_type)
+        artifact = self.core.upload(doc_type, **facts(text))
         record(artifact, text)
         return artifact
 
