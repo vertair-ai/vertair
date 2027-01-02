@@ -139,21 +139,21 @@ test('(b) passed-suites.txt holds the passed names in the declaration order; exi
   const passed = await runCommand({ suites, selected: ['web', 'api', 'cli'] });
   assert.equal(passed.code, 0);
   assert.equal(passed.passed, 'web api cli');
-  assert.equal(passed.out, '', 'nothing of a suite output is printed');
+  assert.match(passed.out, /^Declared suites: passed\.\n[\s\S]*\nEvidence: [^\n]*\n$/, 'the summary alone is printed, and nothing of a suite output');
 
   const failed = await runCommand({ suites, selected: ['web', 'api', 'cli'], exits: { api: 2 } });
   assert.equal(failed.code, 1);
   assert.equal(failed.passed, 'web cli');
-  assert.equal(failed.out, '');
+  assert.match(failed.out, /^Declared suites: 1 of 3 suites failed\.\n[\s\S]*\napi: failed\. [^\n]*\n/);
 
-  const infra = await runCommand({
-    suites,
-    selected: ['web', 'api', 'cli'],
-    exits: { api: 1 },
-    handler: (argv) => (argv[0] === 'create' && argv.includes('img-cli') ? { code: 125, stderr: 'no such image\n' } : undefined),
-  });
+  const noCli = (argv) => (argv[0] === 'create' && argv.includes('img-cli') ? { code: 125, stderr: 'no such image\n' } : undefined);
+  const infra = await runCommand({ suites, selected: ['web', 'api', 'cli'], handler: noCli });
   assert.equal(infra.code, 3);
-  assert.equal(infra.passed, 'web');
+  assert.equal(infra.passed, 'web api');
+
+  const both = await runCommand({ suites, selected: ['web', 'api', 'cli'], exits: { api: 1 }, handler: noCli });
+  assert.equal(both.code, 1, 'a suite that failed both attempts takes precedence over the infrastructure');
+  assert.equal(both.passed, 'web');
 });
 
 test('(b) a plan with no suite exits 0, writes an empty passed-suites.txt and calls no engine', async () => {
