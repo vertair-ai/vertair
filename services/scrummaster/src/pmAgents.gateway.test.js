@@ -711,35 +711,96 @@ test('REQ-17: update_open_decision comments on the open decision its records lin
 // Decision Status REQ-04: an answer that settles nothing sends the decision back
 // ---------------------------------------------------------------------------
 
-test('Decision Status REQ-04: update_open_decision with sendBack comments, then moves the decision from ready to needs-clarification', async (t) => {
-  registerTask('pm-adjudicating-agent');
+// The harness with a records link from the task to `decision-1`, which stands
+// at `decisionStatus`; every read of Core is counted in `out.reads`.
+function sendBackHarness(t, decisionStatus) {
+  const decision = decisionStatus === undefined ? {} : { 'decision-1': { id: 'decision-1', type: 'decision', status: decisionStatus } };
   const out = harness(t, {
     assignee: 'pm-adjudicating-agent',
     links: [{ from_work_item_id: WORK_ITEM_ID, to_work_item_id: 'decision-1', link_type: 'records' }],
+    others: decision,
   });
-  const env = envelope({ parts: op({ operation: 'update_open_decision', sendBack: true }, 'This answer settles nothing.') });
-  const outcome = await handleA2ASubmission(env, PROJECT);
+  out.reads = [];
+  const read = canonicalWorkItems.getWorkItem;
+  t.mock.method(canonicalWorkItems, 'getWorkItem', async (id, opts) => {
+    out.reads.push(id);
+    return read(id, opts);
+  });
+  out.logs = [];
+  t.mock.method(console, 'log', (...args) => out.logs.push(args.join(' ')));
+  return out;
+}
+
+test('Decision Status REQ-04: update_open_decision with sendBack comments, then moves a decision at ready or in-progress to needs-clarification, expecting the status it read', async (t) => {
+  for (const status of ['ready', 'in-progress']) {
+    registerTask('pm-adjudicating-agent');
+    const out = sendBackHarness(t, status);
+    const env = envelope({ parts: op({ operation: 'update_open_decision', sendBack: true }, 'This answer settles nothing.') });
+    const outcome = await handleA2ASubmission(env, PROJECT);
+    assert.deepEqual(outcome, { openDecisionId: 'decision-1', sentBack: true }, status);
+    const actor = `pm-adjudicating-agent:${SESSION}`;
+    assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus'], status);
+    const [comment, sendBack] = out.commands;
+    assert.equal(comment.payload.workItemId, 'decision-1');
+    assert.equal(comment.payload.body, `[${actor}] This answer settles nothing.\nTicket: decision-1`);
+    assert.equal(comment.payload.sourceMessageId, env.messageId);
+    assert.deepEqual(sendBack.payload, {
+      command: 'transitionStatus', actor, workItemId: 'decision-1', status: 'needs-clarification', expectedStatus: status,
+    });
+    assert.deepEqual(sendBack.opts, { dedupeKey: `${env.messageId}:send-back-open-decision` });
+    assert.ok(out.reads.includes('decision-1'), `the decision at ${status} is read`);
+    t.mock.restoreAll();
+  }
+});
+
+test('Decision Status REQ-04: a decision already at needs-clarification gets the comment and no move, and counts as sent back', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = sendBackHarness(t, 'needs-clarification');
+  const outcome = await handleA2ASubmission(envelope({ parts: op({ operation: 'update_open_decision', sendBack: true }, 'x') }), PROJECT);
   assert.deepEqual(outcome, { openDecisionId: 'decision-1', sentBack: true });
-  const actor = `pm-adjudicating-agent:${SESSION}`;
-  assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment', 'transitionStatus']);
-  const [comment, sendBack] = out.commands;
-  assert.equal(comment.payload.workItemId, 'decision-1');
-  assert.equal(comment.payload.body, `[${actor}] This answer settles nothing.\nTicket: decision-1`);
-  assert.deepEqual(sendBack.payload, {
-    command: 'transitionStatus', actor, workItemId: 'decision-1', status: 'needs-clarification', expectedStatus: 'ready',
+  assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment']);
+});
+
+test('Decision Status REQ-04: a closed decision gets the comment and no move, its answer has no sentBack, and the log names its status', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = sendBackHarness(t, 'done');
+  const outcome = await handleA2ASubmission(envelope({ parts: op({ operation: 'update_open_decision', sendBack: true }, 'x') }), PROJECT);
+  assert.deepEqual(outcome, { openDecisionId: 'decision-1' });
+  assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment']);
+  assert.ok(out.logs.some(l => /update_open_decision .*the decision was not moved, because its status is "done"/.test(l)), out.logs.join('\n'));
+});
+
+test('Decision Status REQ-04: a failed read of the decision raises after the comment, and the redelivered entry posts the comment with the same sourceMessageId and then moves it', async (t) => {
+  registerTask('pm-adjudicating-agent');
+  const out = sendBackHarness(t, 'in-progress');
+  const read = canonicalWorkItems.getWorkItem;
+  let failing = true;
+  t.mock.method(canonicalWorkItems, 'getWorkItem', async (id, opts) => {
+    if (id === 'decision-1' && failing) throw new Error('core is unreachable');
+    return read(id, opts);
   });
-  assert.deepEqual(sendBack.opts, { dedupeKey: `${env.messageId}:send-back-open-decision` });
+  const env = envelope({ parts: op({ operation: 'update_open_decision', sendBack: true }, 'x') });
+  await assert.rejects(handleA2ASubmission(env, PROJECT), /core is unreachable/);
+  assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment']);
+  failing = false;
+  registerTask('pm-adjudicating-agent');
+  assert.deepEqual(await handleA2ASubmission(env, PROJECT), { openDecisionId: 'decision-1', sentBack: true });
+  const comments = commandsOf(out, 'appendComment');
+  assert.equal(comments.length, 2);
+  assert.equal(comments[0].payload.sourceMessageId, comments[1].payload.sourceMessageId, 'Core keeps one comment per sourceMessageId');
+  assert.equal(commandsOf(out, 'transitionStatus')[0].payload.expectedStatus, 'in-progress');
 });
 
 test('Decision Status REQ-04: update_open_decision with sendBack false comments only, and its answer has no sentBack', async (t) => {
-  registerTask('pm-adjudicating-agent');
-  const out = harness(t, {
-    assignee: 'pm-adjudicating-agent',
-    links: [{ from_work_item_id: WORK_ITEM_ID, to_work_item_id: 'decision-1', link_type: 'records' }],
-  });
-  const outcome = await handleA2ASubmission(envelope({ parts: op({ operation: 'update_open_decision', sendBack: false }, 'x') }), PROJECT);
-  assert.deepEqual(outcome, { openDecisionId: 'decision-1' });
-  assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment']);
+  for (const parts of [op({ operation: 'update_open_decision', sendBack: false }, 'x'), op({ operation: 'update_open_decision' }, 'x')]) {
+    registerTask('pm-adjudicating-agent');
+    const out = sendBackHarness(t, 'ready');
+    const outcome = await handleA2ASubmission(envelope({ parts }), PROJECT);
+    assert.deepEqual(outcome, { openDecisionId: 'decision-1' });
+    assert.deepEqual(out.commands.map(c => c.payload.command), ['appendComment']);
+    assert.ok(!out.reads.includes('decision-1'), 'the decision itself is not read');
+    t.mock.restoreAll();
+  }
 });
 
 test('Decision Status REQ-04: a malformed sendBack, or any close, is reported on the task and changes nothing', async (t) => {
