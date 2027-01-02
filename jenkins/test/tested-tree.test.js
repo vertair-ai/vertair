@@ -32,7 +32,11 @@ const FILES = {
   root: fs.readFileSync(path.join(ROOT, 'Jenkinsfile'), 'utf8'),
 };
 const STAGES = ['Install', 'Test', 'Build'];
-const RUN_WHEN = "when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }";
+// Source's own Jenkinsfile also skips them on a topic branch.
+const RUN_WHEN = {
+  template: "when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }",
+  root: "when { expression { env.CHANGE_ID != null || !(env.TESTED_TREE || env.TOPIC_BRANCH) } }",
+};
 const DAY = 24 * 60 * 60 * 1000;
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'tested-tree-'));
@@ -243,13 +247,26 @@ function runStep(shell, cwd, jenkinsHome, scriptsDir) {
   });
 }
 
+test('root: only a topic branch without a pull request counts as one', () => {
+  const source = withoutComments(FILES.root);
+  const setters = [...source.matchAll(/env\.TOPIC_BRANCH\s*=(?!=)/g)].map(m => m.index);
+  assert.equal(setters.length, 1, 'TOPIC_BRANCH is set once');
+  assert.ok(source.lastIndexOf("env.PIPELINE_KIND = 'other'", setters[0]) > source.lastIndexOf("env.PIPELINE_KIND = 'pr'", setters[0]),
+    'it is set on a build that is neither a pull request nor dev');
+  const condition = source.slice(0, setters[0]).match(/if \(env\.BRANCH_NAME ==~ \/(.*)\/\) \{\s*$/);
+  assert.ok(condition, 'the branch name decides');
+  const topic = new RegExp(`^(?:${condition[1]})$`);   // ==~ matches the whole name
+  for (const name of ['feat/tl-t6b', 'feature/a', 'fix/a', 'bugfix/a/b', 'chore/a', 'docs/a', 'test/a']) assert.match(name, topic);
+  for (const name of ['dev', 'beta', 'prod', 'release/v10.11', 'rc-v10.11', 'features']) assert.doesNotMatch(name, topic);
+});
+
 for (const [file, source] of Object.entries(FILES)) {
   test(`${file}: Install, Test and Build run on every pull request build and skip only on a tested tree`, () => {
     for (const name of STAGES) {
       const stage = withoutComments(stageText(name, source));
       const when = stage.match(/^\s*when \{.*\}\s*$/m);
       assert.ok(when, `${file}: ${name} has a when condition`);
-      assert.equal(when[0].trim(), RUN_WHEN, `${file}: ${name} runs when CHANGE_ID is set or no tested tree was found`);
+      assert.equal(when[0].trim(), RUN_WHEN[file], `${file}: ${name} runs when CHANGE_ID is set or no tested tree was found`);
     }
     // TESTED_TREE is set in one place only, the stage that asks.
     const setters = [...source.matchAll(/env\.TESTED_TREE\s*=(?!=)/g)].map(m => m.index);

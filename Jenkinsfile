@@ -178,6 +178,14 @@ pipeline {
             // beta / prod / anything else: build-verify only, and for an
             // agent's branch the `Report a late push` stage below.
             env.PIPELINE_KIND = 'other'
+            // An agent pushes its branch before it opens the pull request, so
+            // this build starts beside the pull request's own build. Every
+            // merge check reads that one, so this one skips Install, Test and
+            // Build. A release branch has no pull request and is tested here.
+            if (env.BRANCH_NAME ==~ /(feat|feature|fix|bugfix|chore|docs|test)\/.*/) {
+              env.TOPIC_BRANCH = 'true'
+              echo "Skipping Install, Test and Build: the pull request of ${env.BRANCH_NAME} runs them"
+            }
           }
         }
         // A build of `dev`, `beta` or `prod` asks once whether a pull request's
@@ -257,7 +265,7 @@ pipeline {
     }
 
     stage('Install') {
-      when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }
+      when { expression { env.CHANGE_ID != null || !(env.TESTED_TREE || env.TOPIC_BRANCH) } }
       steps {
         script { env.CURRENT_STAGE = 'Install' }
         // The workflow engine's tests need js-yaml. The other tests need nothing.
@@ -266,7 +274,7 @@ pipeline {
     }
 
     stage('Test') {
-      when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }
+      when { expression { env.CHANGE_ID != null || !(env.TESTED_TREE || env.TOPIC_BRANCH) } }
       steps {
         script { env.CURRENT_STAGE = 'Test' }
         // Only tests that need no other service run here. ScrumMaster's suite
@@ -288,7 +296,7 @@ pipeline {
     }
 
     stage('Build') {
-      when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }
+      when { expression { env.CHANGE_ID != null || !(env.TESTED_TREE || env.TOPIC_BRANCH) } }
       steps {
         script { env.CURRENT_STAGE = 'Build' }
         echo 'Nothing to build: Source is released from its own branches.'
