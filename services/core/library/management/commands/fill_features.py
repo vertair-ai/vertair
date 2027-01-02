@@ -23,8 +23,8 @@ while the fill runs keeps that link, and is reported as one that got a
 feature while the fill ran.
 
 Before each write ``work_item_changes.feature_refusal`` says whether the
-document may be chosen; a replaced specification or one of another project's
-repository is refused and named in the report. The write is
+document may be chosen; a replaced specification or one of another project
+(Shared Library REQ-11) is refused and named in the report. The write is
 ``store.set_story_feature`` with the actor ``feature-fill``, one transaction
 for each story; it changes no status and publishes ``work_item.updated``
 only. A story the store refuses is reported, and the command goes on.
@@ -35,7 +35,7 @@ The names of the specifications are those of the Features view
 of ``features.read_main`` for each repository.
 
 **Delivered (REQ-06).** After the links, the command looks at each Feature
-Specification of the project's library repository that has an empty status
+Specification of the project (its answer, Shared Library REQ-02) that has an empty status
 and no counted story, counting the links that this run writes, or would
 write in a dry run. ``--evidence <file>`` (``-`` reads standard input) is a
 JSON list of ``{"feature", "record", "line"}``, both paths from the root of
@@ -68,7 +68,8 @@ from django.core.management.base import BaseCommand, CommandError
 
 from artifacts import delivered_fill
 from artifacts.models import FEATURE_TYPE, Artifact, ArtifactSupersession
-from library import features, gitrepo
+from library import document_projects, features, gitrepo
+from library.prd_requests import project_repository
 from library.work_item_changes import feature_refusal
 from library.work_items import _document
 from workitems import store
@@ -382,7 +383,7 @@ class Command(BaseCommand):
         shipped, set to Delivered with ``apply``, and a line for each
         specification of the project with an empty status and no counted
         story that stays unchanged, or that an entry names, with its reason."""
-        own = [spec for spec in specifications if spec.repo == project]
+        own = self._own(project, specifications)
         by_path = {spec.path: spec for spec in own}
         statuses = dict(Artifact.objects.filter(id__in=[spec.id for spec in own]).values_list('id', 'status'))
         statuses = {str(key): value for key, value in statuses.items()}
@@ -427,7 +428,7 @@ class Command(BaseCommand):
                 continue
             failures, proof = [], None
             for entry in entries:
-                check = self._failed_check(entry, spec, own, records, project)
+                check = self._failed_check(entry, spec, own, records, repo.name if repo is not None else project)
                 if check is None:
                     proof = entry
                     break
@@ -446,14 +447,14 @@ class Command(BaseCommand):
         return delivered, lines
 
     @staticmethod
-    def _failed_check(entry, spec, own, records, project) -> str | None:
+    def _failed_check(entry, spec, own, records, repo_name) -> str | None:
         """The check of REQ-06 that ``entry`` fails, in words, or None."""
         record, line = entry['record'], entry['line'].strip()
         if not is_record_name(record):
             return BAD_RECORD_NAME.format(record=record)
         text = records.get(record)
         if text is None:
-            return RECORD_NOT_ON_MAIN.format(record=record, repo=project)
+            return RECORD_NOT_ON_MAIN.format(record=record, repo=repo_name)
         if not any(own_line.strip() == line for own_line in text.splitlines()):
             return LINE_NOT_IN_RECORD.format(line=line, record=record)
         if spec.id not in named_in_record(line, own):
@@ -478,12 +479,19 @@ class Command(BaseCommand):
         return out
 
     @staticmethod
+    def _own(project: str, specifications) -> list:
+        """The specifications of the project, in their order: those whose
+        answer (Shared Library REQ-02, ``document_projects.of``) names it.
+        The check is by project, never by the name of the repository."""
+        records = Artifact.objects.select_related('governing_prd').filter(
+            id__in=[spec.id for spec in specifications])
+        belongs = {str(record.id) for record in records if project in document_projects.of(record).names}
+        return [spec for spec in specifications if spec.id in belongs]
+
+    @staticmethod
     def _repo(project: str):
-        try:
-            repo = gitrepo.Repo(project)
-        except gitrepo.BadPath:
-            return None
-        return repo if repo.exists() else None
+        """The project's repository (Shared Library REQ-01), or None."""
+        return project_repository(project)
 
     @staticmethod
     def _records(repo, evidence) -> dict:

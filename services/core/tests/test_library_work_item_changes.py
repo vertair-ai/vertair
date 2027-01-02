@@ -36,6 +36,7 @@ from library.work_item_changes import CHANGE_PERMISSION
 from tests.jira_fixture import permissive_jira
 from tests.test_library_app_support import AGENT, bearer, committed_lib, csrf, issue, lib
 from tests.test_library_work_item import PROJECT, new_decision, new_item, person, read_item, set_status
+from tests.test_library_prd_projects import import_into
 from tests.test_library_work_item_comment import finish, in_thread, wait_for_a_blocked_backend
 from tests.test_library_work_item_record import STORY_FIELDS
 from tests.test_story_feature import document, feature_rows, linked, recorded_events, replaced
@@ -54,6 +55,16 @@ FILLED = {key: STORY_FIELDS[key] for key in ('behavior', 'acceptanceCriteria', '
 
 
 # ------------------------------------------------------------------ helpers
+
+@pytest.fixture
+def own_library(lib):
+    """The library repository named after the test project, the one project
+    of the registry, so that a document of ``document()`` belongs to the
+    project by its answer (Shared Library REQ-02) and a story of the project
+    may take it (REQ-11)."""
+    import_into(lib, PROJECT, {'README.md': b'# The test project\n'})
+    return lib
+
 
 def changer(username: str = 'alice', **options) -> Client:
     """A person who may change a work item and be its User Assignee."""
@@ -799,7 +810,7 @@ def feature_refused(response, before: tuple, item_id: str, status: int, error: s
     return body
 
 
-def test_fv_req01_set_change_and_remove_each_write_the_link_one_row_and_one_event(lib):
+def test_fv_req01_set_change_and_remove_each_write_the_link_one_row_and_one_event(own_library):
     alice = changer()
     story = new_item(type='story')
     first, second = document('features/one.md'), document('features/two.md')
@@ -823,7 +834,7 @@ def test_fv_req01_set_change_and_remove_each_write_the_link_one_row_and_one_even
 
 @pytest.mark.parametrize('reason', ['missing', 'prd', 'untyped', 'other project', 'not in the library',
                                     'replaced'])
-def test_fv_req01_each_reason_is_refused_feature_not_offered_and_nothing_is_written(lib, reason):
+def test_fv_req01_each_reason_is_refused_feature_not_offered_and_nothing_is_written(own_library, reason):
     alice = changer()
     story = new_item(type='story')
     chosen = {
@@ -901,7 +912,7 @@ def test_fv_req01_an_open_decision_is_refused_open_decision(lib):
     feature_refused(change(alice, decision, feature=str(document().id)), before, decision, 409, 'OPEN_DECISION')
 
 
-def test_fv_req01_a_valid_status_with_a_refused_feature_writes_neither(lib):
+def test_fv_req01_a_valid_status_with_a_refused_feature_writes_neither(own_library):
     alice = changer()
     story = new_item(type='story', storyDetail=FILLED)
     before = feature_snapshot(story)
@@ -921,7 +932,7 @@ def test_fv_req01_a_status_not_offered_is_refused_before_the_feature(lib):
                     'STATUS_NOT_OFFERED')
 
 
-def test_fv_req01_a_refusal_of_the_store_after_the_feature_takes_the_feature_back(lib):
+def test_fv_req01_a_refusal_of_the_store_after_the_feature_takes_the_feature_back(own_library):
     """The parts are written in one transaction: the feature, then a move to
     ``ready`` that the store refuses for a blank field."""
     alice = changer()
@@ -933,7 +944,7 @@ def test_fv_req01_a_refusal_of_the_store_after_the_feature_takes_the_feature_bac
 
 
 @pytest.mark.parametrize('status', ['done', 'cancelled'])
-def test_fv_req01_a_finished_story_takes_a_feature_keeps_its_status_and_creates_no_item(lib, status):
+def test_fv_req01_a_finished_story_takes_a_feature_keeps_its_status_and_creates_no_item(own_library, status):
     alice = changer()
     story = new_item(type='story', status=status, storyDetail=FILLED)
     spec = document()
@@ -982,7 +993,7 @@ def test_fv_req01_a_request_without_a_change_names_feature_among_the_fields(lib)
     assert 'feature' in body['message']
 
 
-def test_fv_req01_a_link_to_a_prd_is_replaced_by_a_feature_and_removed_by_null(lib):
+def test_fv_req01_a_link_to_a_prd_is_replaced_by_a_feature_and_removed_by_null(own_library):
     alice = changer()
     first, second = new_item(type='story'), new_item(type='story')
     prd = document('PRD.md', PRD_TYPE)
@@ -1000,7 +1011,7 @@ def test_fv_req01_a_link_to_a_prd_is_replaced_by_a_feature_and_removed_by_null(l
     assert feature_rows(second) == [(str(prd.id), None, 'alice')]
 
 
-def test_fv_req01_a_project_kept_by_an_outside_tracker_is_refused_by_the_write_gate(lib, permissive_jira):
+def test_fv_req01_a_project_kept_by_an_outside_tracker_is_refused_by_the_write_gate(own_library, permissive_jira):
     alice = changer()
     story = new_item(type='story', externalKey='TP-1')
     spec = document()
