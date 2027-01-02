@@ -9,7 +9,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
@@ -935,10 +937,37 @@ const TEST_REDIS = {
   port: process.env.REDIS_TEST_PORT || '16399',
 };
 
-async function submitThroughTool(args) {
+// A stand-in Core for the tool's comparison after the creation: it answers an
+// open decision with the description it is given, and a record with what Core
+// stores for it, in Core's field names.
+async function standInCore({ description, record } = {}) {
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://core').pathname;
+    let body = null;
+    if (description !== undefined && pathname.startsWith('/work-items/')) {
+      body = { id: decodeURIComponent(pathname.split('/').pop()), description };
+    } else if (record !== undefined && pathname === `/decision-records/${encodeURIComponent(record.id)}`) {
+      body = {
+        id: record.id, question: record.question, chosen_option_number: record.chosen,
+        reason: 'no reason given', sources: [], supersedes: null, work_item_ids: [], premises: [], options: [],
+      };
+    }
+    res.writeHead(body ? 200 : 404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body || { error: 'not found' }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve)) };
+}
+
+// `args` is the tool's arguments, or a function of the session's temporary
+// folder that returns them, for a checked file written there.
+async function submitThroughTool(args, { coreUrl } = {}) {
   const stream = `vertair:gateway:${PROJECT}`;
   const dispatchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-agents-tool-'));
   fs.mkdirSync(path.join(dispatchDir, 'state'));
+  const tmpDir = path.join(dispatchDir, 'session-tmp');
+  fs.mkdirSync(tmpDir);
+  const argv = typeof args === 'function' ? args(tmpDir) : args;
   const env = {
     ...process.env,
     PROJECT_NAME: PROJECT,
@@ -950,13 +979,15 @@ async function submitThroughTool(args) {
     VERTAIR_COMMONS_DIR: path.join(dispatchDir, 'commons'),
     CLAUDE_CODE_SESSION_ID: 'tool-session-1',
     NODE_PATH: path.join(__dirname, '../node_modules'),
+    TMPDIR: tmpDir,
+    ...(coreUrl ? { VERTAIR_CORE_URL: coreUrl } : {}),
   };
   const client = createRedisClient({ url: `redis://${TEST_REDIS.host}:${TEST_REDIS.port}` });
   await client.connect();
   try {
     await client.del(stream);
     const run = await new Promise(resolve => {
-      execFile(process.execPath, [CONSTRUCTOR_PATH, ...args], { env }, (error, stdout, stderr) =>
+      execFile(process.execPath, [CONSTRUCTOR_PATH, ...argv], { env }, (error, stdout, stderr) =>
         resolve({ code: error ? error.code : 0, stdout, stderr }));
     });
     assert.equal(run.code, 0, `the tool must publish: ${run.stderr}`);
@@ -972,12 +1003,26 @@ async function submitThroughTool(args) {
 
 test('tool to gateway: create-person-task and record-decision from the submit tool are carried out as the PM Agent and its session', async (t) => {
   registerTask('pm-adjudicating-agent');
-  const personEnvelope = await submitThroughTool([
-    'create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Decide the store',
-    '--description', 'Question key: k-1', '--record-task-description', 'Question key: k-1', '--artifact', 'art-9',
-    '--settles-nothing', '3,4',
-  ]);
-  const decisionEnvelope = await submitThroughTool(['record-decision', '--record', JSON.stringify({ id: 'd-7', question: 'q', chosen: 2 })]);
+  const record = { id: 'd-7', question: 'q', chosen: 2 };
+  const core = await standInCore({ description: 'Question key: k-1', record });
+  t.after(() => core.close());
+  const checked = (tmpDir, name, text) => {
+    const file = path.join(tmpDir, name);
+    fs.writeFileSync(file, text);
+    return [file, crypto.createHash('sha256').update(text).digest('hex')];
+  };
+  const personEnvelope = await submitThroughTool(tmpDir => {
+    const [file, hash] = checked(tmpDir, 'block.md', 'Question key: k-1');
+    return [
+      'create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Decide the store',
+      '--description-file', file, '--description-sha256', hash,
+      '--record-task-description', 'Question key: k-1', '--artifact', 'art-9', '--settles-nothing', '3,4',
+    ];
+  }, { coreUrl: core.url });
+  const decisionEnvelope = await submitThroughTool(tmpDir => {
+    const [file, hash] = checked(tmpDir, 'record.json', JSON.stringify(record));
+    return ['record-decision', '--record-file', file, '--record-sha256', hash];
+  }, { coreUrl: core.url });
   const workEnvelope = await submitThroughTool(['create-work-item', '--type', 'task', '--parent', 'step-2', '--display-name', 'Draft', '--status', 'ready', '--agent', 'pm-drafting-agent']);
   const linkEnvelope = await submitThroughTool(['add-artifact-link', '--work-item', 'step-2', '--artifact', 'art-9']);
 
@@ -1000,6 +1045,8 @@ test('tool to gateway: create-person-task and record-decision from the submit to
     ['appendComment', actor],
   ]);
   assert.equal(out.commands[0].payload.input.assigneeUser, 'owner');
+  const personTaskId = personEnvelope.payload.message.parts.find(p => p.kind === 'data').data.personTaskId;
+  assert.equal(out.commands[0].payload.input.id, personTaskId, "the decision's id is the personTaskId of the message");
   assert.deepEqual(out.commands[0].payload.input.artifactLinks, ['art-9']);
   assert.deepEqual(out.commands[0].payload.input.settlesNothing, [3, 4], 'Decision Status REQ-02: the marks reach the decision');
   assert.equal('settlesNothing' in out.commands[1].payload.input, false, 'and not its record task');

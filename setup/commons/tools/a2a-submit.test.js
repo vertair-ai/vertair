@@ -77,8 +77,11 @@ function newDispatch() {
     filter: src => !src.endsWith('.test.js'),
   });
   fs.mkdirSync(path.join(dispatchDir, 'state'));
+  // The session's own temporary folder, where every checked file is written.
+  fs.mkdirSync(path.join(dispatchDir, 'session-tmp'));
   return {
     dispatchDir,
+    tmpDir: path.join(dispatchDir, 'session-tmp'),
     commonsDir: path.join(dispatchDir, 'commons'),
     tool: path.join(toolsDir, 'a2a-submit.js'),
     stateDir: path.join(dispatchDir, 'state'),
@@ -96,6 +99,7 @@ function submit(dispatch, args, { env = {}, unset = [], taskId = TASK_ID } = {})
     A2A_LAST_MESSAGE_ID: DISPATCH_MESSAGE_ID,
     VERTAIR_COMMONS_DIR: dispatch.commonsDir,
     CLAUDE_CODE_SESSION_ID: SESSION_ID,
+    TMPDIR: path.join(dispatch.dispatchDir, 'session-tmp'),
     ...env,
   };
   // Deleted from the child's environment, not left to the runner's.
@@ -810,28 +814,8 @@ const PM_CASES = [
     args: ['add-artifact-link', '--work-item', 'step-2', '--artifact', 'artifact-9'],
     data: { operation: 'add_artifact_link', workItemId: 'step-2', artifactId: 'artifact-9' },
   },
-  {
-    name: 'create-person-task (an open decision)',
-    args: ['create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Decide the store',
-      '--description', 'Question key: k-1\n### Decision 1: Which store?', '--artifact', 'artifact-9',
-      '--record-task-description', 'Question key: k-1', '--settles-nothing', '3,4'],
-    data: {
-      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide the store',
-      description: 'Question key: k-1\n### Decision 1: Which store?', artifactId: 'artifact-9',
-      recordTaskDescription: 'Question key: k-1', settlesNothing: [3, 4],
-    },
-  },
-  // Decision Status REQ-02: the list is sent as numbers, spaces after the commas aside.
-  {
-    name: 'create-person-task (an open decision with one mark, spaced)',
-    args: ['create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Decide the store',
-      '--description', 'Question key: k-3', '--record-task-description', 'Question key: k-3',
-      '--settles-nothing', ' 5 '],
-    data: {
-      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide the store',
-      description: 'Question key: k-3', recordTaskDescription: 'Question key: k-3', settlesNothing: [5],
-    },
-  },
+  // The two open decisions and record-decision take checked files and are
+  // read back from Core: they are in "The checked file" tests below.
   {
     name: "create-person-task (a person's task asking for a fact)",
     args: ['create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Which port?',
@@ -840,11 +824,6 @@ const PM_CASES = [
       operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Which port?',
       description: 'Question key: k-2\nAnswer on the adjudication task.',
     },
-  },
-  {
-    name: 'record-decision',
-    args: ['record-decision', '--record', JSON.stringify(DECISION_RECORD)],
-    data: { operation: 'record_decision', record: DECISION_RECORD },
   },
   {
     name: 'update-open-decision',
@@ -895,6 +874,17 @@ for (const testCase of PM_CASES) {
   });
 }
 
+// A record written to a file of its own, with its SHA-256, for the refusals.
+function recordFlags(text) {
+  const file = path.join(fs.mkdtempSync(path.join(root, 'record-')), 'record.json');
+  fs.writeFileSync(file, text);
+  return ['--record-file', file, '--record-sha256', sha256(Buffer.from(text))];
+}
+
+function sha256(bytes) {
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
 test('PM Agents: each operation refuses a request missing what it needs, and publishes nothing', async () => {
   const refusals = [
     [['create-work-item', '--type', 'task', '--parent', 'p', '--display-name', 'x'], /--status is required/],
@@ -907,8 +897,8 @@ test('PM Agents: each operation refuses a request missing what it needs, and pub
     [['create-link', '--from', 'a', '--link-type', 'blocks'], /--to is required/],
     [['add-artifact-link', '--work-item', 'p'], /--artifact is required/],
     [['create-person-task', '--user', 'owner', '--parent', 'p', '--display-name', 'x'], /--description is required/],
-    [['record-decision', '--record', '{not json'], /--record is not JSON/],
-    [['record-decision', '--record', '[1,2]'], /--record is a JSON object/],
+    [['record-decision', ...recordFlags('{not json')], /--record-file is not JSON/],
+    [['record-decision', ...recordFlags('[1,2]')], /--record-file is a JSON object/],
     [['update-open-decision', '--send-back', 'true'], /--text is required/],
     [['update-open-decision', '--text', 'x', '--close', 'true'], /close/],
     // Decision Status REQ-02: the missing option, the option without a record
@@ -1242,4 +1232,425 @@ test('RB REQ-01 to REQ-03: the usage text and the skill document the three flags
   for (const flag of ['--blocked-by', '--writes-file', '--writes-service']) {
     assert.match(result.stdout, new RegExp(`${flag} <value> \\(repeatable\\)  optional`));
   }
+});
+
+// ---------------------------------------------------------------------------
+// The checked file, and the comparison after the creation
+//
+// An open decision's description and a decision record are given as a file
+// and its SHA-256. The tool reads the file once, refuses it when the hash
+// differs, sends those bytes, and then reads the item back from Core and
+// compares. Core is a stand-in here: each address answers with a status and a
+// body the test sets.
+// ---------------------------------------------------------------------------
+
+/**
+ * A stand-in Core. `handler(pathname, count)` returns `{ status, body }` for
+ * each request, `count` being the number of earlier requests to that path.
+ * Every request is recorded in `requests`.
+ */
+async function answeringCore(handler) {
+  const requests = [];
+  const counts = new Map();
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://core').pathname;
+    const count = counts.get(pathname) || 0;
+    counts.set(pathname, count + 1);
+    requests.push(pathname);
+    const answer = handler(pathname, count) || { status: 404, body: { error: 'not found' } };
+    res.writeHead(answer.status, { 'Content-Type': 'application/json' });
+    res.end(typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    close: () => new Promise(resolve => server.close(resolve)),
+  };
+}
+
+// A checked file in the session's temporary folder: its path and SHA-256.
+function checkedFile(dispatch, name, content) {
+  const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+  const file = path.join(dispatch.tmpDir, name);
+  fs.writeFileSync(file, bytes);
+  return { file, hash: sha256(bytes) };
+}
+
+function openDecisionArgs(checked, { marks = '3,4', extra = [] } = {}) {
+  return ['create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Decide the store',
+    '--description-file', checked.file, '--description-sha256', checked.hash,
+    '--record-task-description', 'Question key: k-1', '--settles-nothing', marks, ...extra];
+}
+
+// What Core stores for DECISION_RECORD, in its own field names.
+function storedRecord(record) {
+  return {
+    id: record.id,
+    question: record.question,
+    background: record.background,
+    premises: record.premises,
+    options: record.options.map(o => ({ number: o.number, what_happens: o.whatHappens, example: o.example, cost: o.cost })),
+    menu_pick_number: record.menuPick,
+    chosen_option_number: record.chosen,
+    reason: record.reason,
+    decided_by: record.decidedBy,
+    decided_at: record.decidedAt,
+    sources: record.sources || [],
+    supersedes: record.supersedes === undefined ? null : record.supersedes,
+    work_item_ids: record.workItemIds || [],
+    created_at: '2026-12-21T10:00:01+00:00',
+  };
+}
+
+const personTaskIdOf = stdout => (stdout.match(/, person task ([0-9a-f-]{36})\)/) || [])[1];
+
+// A Core that answers an open decision with the description it is given.
+const holding = description => pathname => (
+  pathname.startsWith('/work-items/')
+    ? { status: 200, body: { id: pathname.split('/').pop(), description } }
+    : null
+);
+
+// (f), and the two open decisions PM_CASES used to hold, with every field
+// they checked.
+test('Y2 (f): an open decision sends the checked text, its personTaskId, and is checked against Core', async () => {
+  const dispatch = newDispatch();
+  const text = 'Question key: k-1\n### Decision 1: Which store?';
+  const checked = checkedFile(dispatch, 'block.md', text);
+  const core = await answeringCore(holding(text));
+  try {
+    const result = await submit(dispatch, openDecisionArgs(checked, { extra: ['--artifact', 'artifact-9'] }),
+      { env: { VERTAIR_CORE_URL: core.url } });
+    const published = await onlyEntry(result);
+    const data = dataPart(published.payload.message).data;
+    assert.match(data.personTaskId, UUID_PATTERN);
+    assert.deepEqual(data, {
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide the store',
+      description: text, artifactId: 'artifact-9',
+      recordTaskDescription: 'Question key: k-1', settlesNothing: [3, 4], personTaskId: data.personTaskId,
+    });
+    assert.equal(textPart(published.payload.message), undefined);
+    assert.deepEqual(published.payload.message.metadata, { sessionId: SESSION_ID });
+    assert.equal(personTaskIdOf(result.stdout), data.personTaskId, 'the printed person task is the one sent');
+    assert.match(result.stdout, new RegExp(`Checked: Core holds the text that was sent \\(person task ${data.personTaskId}\\)\\.`));
+    assert.deepEqual(core.requests, [`/work-items/${data.personTaskId}`]);
+  } finally {
+    await core.close();
+  }
+});
+
+// Decision Status REQ-02: the list is sent as numbers, spaces after the commas aside.
+test('Y2 (f): an open decision with one mark, spaced', async () => {
+  const dispatch = newDispatch();
+  const checked = checkedFile(dispatch, 'block.md', 'Question key: k-3');
+  const core = await answeringCore(holding('Question key: k-3'));
+  try {
+    const result = await submit(dispatch, [
+      'create-person-task', '--user', 'owner', '--parent', 'step-2', '--display-name', 'Decide the store',
+      '--description-file', checked.file, '--description-sha256', checked.hash.toUpperCase(),
+      '--record-task-description', 'Question key: k-3', '--settles-nothing', ' 5 '],
+    { env: { VERTAIR_CORE_URL: core.url } });
+    const published = await onlyEntry(result);
+    const data = dataPart(published.payload.message).data;
+    assert.deepEqual(data, {
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide the store',
+      description: 'Question key: k-3', recordTaskDescription: 'Question key: k-3', settlesNothing: [5],
+      personTaskId: data.personTaskId,
+    });
+    assert.match(result.stdout, /Checked: Core holds the text that was sent/);
+  } finally {
+    await core.close();
+  }
+});
+
+// (f), and the record-decision case PM_CASES used to hold.
+test('Y2 (f): a record is sent as checked and compared with what Core stored', async () => {
+  const dispatch = newDispatch();
+  const checked = checkedFile(dispatch, 'record.json', JSON.stringify(DECISION_RECORD));
+  const core = await answeringCore(pathname => (
+    pathname === `/decision-records/${DECISION_RECORD.id}` ? { status: 200, body: storedRecord(DECISION_RECORD) } : null
+  ));
+  try {
+    const result = await submit(dispatch, ['record-decision', '--record-file', checked.file, '--record-sha256', checked.hash],
+      { env: { VERTAIR_CORE_URL: core.url } });
+    const published = await onlyEntry(result);
+    assert.equal(published.payload.state, 'working');
+    assert.deepEqual(dataPart(published.payload.message).data, { operation: 'record_decision', record: DECISION_RECORD });
+    assert.equal(textPart(published.payload.message), undefined);
+    assert.deepEqual(published.payload.message.metadata, { sessionId: SESSION_ID });
+    assert.match(result.stdout, new RegExp(`Checked: Core holds the text that was sent \\(decision record ${DECISION_RECORD.id}\\)\\.`));
+  } finally {
+    await core.close();
+  }
+});
+
+// (a)
+test('Y2 (a): a description file that changed after its hash was taken is refused, naming both hashes', async () => {
+  const dispatch = newDispatch();
+  const checked = checkedFile(dispatch, 'block.md', 'the menu that was checked');
+  fs.writeFileSync(checked.file, 'the menu of another session');
+  const actual = sha256(fs.readFileSync(checked.file));
+  const result = await submit(dispatch, openDecisionArgs(checked));
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /is not the text that was checked/);
+  assert.ok(result.stderr.includes(actual) && result.stderr.includes(checked.hash), result.stderr);
+  assert.equal((await entries()).length, 0, 'nothing was published');
+});
+
+// (b)
+test('Y2 (b): a record file that changed after its hash was taken is refused, naming both hashes', async () => {
+  const dispatch = newDispatch();
+  const checked = checkedFile(dispatch, 'record.json', JSON.stringify(DECISION_RECORD));
+  fs.writeFileSync(checked.file, JSON.stringify({ ...DECISION_RECORD, chosen: 1 }));
+  const actual = sha256(fs.readFileSync(checked.file));
+  const result = await submit(dispatch, ['record-decision', '--record-file', checked.file, '--record-sha256', checked.hash]);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /--record-file .* is not the text that was checked/);
+  assert.ok(result.stderr.includes(actual) && result.stderr.includes(checked.hash), result.stderr);
+  assert.equal((await entries()).length, 0, 'nothing was published');
+});
+
+// (c)
+test('Y2 (c): Core storing another description exits 3, naming the id and the first difference', async () => {
+  const dispatch = newDispatch();
+  const checked = checkedFile(dispatch, 'block.md', 'Question key: k-1\nOption 1: use A');
+  const core = await answeringCore(holding('Question key: k-1\nOption 1: use B'));
+  try {
+    const result = await submit(dispatch, openDecisionArgs(checked), { env: { VERTAIR_CORE_URL: core.url } });
+    assert.equal(result.code, 3, result.stderr);
+    const id = personTaskIdOf(result.stdout);
+    assert.ok(result.stderr.includes(`open decision ${id} was published, but Core holds another text.`), result.stderr);
+    assert.ok(result.stderr.includes('First difference at character 33: sent "A", stored "B".'), result.stderr);
+    assert.match(result.stderr, /Do not send it again\./);
+    assert.equal((await entries()).length, 1, 'exactly one entry');
+  } finally {
+    await core.close();
+  }
+});
+
+// (d)
+test('Y2 (d): a file that changes after the tool published is not read again', async () => {
+  const dispatch = newDispatch();
+  const text = 'Question key: k-1\nthe checked menu';
+  const checked = checkedFile(dispatch, 'block.md', text);
+  const core = await answeringCore((pathname, count) => {
+    if (!pathname.startsWith('/work-items/')) return null;
+    if (count === 0) {
+      fs.writeFileSync(checked.file, 'another session overwrote this');
+      return { status: 404, body: {} };
+    }
+    return { status: 200, body: { id: pathname.split('/').pop(), description: text } };
+  });
+  try {
+    const result = await submit(dispatch, openDecisionArgs(checked), { env: { VERTAIR_CORE_URL: core.url } });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Checked: Core holds the text that was sent/);
+    assert.equal(fs.readFileSync(checked.file, 'utf8'), 'another session overwrote this');
+  } finally {
+    await core.close();
+  }
+});
+
+// (e)
+test('Y2 (e): Core holding another option text in a record exits 3, naming Field options', async () => {
+  const dispatch = newDispatch();
+  const checked = checkedFile(dispatch, 'record.json', JSON.stringify(DECISION_RECORD));
+  const stored = storedRecord(DECISION_RECORD);
+  stored.options[1].what_happens = 'Use C';
+  const core = await answeringCore(pathname => (pathname.startsWith('/decision-records/') ? { status: 200, body: stored } : null));
+  try {
+    const result = await submit(dispatch, ['record-decision', '--record-file', checked.file, '--record-sha256', checked.hash],
+      { env: { VERTAIR_CORE_URL: core.url } });
+    assert.equal(result.code, 3, result.stderr);
+    assert.ok(result.stderr.includes(`decision record ${DECISION_RECORD.id} was published, but Core holds another text. Field options: sent `), result.stderr);
+    assert.equal((await entries()).length, 1, 'exactly one entry');
+  } finally {
+    await core.close();
+  }
+});
+
+// (g)
+test('Y2 (g): Core answering 404 twice and then the item exits 0', async () => {
+  const dispatch = newDispatch();
+  const checked = checkedFile(dispatch, 'block.md', 'Question key: k-1');
+  const core = await answeringCore((pathname, count) => (
+    pathname.startsWith('/work-items/')
+      ? (count < 2 ? { status: 404, body: {} } : { status: 200, body: { description: 'Question key: k-1' } })
+      : null
+  ));
+  try {
+    const result = await submit(dispatch, openDecisionArgs(checked), { env: { VERTAIR_CORE_URL: core.url } });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(core.requests.length, 3);
+    assert.match(result.stdout, /Checked: Core holds the text that was sent/);
+  } finally {
+    await core.close();
+  }
+});
+
+// (h)
+test('Y2 (h): Core never showing the item, and Core down, each exit 3 with its own message', async () => {
+  const dispatch = newDispatch();
+  const checked = checkedFile(dispatch, 'block.md', 'Question key: k-1');
+  const core = await answeringCore(() => ({ status: 404, body: {} }));
+  try {
+    const result = await submit(dispatch, openDecisionArgs(checked),
+      { env: { VERTAIR_CORE_URL: core.url, A2A_SUBMIT_READ_BACK_MS: '1500' } });
+    assert.equal(result.code, 3, result.stderr);
+    const id = personTaskIdOf(result.stdout);
+    assert.ok(result.stderr.includes(`open decision ${id} was published, but Core did not show it within 2 seconds. Do not send it again before you have looked for it.`), result.stderr);
+  } finally {
+    await core.close();
+  }
+
+  await client.del(STREAM);
+  const down = await answeringCore(() => null);
+  await down.close();
+  const again = newDispatch();
+  const second = checkedFile(again, 'block.md', 'Question key: k-1');
+  const result = await submit(again, openDecisionArgs(second),
+    { env: { VERTAIR_CORE_URL: down.url, A2A_SUBMIT_READ_BACK_MS: '1500' } });
+  assert.equal(result.code, 3, result.stderr);
+  assert.match(result.stderr, /was published, but Core could not be read within 2 seconds \(.+\)\. Do not send it again before you have looked for it\./);
+  assert.equal((await entries()).length, 1, 'exactly one entry');
+});
+
+// (i)
+test('Y2 (i): final line breaks, a byte order mark and letters outside ASCII are sent unchanged', async () => {
+  const texts = [
+    'Question key: k-1\nwith a final line break\n',
+    'Question key: k-1\nwithout a final line break',
+    '\uFEFFQuestion key: k-1\nwith a byte order mark',
+    'Question key: k-1\nÉtape ÿ — 決定 🙂\r\n',
+  ];
+  for (const text of texts) {
+    await client.del(STREAM);
+    const dispatch = newDispatch();
+    const checked = checkedFile(dispatch, 'block.md', text);
+    const core = await answeringCore(holding(text));
+    try {
+      const result = await submit(dispatch, openDecisionArgs(checked), { env: { VERTAIR_CORE_URL: core.url } });
+      const published = await onlyEntry(result);
+      assert.equal(dataPart(published.payload.message).data.description, text);
+      assert.match(result.stdout, /Checked: Core holds the text that was sent/);
+    } finally {
+      await core.close();
+    }
+  }
+});
+
+// (j)
+test('Y2 (j): each refusal of the checked file and of the new flags, with nothing published', async () => {
+  const dispatch = newDispatch();
+  const good = checkedFile(dispatch, 'good.md', 'Question key: k-1');
+  const blank = checkedFile(dispatch, 'blank.md', '  \n\t\n');
+  const empty = checkedFile(dispatch, 'empty.md', '');
+  const latin1 = checkedFile(dispatch, 'latin1.md', Buffer.from([0x51, 0xe9, 0x0a]));
+  const missing = path.join(dispatch.tmpDir, 'missing.md');
+  const person = ['create-person-task', '--user', 'owner', '--parent', 'p', '--display-name', 'x'];
+  const open = [...person, '--record-task-description', 'r', '--settles-nothing', '3'];
+  const refusals = [
+    [[...open, '--description-file', good.file, '--description-sha256', 'abc'], /--description-sha256 must be 64 hexadecimal digits/],
+    [[...open, '--description-file', missing, '--description-sha256', good.hash], /--description-file .*missing\.md could not be read: ENOENT/],
+    [[...open, '--description-file', good.file, '--description-sha256', blank.hash], /is not the text that was checked: its SHA-256 is [0-9a-f]{64}, but --description-sha256 is [0-9a-f]{64}\. The file changed after the check\. Write your text again, check it again and give the new SHA-256/],
+    [[...open, '--description-file', latin1.file, '--description-sha256', latin1.hash], /--description-file .*latin1\.md is not valid UTF-8/],
+    [[...open, '--description-file', blank.file, '--description-sha256', blank.hash], /--description-file .*blank\.md is empty/],
+    [[...open, '--description-file', empty.file, '--description-sha256', empty.hash], /--description-file .*empty\.md is empty/],
+    [[...open, '--description', 'd'], /--description is not accepted for an open decision: give the checked text with --description-file and --description-sha256/],
+    [[...open, '--description-file', good.file], /--description-file and --description-sha256 are required with --record-task-description/],
+    [[...open], /--description-file and --description-sha256 are required with --record-task-description/],
+    [[...person, '--description', 'd', '--description-sha256', good.hash], /--description-file and --description-sha256 belong to an open decision and are given only with --record-task-description/],
+    [[...person], /--description is required for "create-person-task" without --record-task-description/],
+    [[...person, '--description', ''], /--description is required for "create-person-task" without --record-task-description/],
+    // No early return: the messages about --settles-nothing still appear.
+    [[...person, '--record-task-description', 'r'], /--settles-nothing is required with --record-task-description/],
+    [['record-decision', '--record-file', good.file], /--record-sha256 is required/],
+    [['record-decision', '--record-sha256', good.hash], /--record-file is required/],
+    [['record-decision', '--record-file', good.file, '--record-sha256', 'z'.repeat(64)], /--record-sha256 must be 64 hexadecimal digits/],
+    [['record-decision', '--record-file', good.file, '--record-sha256', blank.hash], /--record-file .* is not the text that was checked/],
+    [['record-decision', '--record-file', good.file, '--record-sha256', good.hash], /--record-file is not JSON/],
+    [['record-decision', '--record', JSON.stringify(DECISION_RECORD)], /Unknown option '--record'/],
+  ];
+  for (const [args, expected] of refusals) {
+    await client.del(STREAM);
+    const result = await submit(dispatch, args);
+    assert.equal(result.code, 1, `must be refused: ${args.join(' ')}`);
+    assert.match(result.stderr, expected);
+    assert.equal((await entries()).length, 0, 'nothing was published');
+  }
+});
+
+// (k)
+test('Y2 (k): a record whose absent fields Core stored with their defaults is equal', async () => {
+  const dispatch = newDispatch();
+  const record = {
+    id: DECISION_RECORD.id,
+    question: 'Which store?',
+    background: 'Two stores exist.',
+    premises: [{ statement: 'Both are supported', kind: 'choice' }],
+    options: [{ number: 2, whatHappens: 'Use B' }, { number: 1, whatHappens: 'Use A' }],
+    menuPick: 1,
+    chosen: 2,
+    decidedBy: 'owner',
+    decidedAt: '2026-12-21T10:00:00Z',
+  };
+  const stored = {
+    id: record.id.toUpperCase(),
+    question: record.question,
+    background: record.background,
+    premises: [{ statement: 'Both are supported', kind: 'choice', binding: null }],
+    options: [
+      { number: 1, what_happens: 'Use A', example: null, cost: null },
+      { number: 2, what_happens: 'Use B', example: null, cost: null },
+    ],
+    menu_pick_number: 1,
+    chosen_option_number: 2,
+    reason: 'no reason given',
+    decided_by: 'owner',
+    decided_at: '2026-12-21T10:00:00.000+00:00',
+    sources: [],
+    supersedes: null,
+    work_item_ids: [],
+  };
+  const checked = checkedFile(dispatch, 'record.json', JSON.stringify(record));
+  const core = await answeringCore(pathname => (pathname.startsWith('/decision-records/') ? { status: 200, body: stored } : null));
+  try {
+    const result = await submit(dispatch, ['record-decision', '--record-file', checked.file, '--record-sha256', checked.hash],
+      { env: { VERTAIR_CORE_URL: core.url } });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Checked: Core holds the text that was sent \(decision record /);
+  } finally {
+    await core.close();
+  }
+});
+
+// (l)
+test('Y2 (l): a task that asks for a fact sends the same data as today and asks Core nothing', async () => {
+  const core = await answeringCore(() => ({ status: 500, body: {} }));
+  try {
+    const result = await submit(newDispatch(), ['create-person-task', '--user', 'owner', '--parent', 'step-2',
+      '--display-name', 'Which port?', '--description', 'Question key: k-2\nAnswer on the adjudication task.'],
+    { env: { VERTAIR_CORE_URL: core.url } });
+    const published = await onlyEntry(result);
+    assert.deepEqual(dataPart(published.payload.message).data, {
+      operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Which port?',
+      description: 'Question key: k-2\nAnswer on the adjudication task.',
+    });
+    assert.doesNotMatch(result.stdout, /person task|Checked:/);
+    assert.deepEqual(core.requests, []);
+  } finally {
+    await core.close();
+  }
+});
+
+test('Y2: the usage text names the new flags and the exception for exit code 3', async () => {
+  const result = await submit(newDispatch(), ['help']);
+  assert.equal(result.code, 0);
+  for (const flag of ['--description-file', '--description-sha256', '--record-file', '--record-sha256']) {
+    assert.ok(result.stdout.includes(flag), flag);
+  }
+  assert.ok(result.stdout.includes('A non-zero exit means nothing was published.'));
+  assert.ok(result.stdout.includes('One exception: exit code 3 means that the message was published, but what Core stored is not what was sent, or could not be read. Do not send it again.'));
+  assert.match(result.stdout, /waits up to 60 seconds and compares what Core stored/);
 });
