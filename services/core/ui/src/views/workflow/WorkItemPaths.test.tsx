@@ -1,6 +1,6 @@
 import { cleanup, screen, within } from '@testing-library/react';
 import { mockApi, renderApp } from '../../testing/mockApi';
-import type { PathStep, WorkItemPath } from '../../platform/moves';
+import type { PathException, PathStep, StatusGate, WorkItemPath } from '../../platform/moves';
 import { mockWorkflow, type MockWorkflowOptions } from './mockWorkflow';
 import { MOVES } from './movesFixture';
 
@@ -23,6 +23,16 @@ const pathOf = (id: string) => MOVES.paths.find((p) => p.id === id)!;
 const rowOf = (id: string) => MOVES.moves.find((m) => m.id === id)!;
 const toggle = async (name: string) => within(await pathList()).getByRole('button', { name });
 
+/** The gates of a path, with the index of their step, from the answer. */
+const gatesOf = (p: WorkItemPath): { at: number; gate: StatusGate }[] =>
+  p.steps.flatMap((s, at) => (s.type === 'status' && s.gate !== undefined && s.gate !== null ? [{ at, gate: s.gate }] : []));
+
+/** The exceptions a path shows below its steps: every one but the fail move of one of its gates, which its gate shows. */
+const shownExceptions = (p: WorkItemPath): PathException[] => {
+  const fails = new Set(gatesOf(p).map((g) => g.gate.fail.id));
+  return p.exceptions.filter((e) => e.type !== 'move' || !fails.has(e.id));
+};
+
 /** The steps of a path as tokens, from the answer. */
 function expected(steps: PathStep[]): string[] {
   return steps.map((s) =>
@@ -35,7 +45,7 @@ function rendered(path: WorkItemPath): string[] {
   const list = screen.getByTestId(`path-steps-${path.id}`);
   return [...list.children].map((li) => {
     const type = li.getAttribute('data-step-type');
-    if (type === 'status') return `status:${[...li.querySelectorAll('code')].map((c) => c.textContent).join('|')}`;
+    if (type === 'status') return `status:${[...li.querySelectorAll('[data-status] code')].map((c) => c.textContent).join('|')}`;
     if (type === 'event') return `event:${li.querySelector('[data-event]')!.getAttribute('data-event')}`;
     return `moves:${[...li.querySelectorAll('[data-move]')].map((m) => m.getAttribute('data-move')).join('|')}`;
   });
@@ -153,6 +163,10 @@ describe('the paths (REQ-14)', () => {
     expect(li).toHaveTextContent('A person accepts it');
     expect(li.querySelector('[data-move="story-accepted"]')).toHaveTextContent('From in-review to done');
     expect(li.querySelector('[data-move="story-accepted"]')).toHaveTextContent(rowOf('story-accepted').sentence);
+    // The gate stands directly below in-review, in the same step, and the status itself stays plain text.
+    const review = screen.getByTestId('path-steps-story').children[10];
+    expect(review.querySelector('[data-status]')).toHaveAttribute('data-status', 'in-review');
+    expect(review.querySelector('[data-status]')!.compareDocumentPosition(review.querySelector('[data-gate]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   test('a merged task waits at in-review until a person closes it', async () => {
@@ -161,6 +175,7 @@ describe('the paths (REQ-14)', () => {
     const steps = screen.getByTestId('path-steps-task');
     const review = steps.querySelector('[data-status="in-review"]')!;
     expect(within(review as HTMLElement).getByText('Waits for a person')).toBeInTheDocument();
+    expect(review.closest('li')!.querySelector('[data-gate]')).toHaveTextContent('Human Approval');
     expect(steps.querySelector('[data-move="work-on-beta"]')).toHaveTextContent('From in-progress to in-review');
     expect(document.querySelector('[data-path="task"]')).toHaveTextContent(pathOf('task').ends);
     expect(document.querySelector('[data-path="task"]')).toHaveTextContent('Every type without a path of its own moves this way too.');
@@ -207,13 +222,14 @@ describe('the paths (REQ-14)', () => {
       await user.click(await toggle(p.name));
       const detail = document.querySelector(`[data-path-detail="${p.id}"]`)!;
       if (p.note !== null) expect(detail).toHaveTextContent(p.note);
-      if (p.exceptions.length === 0) {
+      const shown = shownExceptions(p);
+      if (shown.length === 0) {
         expect(screen.queryByTestId(`path-exceptions-${p.id}`)).toBeNull();
         continue;
       }
       const list = screen.getByTestId(`path-exceptions-${p.id}`);
-      expect([...list.children].map((li) => li.getAttribute('data-exception'))).toEqual(p.exceptions.map((e) => (e.type === 'move' ? e.id : e.name)));
-      for (const e of p.exceptions) {
+      expect([...list.children].map((li) => li.getAttribute('data-exception'))).toEqual(shown.map((e) => (e.type === 'move' ? e.id : e.name)));
+      for (const e of shown) {
         const li = list.querySelector(`[data-exception="${e.type === 'move' ? e.id : e.name}"]`)!;
         if (e.type === 'move') {
           expect(li).toHaveTextContent(`From ${e.from} to ${e.to}`);
@@ -225,6 +241,20 @@ describe('the paths (REQ-14)', () => {
         }
       }
     }
+  });
+
+  test('Core still sends the rejection and the cancellation as exceptions; their gates show them, and "All moves" lists them', async () => {
+    const { user } = await setup();
+    for (const [path, id] of [['story', 'story-rejected'], ['release', 'release-cancelled']] as const) {
+      expect(pathOf(path).exceptions.some((e) => e.type === 'move' && e.id === id)).toBe(true);
+      await user.click(await toggle(pathOf(path).name));
+      expect(screen.getByTestId(`path-exceptions-${path}`).querySelector(`[data-exception="${id}"]`)).toBeNull();
+      expect(gatesOf(pathOf(path)).map((g) => g.gate.fail.id)).toEqual([id]);
+    }
+    const all = await screen.findByTestId('all-moves');
+    await user.click(within(all).getByRole('button', { name: 'All moves' }));
+    expect(all).toHaveTextContent(rowOf('story-rejected').full_sentence);
+    expect(all).toHaveTextContent(rowOf('release-cancelled').full_sentence);
   });
 });
 
@@ -350,14 +380,16 @@ describe('a selected move or event (REQ-15, REQ-17)', () => {
     for (const p of MOVES.paths) {
       await user.click(await toggle(p.name));
       const detail = document.querySelector(`[data-path-detail="${p.id}"]`) as HTMLElement;
-      const moves = [...p.steps.flatMap((s) => (s.type === 'moves' ? s.moves : [])), ...p.exceptions.flatMap((e) => (e.type === 'move' ? [e] : []))];
+      const moves = [...p.steps.flatMap((s) => (s.type === 'moves' ? s.moves : [])), ...shownExceptions(p).flatMap((e) => (e.type === 'move' ? [e] : []))];
       const named = [...detail.querySelectorAll('[data-move] > button')].map((b) => b.getAttribute('aria-label'));
       expect(named).toEqual(moves.map((m) => moveName(m.from, m.to, m.id)));
-      const events = [...p.steps, ...p.exceptions].filter((s) => s.type === 'event');
+      const events = [...p.steps, ...shownExceptions(p)].filter((s) => s.type === 'event');
       expect(detail.querySelectorAll('[data-event] > button')).toHaveLength(events.length);
       for (const b of within(detail).getAllByRole('button')) expect(b).toHaveAttribute('aria-expanded', 'false');
       expect(detail.querySelectorAll('[data-status] button')).toHaveLength(0);
       for (const line of detail.querySelectorAll('[data-line]')) expect(line).toHaveAttribute('aria-hidden', 'true');
+      expect(within(detail).queryAllByRole('button', { name: 'Human Approval' })).toHaveLength(gatesOf(p).length);
+      for (const loop of detail.querySelectorAll('[data-loop]')) expect(loop.closest('[aria-hidden="true"]')).not.toBeNull();
     }
   });
 
@@ -374,6 +406,9 @@ describe('a selected move or event (REQ-15, REQ-17)', () => {
     }
     expect(order).toEqual(all);
     expect(all.map((b) => b.closest('[data-path]')!.getAttribute('data-path'))).toContain('approval');
+    // The gate of in-review is reached after the moves into in-review and before the move out of it.
+    const gate = within(screen.getByTestId('path-steps-story')).getByRole('button', { name: 'Human Approval' });
+    expect(all.indexOf(gate as HTMLButtonElement) + 1).toBe(all.indexOf(screen.getByRole('button', { name: moveName('in-review', 'done', 'story-accepted') }) as HTMLButtonElement));
     // Opening a text with the keyboard keeps the focus on its button, and the next tab goes on to the next step.
     const accepted = screen.getByRole('button', { name: moveName('in-review', 'done', 'story-accepted') });
     accepted.focus();
@@ -416,6 +451,32 @@ describe('the fixture', () => {
       ...MOVES.on_the_way.groups.flatMap((g) => [...g.moves, ...g.way_back]),
     ];
     for (const id of named) expect(ids.has(id)).toBe(true);
+  });
+
+  test('has the four gates of "Build and release", and each names moves and statuses that exist (R22)', () => {
+    expect(MOVES.paths.filter((p) => gatesOf(p).length > 0).map((p) => [p.id, gatesOf(p).length])).toEqual([
+      ['story', 1],
+      ['task', 1],
+      ['release', 1],
+      ['approval', 1],
+    ]);
+    const ids = new Set(MOVES.moves.map((m) => m.id));
+    for (const p of MOVES.paths) {
+      const statuses = new Set(p.steps.flatMap((s) => (s.type === 'status' ? s.statuses : [])));
+      for (const { at, gate } of gatesOf(p)) {
+        const step = p.steps[at];
+        if (step.type !== 'status') throw new Error('a gate stands on a status');
+        expect(ids.has(gate.pass.id)).toBe(true);
+        expect(ids.has(gate.fail.id)).toBe(true);
+        expect(step.statuses).toContain(gate.pass.from);
+        expect(step.statuses).toContain(gate.fail.from);
+        expect(statuses.has(gate.returns_to)).toBe(true);
+        expect(gate.decides).not.toBe('');
+        expect(gate.words).not.toBe('');
+        if (gate.ends_at !== null) expect(gate.fail.to).toBe(gate.ends_at);
+        else expect(gate.fail.to).toBe(gate.returns_to);
+      }
+    }
   });
 });
 
@@ -585,4 +646,226 @@ describe('what can happen on the way, and all moves (REQ-16)', () => {
     }
     for (const t of texts) for (const id of ids) expect(t).not.toContain(id);
   }, 30_000);
+});
+
+describe('the gates of "Build and release" (R19 to R23)', () => {
+  const sentence = (m: { id: string; from: string; to: string }) => `From ${m.from} to ${m.to}. ${rowOf(m.id).sentence}`;
+  const gateButtons = (p: WorkItemPath) => within(screen.getByTestId(`path-steps-${p.id}`)).queryAllByRole('button', { name: 'Human Approval' });
+
+  /** Every part of every line of an open path, as `<step>:<row>:<id>:<part>`, in the order they stand. */
+  function loopParts(p: WorkItemPath): string[] {
+    const items = [...screen.getByTestId(`path-steps-${p.id}`).children];
+    return items.flatMap((li, i) =>
+      [...li.querySelectorAll('[data-gutter]')].flatMap((g) =>
+        [...g.querySelectorAll('[data-loop]')].map((l) => `${i}:${g.getAttribute('data-gutter')}:${l.getAttribute('data-loop')}:${l.getAttribute('data-loop-part')}`),
+      ),
+    );
+  }
+
+  /** Replaces a path of the answer for one test, and puts it back. */
+  async function withPath(id: string, change: (p: WorkItemPath) => void, run: () => Promise<void>) {
+    const at = MOVES.paths.findIndex((p) => p.id === id);
+    const saved = MOVES.paths[at];
+    const copy = structuredClone(saved);
+    change(copy);
+    MOVES.paths[at] = copy;
+    try {
+      await run();
+    } finally {
+      MOVES.paths[at] = saved;
+      cleanup();
+    }
+  }
+
+  test('A7: four gates, on story, task or bug, release and approval, each saying who decides, how it is passed and failed, and where a failure leads', async () => {
+    const { user } = await setup();
+    const found: string[] = [];
+    for (const p of MOVES.paths) {
+      await user.click(await toggle(p.name));
+      const buttons = gateButtons(p);
+      expect(buttons).toHaveLength(gatesOf(p).length);
+      for (const [n, { at, gate }] of gatesOf(p).entries()) {
+        found.push(p.id);
+        const li = screen.getByTestId(`path-steps-${p.id}`).children[at];
+        const button = buttons[n];
+        expect(li.contains(button)).toBe(true);
+        // The words of the loop stand below the gate while it is closed.
+        expect(button.closest('[data-gate]')).toHaveTextContent(gate.words);
+        await user.click(button);
+        expect(button).toHaveAttribute('aria-expanded', 'true');
+        const text = document.getElementById(button.getAttribute('aria-controls')!)!;
+        expect(text.querySelector('[data-part="decides"]')).toHaveTextContent(gate.decides);
+        expect(text.querySelector('[data-part="passed"]')!.textContent).toBe(sentence(gate.pass));
+        expect([...text.querySelectorAll('[data-part="failed"]')].map((f) => f.textContent)).toEqual([sentence(gate.fail)]);
+        expect([...text.querySelectorAll('dd[data-part="leads"]')].map((f) => f.textContent)).toEqual([gate.words]);
+        for (const label of ['Who decides', 'How it is passed', 'How it is failed', 'Where a failure leads']) expect(text).toHaveTextContent(label);
+      }
+    }
+    expect(found).toEqual(['story', 'task', 'release', 'approval']);
+    // Core's words and sentences, as the brief names them.
+    const story = gatesOf(pathOf('story'))[0].gate;
+    expect([story.decides, story.pass.id, story.fail.id, story.words]).toEqual(['A person', 'story-accepted', 'story-rejected', 'Returns to in-progress.']);
+    const task = gatesOf(pathOf('task'))[0].gate;
+    expect([task.pass, task.fail]).toEqual([
+      { id: 'hand-task', from: 'in-review', to: 'done' },
+      { id: 'hand-task', from: 'in-review', to: 'in-progress' },
+    ]);
+  });
+
+  test('a status without a gate shows none, and only the four gates stand on the page', async () => {
+    const { user } = await setup();
+    let total = 0;
+    for (const p of MOVES.paths) {
+      await user.click(await toggle(p.name));
+      const items = [...screen.getByTestId(`path-steps-${p.id}`).children];
+      p.steps.forEach((s, i) => expect(items[i].querySelector('[data-gate]') !== null).toBe(s.type === 'status' && s.gate !== null && s.gate !== undefined));
+      total += document.querySelectorAll('[data-gate]').length;
+    }
+    expect(total).toBe(4);
+  });
+
+  test('R21: each loop runs from its gate back to the first step with the status where the work goes on', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Story'));
+    // proposed, hand-story, ready, work-started, in-progress (4), four events, the moves into in-review, in-review (10).
+    expect(loopParts(pathOf('story'))).toEqual([
+      '4:step:in-review->in-progress:end',
+      ...[5, 6, 7, 8, 9].map((i) => `${i}:step:in-review->in-progress:middle`),
+      '10:step:in-review->in-progress:middle',
+      '10:gate:in-review->in-progress:start',
+    ]);
+    await user.click(await toggle('Task or bug'));
+    const task = pathOf('task');
+    const taskTarget = task.steps.findIndex((s) => s.type === 'status' && s.statuses.includes('in-progress'));
+    const taskGate = gatesOf(task)[0].at;
+    const parts = loopParts(task);
+    expect(parts[0]).toBe(`${taskTarget}:step:in-review->in-progress:end`);
+    expect(parts.at(-1)).toBe(`${taskGate}:gate:in-review->in-progress:start`);
+    expect(parts).toHaveLength(taskGate - taskTarget + 2);
+    expect(document.querySelector('[data-path-detail="task"] [data-field="ends-at"]')).toBeNull();
+  });
+
+  test('R21: the release and the approval say that the item ends, and the line goes to the start of the new item', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Release'));
+    const release = pathOf('release');
+    const { at, gate } = gatesOf(release)[0];
+    expect(gate.words).toBe('Ends at cancelled. A new item starts at proposed.');
+    expect(release.steps[0]).toMatchObject({ type: 'status', statuses: ['proposed'] });
+    const parts = loopParts(release);
+    expect(parts[0]).toBe('0:step:in-review->proposed:end');
+    expect(parts.at(-1)).toBe(`${at}:gate:in-review->proposed:start`);
+    expect(parts.filter((x) => x.endsWith(':middle'))).toHaveLength(at);
+    const detail = document.querySelector('[data-path-detail="release"]') as HTMLElement;
+    expect(detail.querySelector('[data-field="ends-at"]')).toHaveTextContent('cancelled');
+    expect(detail.querySelector('[data-gate]')).toHaveTextContent(gate.words);
+
+    await user.click(await toggle('Approval'));
+    const approval = pathOf('approval');
+    const a = gatesOf(approval)[0];
+    expect(a.gate.words).toBe('Ends at cancelled. A new item starts at ready.');
+    // The new item starts at the gate's own status, so the one part has both ends.
+    expect(a.at).toBe(0);
+    expect(loopParts(approval)).toEqual(['0:both:ready->ready:whole']);
+    expect(document.querySelector('[data-path-detail="approval"] [data-field="ends-at"]')).toHaveTextContent('cancelled');
+  });
+
+  test('A8: a changed sentence, a changed next status and changed words in the answer change the gate', async () => {
+    const saved = rowOf('story-rejected').sentence;
+    rowOf('story-rejected').sentence = 'A test sentence of the rejection.';
+    try {
+      await withPath(
+        'story',
+        (p) => {
+          const step = p.steps[10];
+          if (step.type !== 'status' || !step.gate) throw new Error('the story has its gate at in-review');
+          step.gate = { ...step.gate, fail: { ...step.gate.fail, to: 'ready' }, returns_to: 'ready', words: 'Test words: back to ready.' };
+        },
+        async () => {
+          const { user } = await setup();
+          await user.click(await toggle('Story'));
+          const button = gateButtons(pathOf('story'))[0];
+          expect(button.closest('[data-gate]')).toHaveTextContent('Test words: back to ready.');
+          await user.click(button);
+          const text = document.getElementById(button.getAttribute('aria-controls')!)!;
+          expect(text.querySelector('[data-part="failed"]')!.textContent).toBe('From in-review to ready. A test sentence of the rejection.');
+          expect(text.querySelector('dd[data-part="leads"]')).toHaveTextContent('Test words: back to ready.');
+          const parts = loopParts(pathOf('story'));
+          expect(parts[0]).toBe('2:step:in-review->ready:end');
+          expect(parts.at(-1)).toBe('10:gate:in-review->ready:start');
+        },
+      );
+    } finally {
+      rowOf('story-rejected').sentence = saved;
+    }
+  });
+
+  test('A8: gate null, or no key, shows no gate and no line, and the rejection stands again among the exceptions', async () => {
+    for (const drop of [(s: { gate?: unknown }) => (s.gate = null), (s: { gate?: unknown }) => delete s.gate]) {
+      await withPath(
+        'story',
+        (p) => drop(p.steps[10] as { gate?: unknown }),
+        async () => {
+          const { user } = await setup();
+          await user.click(await toggle('Story'));
+          const detail = document.querySelector('[data-path-detail="story"]') as HTMLElement;
+          expect(detail.querySelector('[data-gate]')).toBeNull();
+          expect(detail.querySelector('[data-loop]')).toBeNull();
+          expect(detail.querySelector('[data-status="in-review"]')).toHaveTextContent('Waits for a person');
+          expect(screen.getByTestId('path-exceptions-story').querySelector('[data-exception="story-rejected"]')).not.toBeNull();
+        },
+      );
+    }
+  });
+
+  test('a gate whose status no step before it holds draws no line, and still says where a failure leads', async () => {
+    await withPath(
+      'story',
+      (p) => {
+        const step = p.steps[10];
+        if (step.type !== 'status' || !step.gate) throw new Error('the story has its gate at in-review');
+        step.gate = { ...step.gate, returns_to: 'no-such-status', words: 'Test words.' };
+      },
+      async () => {
+        const { user } = await setup();
+        await user.click(await toggle('Story'));
+        const detail = document.querySelector('[data-path-detail="story"]') as HTMLElement;
+        expect(detail.querySelector('[data-loop]')).toBeNull();
+        expect(detail.querySelector('[data-gate]')).toHaveTextContent('Test words.');
+      },
+    );
+  });
+
+  test('R23: the gate opens by keyboard, its text follows it in the reading order, and one text is open at a time', async () => {
+    const { user } = await setup();
+    await user.click(await toggle('Story'));
+    const gate = gateButtons(pathOf('story'))[0];
+    const moveIn = screen.getByRole('button', { name: sentence({ id: 'work-on-beta', from: 'in-progress', to: 'in-review' }) });
+    moveIn.focus();
+    await user.tab();
+    expect(gate).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(gate).toHaveAttribute('aria-expanded', 'true');
+    expect(gate).toHaveFocus();
+    const text = document.getElementById(gate.getAttribute('aria-controls')!)!;
+    expect(text).toHaveAttribute('data-gate-text');
+    const accepted = screen.getByRole('button', { name: sentence({ id: 'story-accepted', from: 'in-review', to: 'done' }) });
+    expect(gate.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(text.compareDocumentPosition(accepted) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.tab();
+    expect(accepted).toHaveFocus();
+    // Opening a move closes the gate's text, and opening the gate closes the move's.
+    await user.keyboard('{Enter}');
+    expect(accepted).toHaveAttribute('aria-expanded', 'true');
+    expect(gate).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelector('[data-gate-text]')).toBeNull();
+    await user.click(gate);
+    expect(accepted).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelectorAll('[data-selected], [data-gate-text]')).toHaveLength(1);
+    await user.keyboard(' ');
+    expect(gate).toHaveAttribute('aria-expanded', 'false');
+    // A screen reader reads the loop in words: every part of the line is hidden, the words stand in the gate.
+    for (const loop of document.querySelectorAll('[data-loop]')) expect(loop.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(gate.closest('[data-gate]')).toHaveTextContent('Returns to in-progress.');
+  });
 });
