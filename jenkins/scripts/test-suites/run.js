@@ -8,6 +8,7 @@
 // beside it. An attempt with an infrastructure cause gets no second attempt.
 
 const { runAttempt } = require('./attempt');
+const { diskFullCause } = require('./space');
 
 // A suite's own limit, word for word (REQ-09).
 const TIME_LIMIT_REASON = (minutes) => `time limit of ${minutes} minutes exceeded`;
@@ -54,16 +55,25 @@ const isPassed = (status) => status === 'passed' || status === PASSED_SECOND;
 // The outcome: {suites, infra}. `suites` has one entry per suite of the
 // declaration, in its order: {name, status, reason, selectedBy, attempts}.
 // `infra` is the first infrastructure cause in the declaration's order, or
-// null. `host` is the host's engine, for the checks of later tracks.
+// null. `host` is the host's engine: after an attempt fails, it reads the
+// test engine's free disk, and below 64 MiB the attempt's cause is the full
+// disk (REQ-11), so the suite is `not tested` and gets no second attempt.
 async function runSuites({ engine, host, plan, labels, cwd = process.cwd(), clock } = {}) {
-  void host;
+  const attempt = async (suite, number) => {
+    const answer = await runAttempt({ engine, suite, commit: plan.commit, number, labels, cwd, clock });
+    if (failedPlainly(answer)) {
+      const cause = await diskFullCause(host);
+      if (cause) answer.infra = cause;
+    }
+    return answer;
+  };
   const selected = new Map((plan.selected || []).map((s) => [s.name, s]));
   const suites = plan.declaration.suites;
 
   const firsts = await Promise.all(
     suites.map((suite) =>
       selected.has(suite.name)
-        ? runAttempt({ engine, suite, commit: plan.commit, number: 1, labels, cwd, clock })
+        ? attempt(suite, 1)
         : Promise.resolve(null),
     ),
   );
@@ -74,7 +84,7 @@ async function runSuites({ engine, host, plan, labels, cwd = process.cwd(), cloc
   for (const [i, suite] of suites.entries()) {
     const first = firsts[i];
     if (first === null || !failedPlainly(first)) continue;
-    attempts[i].push(await runAttempt({ engine, suite, commit: plan.commit, number: 2, labels, cwd, clock }));
+    attempts[i].push(await attempt(suite, 2));
   }
 
   let infra = null;
@@ -90,4 +100,16 @@ async function runSuites({ engine, host, plan, labels, cwd = process.cwd(), cloc
   return { suites: entries, infra };
 }
 
-module.exports = { runSuites, attemptReason, isPassed, TIME_LIMIT_REASON, PASSED_SECOND };
+// The outcome of a run that did not start, `cause` its infrastructure cause:
+// every selected suite is `not tested` with that cause.
+function notTestedOutcome(plan, cause) {
+  const selected = new Map((plan.selected || []).map((s) => [s.name, s]));
+  const suites = plan.declaration.suites.map((suite) =>
+    selected.has(suite.name)
+      ? { name: suite.name, status: 'not tested', reason: cause, selectedBy: selected.get(suite.name).selectedBy, attempts: [] }
+      : { name: suite.name, status: 'not run', reason: notRunReason(plan), selectedBy: null, attempts: [] },
+  );
+  return { suites, infra: cause };
+}
+
+module.exports = { runSuites, notTestedOutcome, attemptReason, isPassed, TIME_LIMIT_REASON, PASSED_SECOND };

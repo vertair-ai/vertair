@@ -8,6 +8,9 @@
 // the build's description of REQ-09, one line. It prints nothing of a suite's
 // output: that goes to the suite's log.
 //
+// Before any attempt it checks free disk and memory (REQ-11); when they are
+// still short after one clean-up, every selected suite is `not tested`.
+//
 // Exit 0 passed, or nothing to run; 1 a suite failed; 3 infrastructure
 // failure; 64 when there is no plan.json.
 
@@ -17,7 +20,8 @@ const { RUN_DIR, EXIT } = require('../paths');
 const { readPlan } = require('../plan');
 const { createEngine } = require('../engine');
 const { stageLimitMinutes, expiresAt } = require('../limit');
-const { runSuites, isPassed, PASSED_SECOND } = require('../run');
+const { runSuites, notTestedOutcome, isPassed, PASSED_SECOND } = require('../run');
+const { checkSpace } = require('../space');
 const sweep = require('./sweep');
 const { selectedSuites } = require('./limit');
 
@@ -63,8 +67,19 @@ async function main(_args, env = {}, { cwd = process.cwd(), out = process.stdout
   const now = clock ? () => clock.now() : Date.now;
   await sweep.main([], env, { out, engine: test, now });
 
-  const labels = { run: env.BUILD_TAG, expires: expiresAt(now(), stageLimitMinutes(suites)) };
-  const outcome = await runSuites({ engine: test, host: host || createEngine('host'), plan, labels, cwd, clock });
+  const hostEngine = host || createEngine('host');
+
+  // Before any attempt: free disk and memory against the declared needs
+  // (REQ-11). Still short after the clean-up, no suite runs.
+  const short = await checkSpace({ engine: test, host: hostEngine, suites, now });
+  let outcome;
+  if (short) {
+    out.write(`${short}\n`);
+    outcome = notTestedOutcome(plan, short);
+  } else {
+    const labels = { run: env.BUILD_TAG, expires: expiresAt(now(), stageLimitMinutes(suites)) };
+    outcome = await runSuites({ engine: test, host: hostEngine, plan, labels, cwd, clock });
+  }
 
   writePassed(cwd, outcome.suites.filter((s) => isPassed(s.status)).map((s) => s.name));
   writeDescription(cwd, outcome.suites.filter((s) => s.status === PASSED_SECOND).map((s) => s.name));
