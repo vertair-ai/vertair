@@ -332,7 +332,7 @@ test("the tree expands the open document's folders", async () => {
   await showFolders(user);
   const tree = screen.getByRole('navigation', { name: 'Documents' });
   expect(within(tree).getByRole('button', { name: 'docs/' })).toHaveAttribute('aria-expanded', 'true');
-  expect(within(tree).getByRole('button', { name: /a\.md/ })).toHaveAttribute('aria-current', 'page');
+  expect(within(tree).getByRole('button', { name: /a\.md/ })).toHaveAttribute('aria-current', 'true');
 });
 
 describe('the library tray and the comments panel on a narrow window (BF-092)', () => {
@@ -583,7 +583,7 @@ describe('an address by the id of a library document', () => {
     await screen.findByTestId('editor');
     expect(docText()).toBe('The PRD\n');
     const tree = screen.getByRole('navigation', { name: 'Documents' });
-    expect(within(tree).getByRole('button', { name: /prd\.md/ })).toHaveAttribute('aria-current', 'page');
+    expect(within(tree).getByRole('button', { name: /prd\.md/ })).toHaveAttribute('aria-current', 'true');
     expect(screen.getByRole('heading', { level: 1 })).toHaveAttribute('title', PATH);
     expect(within(tree).getByRole('button', { name: 'v11.0/' })).toHaveAttribute('aria-expanded', 'true');
     // Let any loop show itself: the document is read once.
@@ -615,7 +615,7 @@ describe('an address by the id of a library document', () => {
     expect(reads(api)).toHaveLength(1);
     await user.click(screen.getByRole('button', { name: /other\.md/ }));
     await vi.waitFor(() => expect(docText()).toBe('Other\n'));
-    expect(screen.getByRole('button', { name: /other\.md/ })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('button', { name: /other\.md/ })).toHaveAttribute('aria-current', 'true');
   });
 
   test('an unknown value keeps the message that the document is not in the library', async () => {

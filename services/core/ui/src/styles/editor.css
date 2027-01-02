@@ -51,13 +51,16 @@
 .doc-editor .cm-bullet { display: inline-block; width: 1.4em; font-size: 1.3em; line-height: 1; color: var(--muted-foreground); }
 .doc-editor .cm-list-number { color: var(--muted-foreground); }
 .doc-editor .cm-task-done { color: var(--muted-foreground); text-decoration: line-through; }
-/* Task checkbox: 18px, 4px radius, 1.5px primary border; a check in the primary stroke when done. */
+/* Task checkbox: 18px, 4px radius, 1.5px primary border; when done, a tick masked in the theme's primary colour. */
 .doc-editor .cm-task-box {
   display: inline-block; box-sizing: border-box; width: 18px; height: 18px; margin: 0 8px 0 0; vertical-align: -3px; cursor: pointer;
   border: 1.5px solid var(--primary); border-radius: 4px; background: var(--surface) no-repeat center;
 }
-.doc-editor .cm-task-box-checked {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%231f4fb4' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+.doc-editor .cm-task-box-checked { position: relative; }
+.doc-editor .cm-task-box-checked::after {
+  content: ''; position: absolute; inset: 0; background: var(--primary);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") no-repeat center;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") no-repeat center;
 }
 
 /* Raw: the same editor showing plain source in the monospace face. */
@@ -74,7 +77,7 @@
 .doc-editor .cm-table [contenteditable]:focus { outline: 2px solid var(--primary); outline-offset: -2px; }
 
 /* Comment-thread markers: literal glyphs, clickable; the thread blocks themselves are hidden. */
-.doc-editor .cm-thread-marker { cursor: pointer; font-size: 0.85em; padding: 0 2px; vertical-align: baseline; user-select: none; }
+.doc-editor .cm-thread-marker { cursor: pointer; font-size: 0.85em; padding: 0 2px; vertical-align: baseline; user-select: none; text-indent: 0; }
 .doc-editor .cm-thread-marker:hover { filter: brightness(1.15); transform: scale(1.15); display: inline-block; }
 .doc-editor .cm-thread-block { height: 0; overflow: hidden; }
 .doc-editor .cm-thread-block-only { height: 1.6em; }

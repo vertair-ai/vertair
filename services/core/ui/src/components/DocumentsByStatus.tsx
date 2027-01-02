@@ -66,6 +66,9 @@ function Retry({ text, onRetry }: { text: string; onRetry: () => void }) {
   );
 }
 
+/** The row of the open document: the sunken surface, a 2px bar in the main colour (an inset shadow, so the row keeps its width) and a stronger weight. A row under the pointer only changes its surface. */
+const OPEN_ROW = 'bg-surface-sunken font-semibold shadow-[inset_2px_0_0_var(--primary)]';
+
 function Title({ document, onOpen, openRef }: { document: ListedDocument; onOpen: (ref: string) => void; openRef: string | null }) {
   const current = document.ref === openRef;
   return (
@@ -73,7 +76,7 @@ function Title({ document, onOpen, openRef }: { document: ListedDocument; onOpen
       type="button"
       onClick={() => onOpen(document.ref)}
       aria-current={current ? 'true' : undefined}
-      className={`flex w-full cursor-pointer items-start gap-1.5 border-0 bg-transparent p-0 text-left text-[13px] text-foreground hover:underline ${current ? 'font-semibold' : ''}`}
+      className={`flex w-full cursor-pointer items-start gap-1.5 border-0 px-1.5 py-0.5 text-left text-[13px] text-foreground ${current ? OPEN_ROW : 'bg-transparent hover:bg-surface'}`}
     >
       <File size={12} aria-hidden className="mt-[3px] shrink-0" />
       <span className={WRAP}>{document.title}</span>

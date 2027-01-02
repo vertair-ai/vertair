@@ -3,6 +3,9 @@ import { ChevronRight, File, Folder, FolderOpen } from 'lucide-react';
 import type { Listing, TreeEntry } from '../platform/library';
 import { CHAT_SPACE } from '../chat/space';
 
+/** The row of the open document: the sunken surface, a 2px bar in the main colour (an inset shadow, so the row keeps its width) and a stronger weight. A row under the pointer only changes its surface. */
+const OPEN_ROW = 'bg-surface-sunken font-semibold shadow-[inset_2px_0_0_var(--primary)]';
+
 /** The folder the document view opens on, expanded and selected (UI Core Views REQ-09). */
 const START_FOLDER = 'strategy';
 
@@ -63,11 +66,11 @@ const Row = memo(function Row({ repo, entry, path, depth, state }: { repo: strin
     <li>
       <button
         type="button"
-        aria-current={current ? 'page' : undefined}
+        aria-current={current ? 'true' : undefined}
         onClick={() => state.onOpenFile(entry.ref)}
         title={path}
         style={pad}
-        className={`flex w-full cursor-pointer items-center gap-1.5 border-0 py-1 text-left text-[13px] text-foreground hover:bg-surface ${current ? 'bg-surface font-semibold' : 'bg-transparent'}`}
+        className={`flex w-full cursor-pointer items-center gap-1.5 border-0 py-1 text-left text-[13px] text-foreground ${current ? OPEN_ROW : 'bg-transparent hover:bg-surface'}`}
       >
         <File size={12} aria-hidden className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">{entry.name}</span>
@@ -182,10 +185,10 @@ export function FolderSidebar({ listing, currentRef, onOpenFile }: { listing: Li
                 <li key={a.id}>
                   <button
                     type="button"
-                    aria-current={a.id === currentRef ? 'page' : undefined}
+                    aria-current={a.id === currentRef ? 'true' : undefined}
                     onClick={() => onOpenFile(a.id)}
                     title={a.originalFilename}
-                    className={`flex w-full cursor-pointer items-center gap-1.5 border-0 py-1 text-left text-[13px] text-foreground hover:bg-surface ${a.id === currentRef ? 'bg-surface font-semibold' : 'bg-transparent'}`}
+                    className={`flex w-full cursor-pointer items-center gap-1.5 border-0 py-1 text-left text-[13px] text-foreground ${a.id === currentRef ? OPEN_ROW : 'bg-transparent hover:bg-surface'}`}
                   >
                     <File size={12} aria-hidden className="shrink-0" />
                     <span className="truncate">{a.originalFilename}</span>
