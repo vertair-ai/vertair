@@ -178,6 +178,16 @@ export function useDocument() {
     [patch],
   );
 
+  /**
+   * Records that tab `id`'s file was read again: `text` (as read, byte for byte) is now the file, under `next`. Only the
+   * record changes; the editor puts the new text in place and reports it through `edited`, as after typing, so the tab
+   * is clean once it has, and an undo past the reload makes it unsaved against the new version.
+   */
+  const reloaded = useCallback(
+    (id: number, next: DocumentMeta, text: string) => patch(id, (t) => ({ ...t, meta: next, original: text })),
+    [patch],
+  );
+
   const tabInfos = useMemo(() => state.tabs.map((t): TabInfo => ({ id: t.id, name: t.meta.name, path: t.meta.path, dirty: isDirty(t) })), [state.tabs]);
   const tabIds = useMemo(() => state.tabs.map((t) => t.id), [state.tabs]);
 
@@ -204,7 +214,8 @@ export function useDocument() {
       peekTabs,
       dirtyIds,
       saved,
+      reloaded,
     }),
-    [meta, tabInfos, tabIds, state.activeId, active, open, openUntitled, close, move, activate, findByPath, setRaw, edited, peek, peekTabs, dirtyIds, saved],
+    [meta, tabInfos, tabIds, state.activeId, active, open, openUntitled, close, move, activate, findByPath, setRaw, edited, peek, peekTabs, dirtyIds, saved, reloaded],
   );
 }
