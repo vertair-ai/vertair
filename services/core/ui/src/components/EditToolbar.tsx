@@ -18,6 +18,9 @@ export const FORMATS: { format: Format; label: string; shortcut?: string; icon: 
   { format: 'table', label: 'Insert table', icon: Table },
 ];
 
+/** A press on a button leaves the focus, and a table cell's caret, where the person writes. */
+const keepFocus = (e: { preventDefault: () => void }) => e.preventDefault();
+
 export function EditToolbar({
   canUndo,
   canRedo,
@@ -37,10 +40,10 @@ export function EditToolbar({
       <div role="toolbar" aria-label="Editing" className={`flex h-[42px] shrink-0 items-center ${sidewaysScroll} px-3`}>
         {/* Auto margins centre the group when it fits and collapse to zero when it overflows, so it scrolls from the left edge. */}
         <div className="mx-auto flex shrink-0 items-center gap-1">
-        <button type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={onUndo} className={button}>
+        <button type="button" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!canUndo} onMouseDown={keepFocus} onClick={onUndo} className={button}>
           <Undo2 size={16} aria-hidden />
         </button>
-        <button type="button" aria-label="Redo" title="Redo (Ctrl+Y)" disabled={!canRedo} onClick={onRedo} className={button}>
+        <button type="button" aria-label="Redo" title="Redo (Ctrl+Y)" disabled={!canRedo} onMouseDown={keepFocus} onClick={onRedo} className={button}>
           <Redo2 size={16} aria-hidden />
         </button>
         {FORMATS.map(({ format, label, shortcut, icon: Icon, effect, divider }) => (
@@ -51,7 +54,7 @@ export function EditToolbar({
               aria-label={label}
               title={shortcut ? `${label} (${shortcut})` : label}
               // Keep focus (and the selection) in the editor.
-              onMouseDown={(e) => e.preventDefault()}
+              onMouseDown={keepFocus}
               onClick={() => {
                 if (format !== 'link') return onFormat(format);
                 const url = askUrl();
