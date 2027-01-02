@@ -121,6 +121,11 @@ pipeline {
       // anywhere below can still be attributed to the right ticket(s).
       steps {
         script { env.CURRENT_STAGE = 'Resolve' }
+        // BEGIN declared suites
+        // Declared suites (Assure §7.13): the runner's files of an earlier build
+        // in this workspace are removed first, so that nothing below reads them.
+        sh 'node /opt/vertair/jenkins/scripts/test-suites.js reset'
+        // END declared suites
         script {
           if (env.CHANGE_ID) {
             env.PIPELINE_KIND = 'pr'
@@ -247,18 +252,47 @@ pipeline {
         // name and the commit. Any failure of the script, one that is missing
         // (a platform older than this file) or out of time, prints no tree, and
         // the stages run as before. A pull request's build never asks.
+        // BEGIN declared suites
+        // In a project that declares its suites, the runner first writes the
+        // suites this build would run to .vertair-test-run/scope.txt, and the
+        // check succeeds only when the record names every one of them. Exit 10
+        // is a project without a declaration: the check has no names, as
+        // before. Any other exit (an invalid declaration, a missing runner)
+        // prints no tree, so the stages run and Test says what is wrong:
+        // Resolve never fails on the declaration. Both calls share the one
+        // time limit. A skip in a declared project writes its evidence first,
+        // and a skip whose evidence cannot be written runs the stages.
         script {
           if (env.CHANGE_ID == null && env.BRANCH_NAME ==~ /dev|beta|prod/) {
             def tree = sh(returnStdout: true, script: '''
-              timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh check "$PROJECT_NAME" \\
-                || echo "tested-tree.sh check exited $?: Install, Test and Build run" >&2
+              timeout -k 10 60 sh -c '
+                node /opt/vertair/jenkins/scripts/test-suites.js scope --project "$PROJECT_NAME" >&2
+                scoped=$?
+                case $scoped in
+                  0) names=$(cat .vertair-test-run/scope.txt) || exit 1 ;;
+                  10) names= ;;
+                  *) echo "test-suites.js scope exited $scoped" >&2; exit 1 ;;
+                esac
+                exec timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh check "$PROJECT_NAME" $names
+              ' || echo "tested-tree.sh check exited $?: Install, Test and Build run" >&2
             ''').trim()
             if (tree ==~ /[0-9a-f]{40}([0-9a-f]{24})?/) {
-              env.TESTED_TREE = tree
-              echo "Skipping Install, Test and Build: tree ${tree} passed a pull request build"
+              def skip = true
+              if (fileExists('.vertair-test-run/scope.txt')) {
+                skip = sh(returnStatus: true, script: '''
+                  timeout -k 10 60 node /opt/vertair/jenkins/scripts/test-suites.js skipped --project "$PROJECT_NAME"
+                ''') == 0
+              }
+              if (skip) {
+                env.TESTED_TREE = tree
+                echo "Skipping Install, Test and Build: tree ${tree} passed a pull request build"
+              } else {
+                echo 'test-suites.js skipped failed: Install, Test and Build run'
+              }
             }
           }
         }
+        // END declared suites
         // Resolve is over: a failure in an added stage that does not set
         // CURRENT_STAGE is not a failure of Resolve (see `post`).
         script { env.PLATFORM_STAGE_DONE = 'Resolve' }
@@ -331,11 +365,66 @@ pipeline {
       when { expression { env.CHANGE_ID != null || !env.TESTED_TREE } }
       steps {
         script { env.CURRENT_STAGE = 'Test' }
-        // TODO: project-specific test command, e.g.:
-        //   sh 'npm test'
-        //   sh 'pytest'
-        echo 'TODO: run tests'
+        script {
+          // The project's own Test body, which runs when it declares no suites.
+          def ownTests = {
+            // TODO: project-specific test command, e.g.:
+            //   sh 'npm test'
+            //   sh 'pytest'
+            echo 'TODO: run tests'
+          }
+          // BEGIN declared suites
+          // A project that declares its suites in vertair-test-suites.json
+          // (or whose compared commit declared them) runs them in the test
+          // engine. Exit 10 is a project without a declaration: its own
+          // Test body runs, under its limit of 20 minutes, as before. Any other
+          // exit but 0, an invalid declaration (2) included, fails the stage;
+          // the runner has printed why. A full run waits for the install's one
+          // full-run lock (0 held or not needed, 1 wait, any other fails), and
+          // the wait is outside the stage's limit, which `limit` computes from
+          // the suites' own limits.
+          def planned = sh(returnStatus: true, script: 'node /opt/vertair/jenkins/scripts/test-suites.js plan --project "$PROJECT_NAME"')
+          if (planned == 10) {
+            timeout(time: 20, unit: 'MINUTES') {
+              ownTests()
+            }
+          } else if (planned != 0) {
+            error("Declared suites: test-suites.js plan exited ${planned}.")
+          } else {
+            waitUntil {
+              def locked = sh(returnStatus: true, script: 'node /opt/vertair/jenkins/scripts/test-suites.js lock')
+              if (locked != 0 && locked != 1) {
+                error("Declared suites: test-suites.js lock exited ${locked}.")
+              }
+              return locked == 0
+            }
+            def limit = sh(returnStdout: true, script: 'node /opt/vertair/jenkins/scripts/test-suites.js limit').trim()
+            timeout(time: Integer.parseInt(limit), unit: 'MINUTES') {
+              sh 'node /opt/vertair/jenkins/scripts/test-suites.js run'
+            }
+            if (fileExists('.vertair-test-run/description.txt')) {
+              currentBuild.description = readFile('.vertair-test-run/description.txt').trim()
+            }
+          }
+          // END declared suites
+        }
       }
+      // BEGIN declared suites
+      // The run's objects in the test engine go, and so does the full-run lock
+      // this build holds, after a pass, a failure, a time limit or a
+      // cancellation. Without a plan, neither calls the engine. Neither can
+      // fail the build.
+      post {
+        always {
+          sh '''
+            node /opt/vertair/jenkins/scripts/test-suites.js clean "$BUILD_TAG" \\
+              || echo "WARN: test-suites.js clean exited $?" >&2
+            node /opt/vertair/jenkins/scripts/test-suites.js unlock \\
+              || echo "WARN: test-suites.js unlock exited $?" >&2
+          '''
+        }
+      }
+      // END declared suites
     }
 
     stage('Build') {
@@ -355,10 +444,17 @@ pipeline {
     stage('Record the tested tree') {
       when { expression { env.CHANGE_ID != null } }
       steps {
+        // BEGIN declared suites
+        // The record names the suites that passed in this build, when the
+        // runner ran any, and no suite otherwise: xargs adds the file's names
+        // after the project's.
         sh '''
-          timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh record "$PROJECT_NAME" \\
+          names=.vertair-test-run/passed-suites.txt
+          [ -f "$names" ] || names=/dev/null
+          < "$names" xargs timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh record "$PROJECT_NAME" \\
             || echo "WARN: the tested tree was not recorded (tested-tree.sh exited $?)" >&2
         '''
+        // END declared suites
       }
     }
 
@@ -546,6 +642,30 @@ pipeline {
   }
 
   post {
+    // BEGIN declared suites
+    // The evidence of the declared suites is kept with the build record. A
+    // build whose checkout failed holds no workspace here (BF-057), and
+    // recorded no stage, so it archives nothing.
+    always {
+      script {
+        if (env.CURRENT_STAGE) {
+          archiveArtifacts artifacts: 'test-evidence/**', allowEmptyArchive: true
+        }
+      }
+    }
+    // A branch build that passed records its commit, which the next build of
+    // the branch compares with. A record that fails is a warning.
+    success {
+      script {
+        if (env.CHANGE_ID == null) {
+          sh '''
+            timeout -k 10 60 /opt/vertair/jenkins/scripts/tested-tree.sh passed "$PROJECT_NAME" "$BRANCH_NAME" "$(git rev-parse HEAD)" \\
+              || echo "WARN: the passed build was not recorded (tested-tree.sh exited $?)" >&2
+          '''
+        }
+      }
+    }
+    // END declared suites
     failure {
       script {
         // PR build: this PR. dev build: every pull request whose merge this
@@ -653,6 +773,14 @@ pipeline {
                       | sed -e 's/\\x1b\\[8mha:[^\\x1b]*\\x1b\\[0m//g' -e 's/\\x1b\\[[0-9;]*[A-Za-z]//g' \\
                       | tail -c 4000)
                   fi
+                  # BEGIN declared suites
+                  # A failure in Test with the runner's summary sends the
+                  # summary, so that the lines printed after the stage cannot
+                  # push it out. FAILED_STAGE is CURRENT_STAGE here.
+                  if [ "$FAILED_STAGE" = Test ] && [ -r test-evidence/summary.txt ]; then
+                    FAILURE_LOG=$(tail -c 4000 test-evidence/summary.txt)
+                  fi
+                  # END declared suites
                   # BF-057: a checkout that failed before any stage names its
                   # own error on an `ERROR:` line (the git plugin's "Error
                   # cloning remote repo ..."). The first one is the cause; the
@@ -675,6 +803,13 @@ pipeline {
                   if [ "$BUILD_STARTED_AT" -lt "$SERVER_STARTED_AT" ] 2>/dev/null; then
                     INFRASTRUCTURE=1
                   fi
+                  # BEGIN declared suites
+                  # Assure REQ-12: a pull-request build whose declared run could
+                  # test nothing failed for the platform, not for the project.
+                  if [ -n "$CHANGE_ID" ] && [ "$FAILED_STAGE" = Test ] && [ -e test-evidence/infrastructure ]; then
+                    INFRASTRUCTURE=1
+                  fi
+                  # END declared suites
                   # The pull request's head commit, which the checkout left at
                   # the pull request's own ref. After a failed checkout that ref
                   # can still hold an earlier build's commit, so the commit comes

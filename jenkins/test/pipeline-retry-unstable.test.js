@@ -73,8 +73,11 @@ function postFailureShellScript(source = TEMPLATE) {
 }
 
 // Everything the template says about the marker, and what the script block
-// does with it.
-const postBlock = source => source.slice(source.indexOf('post {'));
+// does with it: the pipeline's `post { failure { ... } }` handler. The Test
+// stage has a `post` of its own, and the pipeline's `post` also holds the
+// declared suites' `always` and `success` steps, so the handler is found by its
+// own `failure {` line inside the pipeline's `post`.
+const postBlock = source => source.slice(source.indexOf('\n    failure {', source.indexOf('\n  post {')));
 const POST_BLOCK = postBlock(TEMPLATE);
 
 // The body of the `{ ... }` block opened at or after `from`, by brace match.
@@ -283,7 +286,7 @@ test('V5.2 REQ-01: the failure handler names pull requests and no tracker key', 
 });
 
 test('V5.2 REQ-01: the dev build publishes one beta_deployed event, and a failed publish marks it UNSTABLE', () => {
-  const stage = TEMPLATE.slice(TEMPLATE.indexOf("stage('Publish the beta deployment')"), TEMPLATE.indexOf('post {'));
+  const stage = TEMPLATE.slice(TEMPLATE.indexOf("stage('Publish the beta deployment')"), TEMPLATE.indexOf('\n  post {'));
   assert.ok(stage.length > 0, 'the dev build must have a beta-deployment publish stage');
 
   // REQ-01's payload: the promoted pull requests, the deployed SHA, the
@@ -633,3 +636,42 @@ for (const { label, source, projectName } of PIPELINES) {
     assert.deepEqual(fs.readdirSync(empty), [], 'and leaves nothing behind there on success');
   });
 }
+
+// Assure §7.13, REQ-13: the runner ends a failed Test stage with its summary in
+// test-evidence/summary.txt, and the failure step sends that file, cut to
+// 4,000 characters, in place of the log's end.
+function declaredRun(summary, failedStage) {
+  const run = prepareRun({ realTool: false });
+  const jenkinsHome = path.join(run.dir, 'jenkins_home');
+  const jobName = 'hello-world-pipeline/PR-12';
+  writeBuildLog(jenkinsHome, jobName, 42, ['line 1', 'the end of the build log']);
+  const cwd = path.join(run.dir, 'workspace');
+  fs.mkdirSync(path.join(cwd, 'test-evidence'), { recursive: true });
+  if (summary !== null) fs.writeFileSync(path.join(cwd, 'test-evidence', 'summary.txt'), summary);
+  const result = runLoop(run, { pullRequests: [PR_1], failedStage, jenkinsHome, jobName, cwd });
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.payloads.length, 1);
+  return result.payloads[0];
+}
+
+test('Assure REQ-13: a failure in Test with summary.txt takes failure_log from it', () => {
+  const summary = 'Declared suites: 1 of 2 suites failed.\nCommit 0123456789ab, scope: every suite, because this is a release commit.\napi: failed.\n';
+  const payload = declaredRun(summary, 'Test');
+  assert.equal(payload.failed_stage, 'Test');
+  assert.equal(payload.failure_log, summary.trimEnd());
+  assert.ok(!payload.failure_log.includes('the end of the build log'));
+});
+
+test('Assure REQ-13: a summary longer than 4,000 characters is cut to its last 4,000', () => {
+  const summary = `${'a'.repeat(3000)}${'b'.repeat(2000)}`;
+  const payload = declaredRun(summary, 'Test');
+  assert.equal(payload.failure_log.length, 4000);
+  assert.equal(payload.failure_log, summary.slice(-4000));
+});
+
+test('Assure REQ-13: a failure in another stage, or in Test without summary.txt, takes the log end as today', () => {
+  for (const [summary, stage] of [['Declared suites: passed.\n', 'Build'], [null, 'Test']]) {
+    const payload = declaredRun(summary, stage);
+    assert.equal(payload.failure_log, 'line 1\nthe end of the build log');
+  }
+});
