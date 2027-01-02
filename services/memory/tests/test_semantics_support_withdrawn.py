@@ -8,8 +8,8 @@ import pytest
 from semantics.declarations.events import STREAM, MetadataConsumer
 from tests.extraction_support import REDIS_TEST_URL
 from tests.semantics_support import (
-    AIG_CITES, BASE, dataset, doc_iri, document, has, later, make_registry, new_id, open_semantics, record, sources_of,
-    write_profile)
+    AIG_CITES, BASE, dataset, doc_iri, document, facts, has, later, make_registry, new_id, open_semantics, record,
+    sources_of, write_profile)
 from tests.test_semantics_specifications_support import (  # noqa: F401 - fixtures
     _production_cache_is_fresh, fixture_text, meta_core, spec)
 from tests.test_semantics_declarations_support import stream  # noqa: F401 - fixture
@@ -97,7 +97,9 @@ def test_the_sections_items_and_citations_of_a_replaced_file_are_not_served_unti
     assert _cited(spec, citing) == {('REQ-01', 'REQ-02'), ('REQ-01', 'REQ-03')}
     assert {'cites', 'localIdentifier', 'documentIdentifier', 'title'} <= _served_with_stamp(spec, citing, old_stamp)
 
-    new_stamp = spec.core.reupload(citing)
+    new_text = ('# Citing Fixture\n\n| Field | Value |\n| --- | --- |\n| Document ID | FEATURE-CITING |\n\n'
+                '## REQ-05 — The new text\nIt cites FEATURE-FIXTURE#REQ-01.\n')
+    new_stamp = spec.core.reupload(citing, **facts(new_text))
     assert new_stamp > old_stamp
     stream.xadd(STREAM, spec.core.uploaded_event(citing, 'replaced'))
     assert consumer.poll(block_ms=0) == 1
@@ -107,9 +109,7 @@ def test_the_sections_items_and_citations_of_a_replaced_file_are_not_served_unti
     # What Core's own record says does not come from the extraction.
     assert spec.rows(f'SELECT ?t WHERE {{ <urn:vertair:artifact:{citing}> <http://purl.org/dc/terms/type> ?t }}')
 
-    record(citing, '# Citing Fixture\n\n| Field | Value |\n| --- | --- |\n| Document ID | FEATURE-CITING |\n\n'
-                   '## REQ-05 — The new text\nIt cites FEATURE-FIXTURE#REQ-01.\n',
-           updated_at=new_stamp, filename='citing.md')
+    record(citing, new_text, updated_at=new_stamp, filename='citing.md')
     _pass(spec)
     assert _locals(spec, citing) == {'REQ-05'}
     assert _cited(spec, citing) == {('REQ-05', 'REQ-01')}

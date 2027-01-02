@@ -18,7 +18,7 @@ from extraction.models import ExtractionJob
 from semantics import declarations
 from semantics.declarations.events import GROUP, STREAM, MetadataConsumer
 from tests.extraction_support import REDIS_TEST_URL, wait_for
-from tests.semantics_support import record, select
+from tests.semantics_support import facts, record, select
 from tests.test_semantics_declarations_support import (  # noqa: F401 - fixtures
     HEADER, Layer, _production_cache_is_fresh, declared, layer, meta_core, reset_core_cache, stream)
 
@@ -173,8 +173,9 @@ def test_a_notification_memory_never_read_is_read_at_the_next_catch_up_and_not_b
 
 
 def test_derivation_reads_nothing_from_core_once_it_has_caught_up(meta_core, layer):
-    artifact = meta_core.upload('Feature Specification')
-    record(artifact, HEADER.format(title='T', identifier='X-1', version='7.0'))
+    text = HEADER.format(title='T', identifier='X-1', version='7.0')
+    artifact = meta_core.upload('Feature Specification', **facts(text))
+    record(artifact, text)
     layer.cache.catch_up()
     reads = dict(meta_core.record_reads)
     listings = meta_core.listings
@@ -199,8 +200,10 @@ def _read(path):
 def test_run_semantics_catches_up_on_cores_metadata_after_downtime_without_a_single_notification(
         meta_core, tmp_path, settings):
     settings.MEMORY_SEMANTICS_STORE = str(tmp_path / 'store')
-    a, b, c = meta_core.upload('Feature Specification'), meta_core.upload('Build Brief'), meta_core.upload()
-    record(a, HEADER.format(title='A', identifier='A-ID', version='7.0'))
+    text = HEADER.format(title='A', identifier='A-ID', version='7.0')
+    a = meta_core.upload('Feature Specification', **facts(text))
+    b, c = meta_core.upload('Build Brief'), meta_core.upload()
+    record(a, text)
     call_command('run_semantics', '--once')
     reset_core_cache()                       # the process stopped
     # While it was down: a retype, a link, a new type row and a typed file.
@@ -252,9 +255,12 @@ def test_run_semantics_applies_a_notification_while_it_runs(meta_core, tmp_path,
 
 def test_a_rebuild_holds_what_the_running_store_holds(meta_core, tmp_path, settings):
     settings.MEMORY_SEMANTICS_STORE = str(tmp_path / 'store')
-    a, b = meta_core.upload('Feature Specification'), meta_core.upload('Feature Specification')
-    record(a, HEADER.format(title='A', identifier='SAME', version='7.0'))
-    record(b, HEADER.format(title='B', identifier='SAME', version='7.0'))
+    text_a = HEADER.format(title='A', identifier='SAME', version='7.0')
+    text_b = HEADER.format(title='B', identifier='SAME', version='7.0')
+    a = meta_core.upload('Feature Specification', **facts(text_a))
+    b = meta_core.upload('Feature Specification', **facts(text_b))
+    record(a, text_a)
+    record(b, text_b)
     meta_core.supersede(b, a)
     call_command('run_semantics', '--once')
     before = sorted(map(str, _read(tmp_path / 'store')))

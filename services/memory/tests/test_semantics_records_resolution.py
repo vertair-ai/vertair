@@ -4,7 +4,7 @@ hold (REQ-06)."""
 
 import pytest
 
-from tests.semantics_support import later, record
+from tests.semantics_support import facts, later, record
 from tests.test_semantics_specifications_support import fixture_text
 from tests.test_semantics_records_support import (  # noqa: F401 - fixtures
     SQUASH, _production_cache_is_fresh, aig, meta_core, records_env, rlayer, stream_client)
@@ -38,13 +38,13 @@ def test_a_specification_link_follows_its_requirement_through_a_retitle_a_remova
 
     # Retitle the heading and re-upload: the local identifier is the same, so the relation holds.
     retitled = fixture_text('fixture.md').replace('### REQ-03 — Citations', '### REQ-03 — Citations, renamed')
-    record(document, retitled, updated_at=rlayer.core.reupload(document), filename='fixture.md')
+    record(document, retitled, updated_at=rlayer.core.reupload(document, **facts(retitled)), filename='fixture.md')
     rlayer.settle()
     assert _implements(rlayer, wi) == {requirement}
 
     # Re-upload without REQ-03: the relation is gone, the specification artifact stays, and check reports it.
     without = fixture_text('fixture.md').replace('### REQ-03 — Citations', '### Citations')
-    record(document, without, updated_at=rlayer.core.reupload(document), filename='fixture.md')
+    record(document, without, updated_at=rlayer.core.reupload(document, **facts(without)), filename='fixture.md')
     rlayer.settle()
     assert _implements(rlayer, wi) == set()
     assert rlayer.objects(WI + wi, 'specificationArtifact') == {f'urn:vertair:artifact:{document}'}
@@ -55,7 +55,8 @@ def test_a_specification_link_follows_its_requirement_through_a_retitle_a_remova
         f'core:work_item:{wi}#specification_link'
 
     # Restore it: the relation returns and the diagnostic is gone.
-    record(document, fixture_text('fixture.md'), updated_at=rlayer.core.reupload(document), filename='fixture.md')
+    restored = fixture_text('fixture.md')
+    record(document, restored, updated_at=rlayer.core.reupload(document, **facts(restored)), filename='fixture.md')
     rlayer.settle()
     assert _implements(rlayer, wi) == {requirement}
     assert _diagnostics(rlayer, CODE) == []
@@ -74,7 +75,8 @@ def test_a_link_whose_extraction_is_not_current_is_reported_until_the_new_extrac
     wi = rlayer.loopback.work_item(spec=(document, 'REQ-03'))
     rlayer.settle()
     assert _implements(rlayer, wi)
-    rlayer.core.reupload(document)            # Core's record moves; V6 has not extracted the new file yet
+    # Core's record moves; V6 has not extracted the new file yet.
+    rlayer.core.reupload(document, **facts(fixture_text('fixture.md')))
     rlayer.settle()
     assert _implements(rlayer, wi) == set() and len(_diagnostics(rlayer, CODE)) == 1
     record(document, fixture_text('fixture.md'), updated_at=rlayer.core.artifacts[document]['updatedAt'],
@@ -87,7 +89,8 @@ def test_a_specification_link_added_to_a_work_item_is_resolved_against_documents
     """A rebuild resolves after the documents are derived, not before (I-55): the link's work item is
     read first, and the document later."""
     core = rlayer.loopback
-    document = rlayer.core.upload(rlayer.core.types[1]['name'])      # typed in Core, extraction not yet recorded
+    # Typed in Core, extraction not yet recorded.
+    document = rlayer.core.upload(rlayer.core.types[1]['name'], **facts(fixture_text('fixture.md')))
     wi = core.work_item(spec=(document, 'REQ-03'))
     rlayer.settle()
     assert _implements(rlayer, wi) == set() and len(_diagnostics(rlayer, CODE)) == 1
