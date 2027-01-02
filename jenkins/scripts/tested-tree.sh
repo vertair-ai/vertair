@@ -93,7 +93,8 @@ young_file() {
 }
 
 # Writes stdin to $dir/$1 through a temporary file, so a reader never sees half
-# a file.
+# a file. At the end of a pipe it runs in a shell of its own, so the caller
+# must add `|| exit 2`.
 write_file() {
   local name=$1 tmp
   mkdir -p "$dir" || fail "cannot create $dir"
@@ -129,7 +130,7 @@ case $command in
     file=$(passed_file "$1") || exit 2
     commit=$2
     [[ $commit =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || fail "not a commit id: '$commit'"
-    printf '%s\n' "$commit" | write_file "${file##*/}"
+    printf '%s\n' "$commit" | write_file "${file##*/}" || exit 2
     prune
     printf 'tested-tree.sh: recorded the passed build %s of %s for %s\n' "$commit" "$1" "$project" >&2
     exit 0
@@ -184,7 +185,7 @@ case $command in
       printf 'tree %s\ncommit %s\nrecorded %s\n' \
         "$tree" "$(git rev-parse HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       [[ ${#suites[@]} -eq 0 ]] || printf 'suites %s\n' "${suites[*]}"
-    } | write_file "$tree"
+    } | write_file "$tree" || exit 2
     # The new record's time is now, so the prune below never removes it.
     prune
     printf 'tested-tree.sh: recorded tree %s for %s\n' "$tree" "$project" >&2

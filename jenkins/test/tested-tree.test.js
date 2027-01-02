@@ -349,6 +349,21 @@ test('(e) show prints the record as stored, and exits 1 for a tree without one',
   assert.equal(other.stdout, '');
 });
 
+test('a record or a passed build that cannot be written is a failure and never reported as recorded', { skip: process.getuid && process.getuid() === 0 && 'root writes into any directory' }, () => {
+  const cwd = repo();
+  const jenkinsHome = home();
+  const records = path.join(jenkinsHome, 'vertair-tested-trees');
+  fs.mkdirSync(records, { recursive: true });
+  fs.chmodSync(records, 0o555);
+  const commit = git(cwd, 'rev-parse', 'HEAD').trim();
+  for (const args of [['record', 'demo'], ['record', 'demo', 'a'], ['passed', 'demo', 'dev', commit]]) {
+    const r = run(cwd, jenkinsHome, ...args);
+    assert.equal(r.status, 2, args.join(' '));
+    assert.doesNotMatch(r.stderr, /recorded/);
+  }
+  fs.chmodSync(records, 0o755);
+});
+
 test('(f) a passed-<branch> file older than 30 days is deleted with the old records, and is not read', () => {
   const pr = repo();
   const jh = home();
