@@ -17,20 +17,22 @@ import pytest
 from django.utils import timezone
 
 from artifacts.models import (
-    FEATURE_TYPE, Artifact, ArtifactGoverningPrdChange, ArtifactStatusChange, ArtifactSupersession,
+    FEATURE_TYPE, Artifact, ArtifactGoverningPrdChange, ArtifactProjectsChange, ArtifactStatusChange,
+    ArtifactSupersession,
 )
-from library import features, gitrepo, reshape_accept
-from tests.test_feature_requests import key, refunds
+from library import document_projects, features, gitrepo, reshape_accept
+from tests.test_feature_requests import NAMED, OTHER, key, refunds, row, shared_registry, shelf
 from tests.test_library_app_support import committed_lib, lib
 from tests.test_library_decision_put import pm_agents
 from tests.test_library_work_item import PROJECT
 from tests.test_reshape_accept_checks import (
-    FEATURES, MERGED, drafted, imported, library, requested, session, state, the_manager,
+    FEATURES, MERGED, drafted, imported, library, requested, session, shelf_drafted, state,
+    the_manager,
 )
 from workitems import store
 from workitems.models import WorkItem, WorkItemComment, WorkItemHistory, WorkItemSpecificationLink
 
-__all__ = ['lib', 'committed_lib', 'pm_agents', 'library', 'session', 'requested']
+__all__ = ['lib', 'committed_lib', 'pm_agents', 'library', 'session', 'requested', 'shared_registry', 'shelf']
 
 # The old specification Billing of a merge, with three numbered
 # requirements, and the new document of the merge: REQ-01 and REQ-03 go to
@@ -261,3 +263,31 @@ def test_req09_a_failure_in_write_3_leaves_every_record_as_before(lib, library, 
     assert state() == before
     assert link(item) == (key(library['billing']), 'REQ-01')
     assert Artifact.objects.get(id=draft['documents'][0].id).document_type_id is None
+
+
+# ----------------------------------------- Shared Library REQ-09, write 1
+
+def test_shared_req09_an_accepted_merge_under_a_shared_prd_gives_a_specification_of_the_requests_project(
+        lib, shelf):  # noqa: F811
+    draft = shelf_drafted(lib, shelf, [key(shelf['alpha']), row(shelf, 'gamma')])
+    [new] = draft['documents']
+
+    accepted(draft)
+
+    new = Artifact.objects.select_related('governing_prd').get(id=new.id)
+    assert (new.document_type_id, new.status, new.governing_prd_id) == (FEATURE_TYPE, 'Draft', shelf['prd'].id)
+    assert new.projects == [NAMED]
+    assert document_projects.of(new) == document_projects.DocumentProjects((NAMED,), False, (OTHER, NAMED))
+    assert list(ArtifactProjectsChange.objects.filter(artifact_id=new.id)
+                .values_list('previous_projects', 'new_projects', 'actor')) == [([], [NAMED], 'manager')]
+
+
+def test_shared_req09_an_accepted_merge_under_a_prd_of_one_project_stores_no_project(
+        lib, library, session):  # noqa: F811
+    draft = drafted(lib, session, library)
+    [new] = draft['documents']
+
+    accepted(draft)
+
+    assert Artifact.objects.get(id=new.id).projects == []
+    assert not ArtifactProjectsChange.objects.filter(artifact_id=new.id).exists()

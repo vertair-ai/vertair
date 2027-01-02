@@ -75,7 +75,7 @@ from workitems import store, write_gate
 from workitems.models import WorkItem, WorkItemArtifactLink, WorkItemSpecificationLink
 from workitems.prd_review import STOPPED_BASELINES
 
-from . import announce, capability_table, feature_requests, gitrepo, merge, reshape_draft
+from . import announce, capability_table, document_projects, feature_requests, gitrepo, merge, reshape_draft
 from .capability_table import _capability_table, _named_files
 from .features import STATE_DELIVERED, STATE_IN_PROGRESS, STATE_PLANNED, _feature_name, read_main
 from .prd_requests import project_repository
@@ -90,7 +90,10 @@ STORY = 'story'
 
 # Row 8: its codes in the order of the row. When features fail with
 # different codes, the one that stands first answers.
-FEATURE_CODES = ('FEATURE_REPLACED', 'UNKNOWN_FEATURE', 'FEATURE_NOT_PLANNED', 'FEATURES_OF_TWO_PRDS')
+# ``FEATURES_OF_TWO_PROJECTS`` (Shared Library REQ-09) answers with 409 here,
+# because a feature can change its project while the draft is written.
+FEATURE_CODES = ('FEATURE_REPLACED', 'UNKNOWN_FEATURE', feature_requests.FEATURES_OF_TWO_PROJECTS,
+                 'FEATURE_NOT_PLANNED', 'FEATURES_OF_TWO_PRDS')
 _STATE_WORDS = {STATE_PLANNED: 'Planned', STATE_IN_PROGRESS: 'In Progress', STATE_DELIVERED: 'Delivered'}
 
 
@@ -233,7 +236,10 @@ def _state_word(state) -> str:
 
 def _features_refusal(request, listing, prd_text, prd_relative, prd_readable, new_paths) -> Refusal | None:
     """Row 8 on ``listing``, which was read once after the locks. Every
-    feature that fails is named, with its state now."""
+    feature that fails is named, with its state now. A feature that belongs
+    to another project than the request's now gives
+    ``FEATURES_OF_TWO_PROJECTS`` (Shared Library REQ-09). The locks of the
+    acceptance hold the PRD's row, so this read needs no lock of its own."""
     project = request.step.project
     keys = [feature.key for feature in request.features]
     without_document = {feature.key for feature in request.features if feature.path is None}
@@ -512,6 +518,13 @@ def _checks(review_id, caller) -> Passed | None:
     return Passed(drafting, review, request, linked_items, judgement)
 
 
+def _is_shared(prd_id) -> bool:
+    """Whether the PRD's answer (``document_projects.of``) has more than one
+    project. The acceptance's locks hold its row."""
+    prd = Artifact.objects.filter(id=_uuid_or_none(prd_id)).first()
+    return prd is not None and len(document_projects.of(prd).names) > 1
+
+
 def _write(passed: Passed, caller) -> None:
     """Writes 1 to 3 of REQ-09, in the caller's transaction, with the
     person as actor. A ``MetadataRefused`` is not caught: the checks have
@@ -520,10 +533,14 @@ def _write(passed: Passed, caller) -> None:
     actor = caller.username
     old_ids = _old_ids(request)
 
-    # Write 1: the documents.
+    # Write 1: the documents. Under a shared PRD each new document belongs
+    # to the project of the request, in the same call that names its PRD
+    # (Shared Library REQ-09); otherwise its project follows from its PRD.
+    shared = _is_shared(request.prd_id)
+    projects = {'projects': [request.step.project]} if shared else {}
     for document in judgement.documents:
         apply_metadata(document.id, actor=actor, caller=CALLER_PERSON, document_type=FEATURE_TYPE, status=DRAFT,
-                       governing_prd=request.prd_id, supersedes=old_ids)
+                       governing_prd=request.prd_id, supersedes=old_ids, **projects)
 
     # Write 2: the stories. A deleted story and an item that is no story
     # keep their link. A merge has exactly one new document (row 7), and

@@ -31,7 +31,10 @@ from artifacts.models import FEATURE_TYPE, Artifact, ArtifactSupersession
 from library import feature_requests, gitrepo, reshape_accept
 from library.prd_reviews import Refused
 from tests.jira_fixture import permissive_jira
-from tests.test_feature_requests import FOLDER, PAY_TABLE, _make_library, ask, key, record, refunds, request_body
+from tests.test_feature_requests import (
+    FOLDER, NAMED, OTHER, PAY_TABLE, SHELF, _make_library, ask, key, record, refunds, request_body, row,
+    shared_registry, shelf, shelf_body, shelf_record,
+)
 from tests.test_library_app_support import committed_lib, git, lib
 from tests.test_library_decision_put import manager, pm_agents
 from tests.test_library_prd_projects import import_into
@@ -42,7 +45,7 @@ from workitems.models import (
     WorkItem, WorkItemArtifactLink, WorkItemComment, WorkItemHistory, WorkItemLink, WorkItemSpecificationLink,
 )
 
-__all__ = ['lib', 'committed_lib', 'permissive_jira', 'pm_agents']
+__all__ = ['lib', 'committed_lib', 'permissive_jira', 'pm_agents', 'shared_registry', 'shelf']
 
 FEATURES = 'prds/pay/features'
 MERGED = f'{FEATURES}/payments.md'
@@ -112,10 +115,11 @@ def drafted(env, session, library, documents=None, *, stop='done', **changes) ->
     return {'task': task_id, 'step': step_id, 'review': str(review_id), 'documents': linked}
 
 
-def state() -> tuple:
+def state(repo_name: str = PROJECT) -> tuple:
     """Every document's record and metadata, every link, task, comment and
-    history row, ``main``'s commit and the working copy's state."""
-    repo = gitrepo.Repo(PROJECT)
+    history row, ``main``'s commit and the working copy's state of the
+    library ``repo_name``."""
+    repo = gitrepo.Repo(repo_name)
     rows = (
         Artifact.objects.values_list('id', 'file', 'document_type', 'status', 'governing_prd', 'updated_at'),
         ArtifactSupersession.objects.values_list('superseding', 'superseded'),
@@ -130,10 +134,10 @@ def state() -> tuple:
             repo.rev(gitrepo.MAIN_BRANCH), repo.git('status', '--porcelain', work_tree=True).stdout)
 
 
-def refused(review_id, status: int, code: str) -> str:
-    """The refusal of ``accept``, after proving that it changed nothing.
-    Returns its sentence."""
-    before = state()
+def refused(review_id, status: int, code: str, repo_name: str = PROJECT) -> str:
+    """The refusal of ``accept``, after proving that it changed nothing in
+    the library ``repo_name``. Returns its sentence."""
+    before = state(repo_name)
     with pytest.raises(Refused) as caught:
         reshape_accept.accept(review_id, the_manager())
     response = caught.value.response
@@ -141,7 +145,7 @@ def refused(review_id, status: int, code: str) -> str:
     body = json.loads(response.content)
     assert body['error'] == code, body
     assert body['message']
-    assert state() == before
+    assert state(repo_name) == before
     return body['message']
 
 
@@ -437,3 +441,46 @@ def test_the_locks_are_taken_in_the_order_of_req08(lib, library, session, monkey
     for document in (library['pay'], library['billing'], library['invoices'], new):
         assert names(statements[documents[0]], document.id)
     assert locks[0] == drafting
+
+
+# ------------------------------------------- Shared Library REQ-09
+
+SHELF_MERGED = 'shared/features/alpha-gamma.md'
+SHELF_MERGED_TEXT = '# Feature Specification: Alpha and Gamma\n\nAlpha and Gamma on one page.\n'
+
+
+def shelf_drafted(env, shelf, features, documents=None, project: str = NAMED) -> dict:
+    """``drafted`` in the library SHELF: a request of ``project`` through
+    its route, whose drafting agent imported ``documents`` to ``main``,
+    linked them to the step item and finished; and its review task."""
+    documents = {SHELF_MERGED: SHELF_MERGED_TEXT} if documents is None else documents
+    body = shelf_body(shelf, features, project)
+    response = ask(manager(), body)
+    assert response.status_code == 201, response.content
+    task_id, step_id = body['id'], response.json()['stepItem']
+    move(task_id, 'in-progress')
+    import_into(env, SHELF, {path: text.encode() for path, text in documents.items()}, folder=FOLDER,
+                name=f'draft-{uuid.uuid4().hex[:8]}')
+    linked = []
+    for path in documents:
+        artifact = shelf_record(path)
+        store.add_artifact_link(step_id, artifact.id, actor=DRAFTING)
+        linked.append(artifact)
+    move(task_id, 'done')
+    [review_id] = WorkItemLink.objects.filter(to_work_item_id=task_id, link_type=REVIEWS_LINK_TYPE) \
+        .values_list('from_work_item_id', flat=True)
+    return {'task': task_id, 'step': step_id, 'review': str(review_id), 'documents': linked}
+
+
+def test_shared_req09_a_feature_that_changed_its_project_while_the_draft_was_written_is_refused_409(lib, shelf):
+    draft = shelf_drafted(lib, shelf, [key(shelf['alpha']), row(shelf, 'gamma')])
+    Artifact.objects.filter(id=shelf['alpha'].id).update(projects=[OTHER])
+    message = refused(draft['review'], 409, 'FEATURES_OF_TWO_PROJECTS', SHELF)
+    assert 'Alpha' in message and NAMED in message and OTHER in message
+
+
+def test_shared_req09_the_new_code_stands_after_unknown_feature_in_feature_codes():
+    codes = reshape_accept.FEATURE_CODES
+    assert codes.index('UNKNOWN_FEATURE') + 1 == codes.index('FEATURES_OF_TWO_PROJECTS')
+    assert codes == ('FEATURE_REPLACED', 'UNKNOWN_FEATURE', 'FEATURES_OF_TWO_PROJECTS', 'FEATURE_NOT_PLANNED',
+                     'FEATURES_OF_TWO_PRDS')

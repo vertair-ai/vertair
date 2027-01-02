@@ -47,6 +47,7 @@ from workitems import project_config, registry, status_vocabulary, store, write_
 from workitems.models import WorkItem, WorkItemLink
 from workitems.prd_review import STOPPED_BASELINES, _open_review_exists
 
+from . import document_projects
 from . import features as features_view
 from .decisions import Refused, _body, _malformed
 from .prd_requests import (
@@ -65,6 +66,8 @@ NO_DOCUMENT = 'no document'
 TITLE_LIMIT = 120
 TITLE_JOIN = ' + '
 FEATURES_FOLDER = 'features'
+# Shared Library REQ-09: a feature of the request is not of the request's project.
+FEATURES_OF_TWO_PROJECTS = 'FEATURES_OF_TWO_PROJECTS'
 
 # REQ-02: the words that name the request in the sentences of rows 2 and 6.
 _ASKING = 'request a merge'
@@ -270,13 +273,17 @@ def _repeated(asked: dict, caller) -> JsonResponse | None:
 
 @dataclass(frozen=True)
 class FeatureRefusal:
-    """One feature's refusal by rows 7 to 9 of REQ-02. Each is a 409."""
+    """One feature's refusal by rows 7 to 9 of REQ-02, or by Shared Library
+    REQ-09 (``FEATURES_OF_TWO_PROJECTS``), with the HTTP status of the
+    request: 400 for ``FEATURES_OF_TWO_PROJECTS``, 409 for the others. The
+    acceptance answers each of them with 409."""
     key: str
     code: str
     message: str
+    status: int = 409
 
     def refused(self) -> Refused:
-        return Refused(409, self.code, self.message)
+        return Refused(self.status, self.code, self.message)
 
 
 @dataclass(frozen=True)
@@ -308,28 +315,66 @@ def _not_planned(name: str, state: str | None, reason: str) -> str:
     return f'The feature {name} is {_STATE_WORDS.get(state, state)}, not Planned.'
 
 
+def _other_project(project: str, key: str) -> FeatureRefusal | None:
+    """Shared Library REQ-09 for a key that the list of ``project`` does not
+    hold: the refusal ``FEATURES_OF_TWO_PROJECTS`` when the key names a
+    feature of another project, with both projects named, or None when no
+    project has the key (``UNKNOWN_FEATURE``). A specification whose
+    project is missing belongs to no project, so it is refused too, and the
+    message names the projects of its PRD. A planned row of a shared PRD is
+    in the list of each of its projects, so it reaches here only from a
+    project that the PRD does not have."""
+    owner, also = features_view._reading_of(key)
+    if owner is None or (owner == project and also is None):
+        # The list of ``project`` was read already and does not hold it.
+        return None
+    body, _ = features_view._features_of(owner, also=(also,) if also else ())
+    feature = next((feature for feature in body['features'] if feature['key'] == key), None)
+    if feature is None:
+        return None
+    name = feature['name']
+    if also is not None:
+        record, _ = features_view._key_record(key)
+        choices = ', '.join(document_projects.of(record).choices)
+        message = (f'The feature {name} belongs to no project: its project is missing. Its PRD belongs to the '
+                   f'projects {choices}, and the request is of the project {project}.')
+    else:
+        record, planned = features_view._key_record(key)
+        owners = document_projects.of(record).names if planned else (owner,)
+        named = ', '.join(owners)
+        message = (f'The feature {name} belongs to the project {named}, not to the project {project} of the '
+                   f'request. Features of two projects cannot be merged.')
+    return FeatureRefusal(key, FEATURES_OF_TWO_PROJECTS, message, 400)
+
+
 def feature_refusals(project: str, features, listing: _Listing | None = None) -> list[FeatureRefusal]:
-    """For each of these feature keys that is unknown in the project,
+    """For each of these feature keys that is unknown, of another project,
     replaced or not Planned, its code and its sentence (rows 7 to 9 of
-    REQ-02), in the order of the table: every unknown key before a replaced
-    one, and every replaced one before one that is not Planned; in the order
-    of ``features`` within a row. The state is the Features view's
-    (``features.feature_state``). ``listing`` is for this module's own
-    caller, which has read the features already."""
+    REQ-02, and Shared Library REQ-09), in this order: every unknown key
+    before one of another project, that before a replaced one, and every
+    replaced one before one that is not Planned; in the order of
+    ``features`` within a row. A key is unknown when no project has it
+    (``UNKNOWN_FEATURE``); a key that another project has, and not
+    ``project``, gives ``FEATURES_OF_TWO_PROJECTS`` with the status 400. The
+    state is the Features view's (``features.feature_state``). ``listing``
+    is for this module's own caller, which has read the features already."""
     listing = listing if listing is not None else _listing(project)
-    unknown, replaced, not_planned = [], [], []
+    unknown, elsewhere, replaced, not_planned = [], [], [], []
     for key in features:
         feature = listing.features.get(key)
         if feature is None:
-            unknown.append(FeatureRefusal(
-                key, 'UNKNOWN_FEATURE', f'No feature of the project {project} has the key {key}.'))
+            other = _other_project(project, key)
+            if other is not None:
+                elsewhere.append(other)
+            else:
+                unknown.append(FeatureRefusal(key, 'UNKNOWN_FEATURE', f'No project has a feature with the key {key}.'))
         elif feature['replaced']:
             replaced.append(FeatureRefusal(
                 key, 'FEATURE_REPLACED', f'The feature {feature["name"]} is replaced by a newer specification.'))
         elif feature['state'] != features_view.STATE_PLANNED:
             not_planned.append(FeatureRefusal(
                 key, 'FEATURE_NOT_PLANNED', _not_planned(feature['name'], feature['state'], listing.reasons[key])))
-    return [*unknown, *replaced, *not_planned]
+    return [*unknown, *elsewhere, *replaced, *not_planned]
 
 
 def _prd_label(listing: _Listing, prd_id: str) -> str:
