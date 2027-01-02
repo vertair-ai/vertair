@@ -719,7 +719,7 @@ describe('the gates of "Build and release" (R19 to R23)', () => {
       await user.click(await toggle(p.name));
       const items = [...screen.getByTestId(`path-steps-${p.id}`).children];
       p.steps.forEach((s, i) => expect(items[i].querySelector('[data-gate]') !== null).toBe(s.type === 'status' && s.gate !== null && s.gate !== undefined));
-      total += document.querySelectorAll('[data-gate]').length;
+      total += document.querySelectorAll('[data-path-detail] [data-gate]').length;
     }
     expect(total).toBe(4);
   });
