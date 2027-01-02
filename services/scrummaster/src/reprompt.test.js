@@ -163,7 +163,7 @@ const conflict = (id, dispatchId = nextId()) => redispatchImplementationOwner(id
 function reportOf(w, id, sent = w.sentTo(id).at(-1), status = 'completed') {
   return {
     kind: 'task_status', project: PROJECT, messageId: nextId(), taskId: id, contextId: 'ctx', correlationId: sent.envelopeId,
-    payload: { status, ticket_key: id, agent_name: 'backend-agent' },
+    payload: { status, ticket_key: id, agent_name: PROJECT },
   };
 }
 const deliver = report => dispatchGatewayOperation(report, PROJECT);
@@ -243,7 +243,7 @@ test('REQ-04: the same report delivered three times gives one re-prompt, and lea
   await deliver(report);
   assert.equal(w.rePrompts('A').length, 1);
   assert.equal(taskStore.getTaskById('A').state, 'working');
-  assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: true }]);
+  assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: true, recovery: null, ownPath: 'arrival' }]);
 });
 
 const STOPS = {
@@ -339,7 +339,7 @@ for (const [name, { verdict, envelope }] of Object.entries(SUBMITS)) {
       await deliver(report);
       await deliver(report);
       assert.equal(w.sentTo('A').length, 1);
-      assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: false }]);
+      assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: false, recovery: null, ownPath: 'arrival' }]);
       assert.equal(w.flight('A').submitted, undefined, 'the mark is for this session alone');
     });
   }
@@ -361,7 +361,7 @@ test('REQ-04: a session whose submission throws while it is handled is not re-pr
   await deliver(report);
   assert.equal(w.sentTo('A').length, 1, 'no second dispatch went out');
   assert.equal(w.rePrompts('A').length, 0);
-  assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: false }]);
+  assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: false, recovery: null, ownPath: 'arrival' }]);
 });
 
 for (const status of ['failed', 'interrupted', 'retries_exhausted']) {
@@ -371,7 +371,7 @@ for (const status of ['failed', 'interrupted', 'retries_exhausted']) {
     await deliver(report);
     await deliver(report);
     assert.equal(w.sentTo('A').length, 1);
-    assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: false }]);
+    assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: false, recovery: null, ownPath: 'arrival' }]);
   });
 }
 
@@ -427,7 +427,7 @@ for (const [name, change] of Object.entries(NOT_NEEDED)) {
     change(w);
     const commands = w.commands.length;
     const report = await endsSilent(w, 'A');
-    assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: true }]);
+    assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: true, recovery: null, ownPath: 'arrival' }]);
     assert.equal(w.sentTo('A').length, 1);
     assert.equal(w.commands.length, commands);
     assert.equal(w.hold('A'), undefined);
@@ -654,7 +654,7 @@ test('REQ-04: a re-prompt that starts a new flight and fails to send keeps the v
   w.move('A', 'in-progress');
   w.failSend = true;
   await assert.rejects(deliver(report), /Redis went away/);
-  assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: true }]);
+  assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: true, recovery: null, ownPath: 'arrival' }]);
   w.failSend = false;
   await deliver(report);
   await deliver(report);
@@ -999,4 +999,242 @@ test('Quota-Aware Dispatch REQ-04: the limit\'s move is no dispatching move for 
   assert.equal(isWanted(full, flight, { ...held, limitedDispatch: undefined }, ['d-1', 're-prompt:x']), false);
   // A resume is not asked at all.
   assert.equal(isWanted(full, { latestDispatch: { ...flight.latestDispatch, dispatchId: 'other' } }, { ...held, resumes: 'd-1' }, ['d-1', 're-prompt:x']), true);
+});
+
+// ---------------------------------------------------------------------------
+// Session Recovery REQ-01 and REQ-02 — the judgement of a failed report
+// ---------------------------------------------------------------------------
+
+const { recoveryCause, itemStillWaits, judgeReport, markSubmitted } = require('./reprompt');
+
+const SETUP_FAULTS = [
+  'unknown_agent', 'port_unavailable', 'working_tree_held', 'working_tree_failed', 'commons_snapshot_failed',
+  'modules_unreadable', 'invalid_message', 'handler_error', 'turn_error',
+];
+
+test('Session Recovery REQ-01: a timeout and each process failure give their cause', () => {
+  assert.equal(recoveryCause('timeout'), 'timeout');
+  for (const reason of ['exit_code_1', 'exit_code_137', 'exit_code_SIGKILL', 'exit_code_unknown', 'limit_unrecognised', 'exit_code_2', 'exit_code_SIGTERM']) {
+    assert.equal(recoveryCause(reason), 'process', reason);
+  }
+});
+
+test('Session Recovery REQ-01: every other reason, and no reason, gives none: the list is closed and matches whole', () => {
+  const others = [
+    'exit_code_ENOENT', 'interrupted', 'lease_lost', 'retries_exhausted', ...SETUP_FAULTS,
+    'exit_code_0', 'exit_code_01', 'exit_code_1a', 'exit_code_-1', 'exit_code_', 'exit_code_SIG', 'xexit_code_1', 'exit_code_1 ',
+    'timeout_x', 'a_timeout', 'TIMEOUT', 'limit_unrecognised_x', 'exit_code_unknown2', '',
+  ];
+  for (const reason of others) assert.equal(recoveryCause(reason), null, JSON.stringify(reason));
+  for (const reason of [undefined, null, 1, 137, {}, ['timeout']]) assert.equal(recoveryCause(reason), null, String(reason));
+});
+
+// A failed report of the session that a sent message started, by default the
+// item's newest, with the reason the runtime gave.
+function failedReportOf(w, id, reason, sent = w.sentTo(id).at(-1)) {
+  const report = reportOf(w, id, sent, 'failed');
+  report.payload.reason = reason;
+  return report;
+}
+// What T4's gateway passes: the item read from Core, counted.
+function reader(id) {
+  const read = async () => { read.calls += 1; return canonicalWorkItems.getWorkItem(id, { full: true }); };
+  read.calls = 0;
+  return read;
+}
+
+for (const [reason, cause] of [['exit_code_1', 'process'], ['timeout', 'timeout']]) {
+  test(`Session Recovery REQ-02: a session that ends with ${reason} and submitted nothing is stored with recovery ${cause}`, async t => {
+    const w = await running(t);
+    const report = failedReportOf(w, 'A', reason);
+    const read = reader('A');
+    const verdict = await judgeReport(PROJECT, report, read);
+    assert.deepEqual(verdict, { silent: false, repeated: false, recovery: cause, ownPath: 'arrival' });
+    assert.equal(read.calls, 1, 'the item is read once, inside the section');
+    assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: false, recovery: cause, ownPath: 'arrival' }]);
+    assert.equal(w.flight('A').submitted, undefined);
+    assert.equal(w.sentTo('A').length, 1, 'the judgement alone sends nothing');
+  });
+}
+
+test('Session Recovery REQ-02: a reason that does not qualify, and a report that is not failed, are stored with no recovery', async t => {
+  const w = await running(t);
+  for (const reason of ['exit_code_ENOENT', 'interrupted', 'retries_exhausted', undefined]) {
+    const report = failedReportOf(w, 'A', reason);
+    assert.deepEqual(await judgeReport(PROJECT, report, reader('A')), { silent: false, repeated: false, recovery: null, ownPath: 'arrival' });
+  }
+  const completed = { ...reportOf(w, 'A'), payload: { ...reportOf(w, 'A').payload, reason: 'timeout' } };
+  const verdict = await judgeReport(PROJECT, completed, reader('A'));
+  assert.deepEqual(verdict, { silent: true, repeated: false, recovery: null, ownPath: 'arrival' });
+});
+
+for (const [name, mark] of Object.entries({
+  'its mark was set': () => markSubmitted(PROJECT, 'A'),
+  'it submitted through the gateway': () => deliver(submission('A')),
+  'it submitted before a restart': async w => { await deliver(submission('A')); w.restart(); },
+})) {
+  test(`Session Recovery REQ-02: a failed session whose ${name} before its report gets no recovery, and the mark is cleared`, async t => {
+    const w = await running(t);
+    const report = failedReportOf(w, 'A', 'exit_code_1');
+    await mark(w);
+    assert.equal(w.flight('A').submitted, true);
+    const read = reader('A');
+    assert.deepEqual(await judgeReport(PROJECT, report, read), { silent: false, repeated: false, recovery: null, ownPath: 'arrival' });
+    assert.equal(read.calls, 0);
+    assert.equal(w.flight('A').submitted, undefined);
+    assert.deepEqual(w.flight('A').reports.at(-1), { id: report.messageId, silent: false, recovery: null, ownPath: 'arrival' });
+  });
+}
+
+test('Session Recovery REQ-02: a report that is not for the latest dispatch has no own path and no recovery', async t => {
+  const w = await running(t);
+  const first = w.sentTo('A').at(-1);
+  // A person moves the item to ready during the session, and it is dispatched again.
+  await moved(w, 'A', 'ready');
+  assert.equal(w.sentTo('A').length, 2);
+  for (const report of [failedReportOf(w, 'A', 'exit_code_1', first), { ...failedReportOf(w, 'A', 'timeout'), correlationId: 'another-envelope' }]) {
+    const verdict = await judgeReport(PROJECT, report, reader('A'));
+    assert.deepEqual(verdict, { silent: false, repeated: false, recovery: null, ownPath: null });
+    assert.deepEqual(w.flight('A').reports.at(-1), { id: report.messageId, silent: false, recovery: null, ownPath: null });
+  }
+
+  // A flight rebuilt from Core has no latest dispatch.
+  w.redis.delete(admission.recordsKey('flights', PROJECT));
+  w.restart();
+  await admission.rebuildNow(PROJECT);
+  assert.equal(w.flight('A').latestDispatch, undefined);
+  assert.deepEqual(await judgeReport(PROJECT, failedReportOf(w, 'A', 'exit_code_1'), reader('A')), { silent: false, repeated: false, recovery: null, ownPath: null });
+});
+
+// A reassignment as Core records it: the item's agent, and one row of its history.
+function reassigned(w, id, agent) {
+  const item = w.items[id];
+  const newest = Math.max(...item.history.map(row => Date.parse(row.occurred_at)));
+  item.history.push({
+    id: randomUUID(), field: 'assignee_agent_id', old_value: item.assignee_agent_id, new_value: agent,
+    occurred_at: new Date(Math.max(newest, Date.parse(w.flight(id).latestDispatch.at)) + 1).toISOString(),
+  });
+  item.assignee_agent_id = agent;
+}
+
+const CHANGED_DURING_THE_SESSION = {
+  'moved by a person': w => w.move('A', 'in-review'),
+  'reassigned to another agent': w => reassigned(w, 'A', 'refinement-agent'),
+  'reassigned and given back': w => { reassigned(w, 'A', 'refinement-agent'); reassigned(w, 'A', 'backend-agent'); },
+  'given to a person': w => { Object.assign(w.items.A, { assignee_agent_id: null, assignee_user: 'pat' }); },
+  cancelled: w => w.move('A', 'cancelled'),
+  finished: w => w.move('A', 'done'),
+  'at a custom status of baseline failed': w => w.move('A', 'broken', { baseline: 'failed' }),
+  'at needs-clarification': w => w.move('A', 'needs-clarification'),
+};
+for (const [name, change] of Object.entries(CHANGED_DURING_THE_SESSION)) {
+  test(`Session Recovery REQ-02: a qualifying report for an item ${name} during the session gets no recovery`, async t => {
+    const w = await running(t);
+    change(w);
+    const report = failedReportOf(w, 'A', 'exit_code_137');
+    assert.deepEqual(await judgeReport(PROJECT, report, reader('A')), { silent: false, repeated: false, recovery: null, ownPath: 'arrival' });
+  });
+}
+
+test('Session Recovery REQ-02: the dispatch\'s own move to in-progress is the one row after it that still waits', async t => {
+  const w = await running(t);
+  const { at } = w.flight('A').latestDispatch;
+  const after = w.items.A.history.filter(row => Date.parse(row.occurred_at) > Date.parse(at));
+  assert.deepEqual(after.map(row => row.new_value), ['in-progress'], 'the test sees the dispatch\'s own move');
+  assert.equal(itemStillWaits(w.items.A, at), true);
+  assert.equal(itemStillWaits(w.items.A, Date.parse(at)), true);
+  assert.equal(itemStillWaits({ ...w.items.A, assignee_agent_id: null }, at), false);
+  assert.equal(itemStillWaits(null, at), false);
+  assert.equal(itemStillWaits(w.items.A, 'not a time'), false);
+  // The runtime puts the name that its container shows into the report, never the agent's id.
+  const report = failedReportOf(w, 'A', 'exit_code_SIGKILL');
+  report.payload.agent_name = PROJECT;
+  assert.equal((await judgeReport(PROJECT, report, reader('A'))).recovery, 'process');
+});
+
+test('Session Recovery REQ-02: itemStillWaits counts every status row after the dispatch but its own move to in-progress', () => {
+  const row = (id, old_value, new_value, minute) => ({ id, field: 'status', old_value, new_value, occurred_at: `2026-01-01T00:0${minute}:00Z` });
+  const item = rows => ({ id: 'A', status: 'in-progress', baseline: 'in-progress', assignee_agent_id: 'backend-agent', history: rows });
+  const AT = '2026-01-01T00:01:30Z';
+  const before = [row('r1', 'proposed', 'ready', 0), row('r2', 'ready', 'in-progress', 1)];
+  assert.equal(itemStillWaits(item(before), AT), true, 'no row after the dispatch: a re-prompt');
+  assert.equal(itemStillWaits(item([before[0], row('r2', 'ready', 'in-progress', 2)]), AT), true);
+  assert.equal(itemStillWaits(item([before[0], row('r2', 'in-review', 'in-progress', 2)]), AT), true, 'the gate\'s own move from review');
+  assert.equal(itemStillWaits(item([...before, row('r3', 'in-progress', 'ready', 2), row('r4', 'ready', 'in-progress', 3)]), AT), false);
+  assert.equal(itemStillWaits(item([...before, row('r3', 'in-progress', 'in-review', 2)]), AT), false);
+  assert.equal(itemStillWaits(item([before[0], row('r2', 'ready', 'in-progress', 2), row('r3', 'in-progress', 'blocked', 3)]), AT), false);
+  // Rows of other fields do not count.
+  assert.equal(itemStillWaits(item([...before, { id: 'r5', field: 'assignee_user', old_value: 'x', new_value: 'pat', occurred_at: '2026-01-01T00:05:00Z' }]), AT), true);
+  // A reassignment does, also back to the same agent.
+  assert.equal(itemStillWaits(item([...before, { id: 'r6', field: 'assignee_agent_id', old_value: 'x', new_value: 'backend-agent', occurred_at: '2026-01-01T00:05:00Z' }]), AT), false);
+});
+
+for (const path of ['re-prompt', 'recovery']) {
+  test(`Session Recovery REQ-02: a failed session of a dispatch on the path ${path} gets no recovery, and keeps its path`, async t => {
+    const w = await running(t);
+    if (path === 're-prompt') {
+      await endsSilent(w, 'A');
+      assert.equal(w.flight('A').latestDispatch.path, 're-prompt');
+    } else {
+      // T3 adds the path to the admission queue; the judgement reads it from the record.
+      const flights = w.records('flights');
+      flights.A.latestDispatch.path = 'recovery';
+      w.redis.set(admission.recordsKey('flights', PROJECT), JSON.stringify(flights));
+    }
+    const report = failedReportOf(w, 'A', 'exit_code_1');
+    const read = reader('A');
+    assert.deepEqual(await judgeReport(PROJECT, report, read), { silent: false, repeated: false, recovery: null, ownPath: path });
+    assert.equal(itemStillWaits(await read(), w.flight('A').latestDispatch.at), true, 'only the path stands in the way');
+    assert.deepEqual(w.flight('A').reports.at(-1), { id: report.messageId, silent: false, recovery: null, ownPath: path });
+  });
+}
+
+test('Session Recovery REQ-02: when the item cannot be read, nothing is written and the report is judged when it comes again', async t => {
+  const w = await running(t);
+  const report = failedReportOf(w, 'A', 'timeout');
+  const before = structuredClone(w.flight('A'));
+  await assert.rejects(judgeReport(PROJECT, report, async () => { throw new Error('Core went away'); }), /Core went away/);
+  assert.deepEqual(w.flight('A'), before);
+  assert.equal(w.flight('A').reports, undefined);
+  assert.equal(w.flight('A').submitted, undefined);
+
+  // A mark set before the failed read stays too.
+  await markSubmitted(PROJECT, 'A');
+  const other = failedReportOf(w, 'A', 'timeout');
+  // The mark keeps the item from being read at all, so it is judged.
+  assert.deepEqual(await judgeReport(PROJECT, other, async () => { throw new Error('not read'); }), { silent: false, repeated: false, recovery: null, ownPath: 'arrival' });
+
+  assert.deepEqual(await judgeReport(PROJECT, report, reader('A')), { silent: false, repeated: false, recovery: 'timeout', ownPath: 'arrival' });
+});
+
+test('Session Recovery REQ-02: without readItem, a qualifying report has no recovery and keeps its own path', async t => {
+  const w = await running(t);
+  const report = failedReportOf(w, 'A', 'exit_code_1');
+  assert.deepEqual(await judgeReport(PROJECT, report), { silent: false, repeated: false, recovery: null, ownPath: 'arrival' });
+  assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: false, recovery: null, ownPath: 'arrival' }]);
+});
+
+test('Session Recovery REQ-02: the same report delivered after a later session\'s mark was set returns the stored entry, and the mark stays', async t => {
+  const w = await running(t);
+  const report = failedReportOf(w, 'A', 'exit_code_1');
+  assert.equal((await judgeReport(PROJECT, report, reader('A'))).recovery, 'process');
+  await markSubmitted(PROJECT, 'A');
+  const read = reader('A');
+  assert.deepEqual(await judgeReport(PROJECT, report, read), { silent: false, repeated: true, recovery: 'process', ownPath: 'arrival' });
+  assert.equal(read.calls, 0, 'a repeat is not judged again');
+  assert.equal(w.flight('A').submitted, true);
+  assert.equal(w.flight('A').reports.length, 1);
+
+  // An entry stored before this judgement existed reads both fields as null.
+  const flights = w.records('flights');
+  flights.A.reports = [{ id: report.messageId, silent: true }];
+  w.redis.set(admission.recordsKey('flights', PROJECT), JSON.stringify(flights));
+  assert.deepEqual(await judgeReport(PROJECT, report, read), { silent: true, repeated: true, recovery: null, ownPath: null });
+  assert.equal(w.flight('A').submitted, true);
+});
+
+test('Session Recovery REQ-02: a report for an item with no flight record is not judged', async t => {
+  world(t);
+  const verdict = await judgeReport(PROJECT, { messageId: nextId(), taskId: 'Z', correlationId: 'x', payload: { status: 'failed', reason: 'timeout' } }, async () => { throw new Error('not read'); });
+  assert.deepEqual(verdict, { silent: false, repeated: false, recovery: null, ownPath: null });
 });
