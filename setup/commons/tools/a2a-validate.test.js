@@ -902,3 +902,29 @@ test('PM Agents: each new operation is refused, naming the field, when its gatew
     assert.equal((await entries()).length, 0, 'nothing was published');
   }
 });
+
+// The tool makes the id of the person's task and the gateway uses it, so the
+// tool can read that task back; without it the gateway makes one.
+test('create_person_task: a personTaskId that is a UUID publishes, and a message without it publishes', async () => {
+  const base = {
+    operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide',
+    description: 'Question key: k-1', recordTaskDescription: 'Question key: k-1',
+  };
+  for (const data of [{ ...base, personTaskId: '0b7e7c52-3f0a-4c1e-9a52-6f1d2e3c4b5a' }, base]) {
+    await client.del(STREAM);
+    const result = await publish(pmPayload(data));
+    assert.equal(result.code, 0, `should publish: ${result.stderr}`);
+    assert.equal((await entries()).length, 1);
+  }
+});
+
+test('create_person_task: a personTaskId that is not a UUID is refused, naming the field', async () => {
+  await client.del(STREAM);
+  const result = await publish(pmPayload({
+    operation: 'create_person_task', assigneeUser: 'owner', parentId: 'step-2', displayName: 'Decide',
+    description: 'Question key: k-1', personTaskId: 'not-a-uuid',
+  }));
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /data\.personTaskId is present but is not a UUID/);
+  assert.equal((await entries()).length, 0, 'nothing was published');
+});

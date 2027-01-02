@@ -345,6 +345,12 @@ function checkOperationFields(payload, errors) {
     if (operation === 'create_person_task') {
       required(['assigneeUser', 'parentId', 'displayName', 'description'], operation);
       optional(['artifactId', 'recordTaskDescription'], operation);
+      // The tool makes the id of the person's task, so it can read the task
+      // back; without it the gateway makes one.
+      const { personTaskId } = data;
+      if (personTaskId !== undefined && personTaskId !== null && !(typeof personTaskId === 'string' && UUID.test(personTaskId))) {
+        errors.push(`${path}.personTaskId is present but is not a UUID`);
+      }
       // Decision Status REQ-01, REQ-02. A record task without the list is an
       // older message and stays valid.
       if (data.settlesNothing !== undefined && !isSettlesNothingList(data.settlesNothing)) {

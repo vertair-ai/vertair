@@ -526,8 +526,9 @@ Task each is refused as an unsupported operation:
   Publishes an `addArtifactLink` command (REQ-25).
 - **Create Person Task** — `create_person_task` (`assigneeUser`, `parentId`,
   `displayName`, `description`; optional `artifactId`,
-  `recordTaskDescription`, `settlesNothing`). Creates a `ready` task for that
-  person. With `recordTaskDescription` it also creates a `proposed` record task
+  `recordTaskDescription`, `settlesNothing`, `personTaskId`). Creates a
+  `ready` task for that person. `personTaskId` is the UUID of the person's
+  task; without it the gateway makes one. With `recordTaskDescription` it also creates a `proposed` record task
   for `pm-adjudicating-agent`, named `Record the answer: <displayName>`, and a
   `records` link from it to the person's task (REQ-12, REQ-14, REQ-17). With a
   record task, `settlesNothing`, the numbers of the options that settle nothing
@@ -710,7 +711,7 @@ what to do:
 | `working` | `create_subtask` (`data.summary`, `data.description`, `data.agentFieldValue` — required; `data.specificationLink`, `data.artifactLinks` — optional, forwarded onto the created subtask's own record unchanged) | Create subtask under the sending Task's own ticket (agent value forwarded to `core`, which validates it against the roster), then dispatch it |
 | `working` | `create_work_item` (`data.type`, `data.displayName`, `data.status` of `proposed`/`ready`/`waiting-on-dependency`, and `data.parentId` unless the type is `story` — required; `data.description`, `data.agentFieldValue`, `data.storyDetail`, `data.specificationLink` — optional) | PM Agent Task only: create the work item |
 | `working` | `add_artifact_link` (`data.workItemId`, `data.artifactId`) | PM Agent Task only: link the artifact to the work item |
-| `working` | `create_person_task` (`data.assigneeUser`, `data.parentId`, `data.displayName`, `data.description` — required; `data.artifactId`, `data.recordTaskDescription`, `data.settlesNothing` — optional) | PM Agent Task only: create a person's task and, with `recordTaskDescription`, its record task and `records` link; `settlesNothing`, the numbers of the options that settle nothing, goes to the decision |
+| `working` | `create_person_task` (`data.assigneeUser`, `data.parentId`, `data.displayName`, `data.description` — required; `data.artifactId`, `data.recordTaskDescription`, `data.settlesNothing`, `data.personTaskId` — optional) | PM Agent Task only: create a person's task and, with `recordTaskDescription`, its record task and `records` link; `settlesNothing`, the numbers of the options that settle nothing, goes to the decision; `personTaskId` is the UUID of the person's task; without it the gateway makes one |
 | `working` | `record_decision` (`data.record`) | PM Agent Task only: publish the decision record |
 | `working` | `update_open_decision` (text Part — required; `data.sendBack` — optional) | PM Agent Task only: comment on the open decision the Task records and, with `sendBack: true`, move it from `ready` to `needs-clarification` |
 | `working` | `create_link` (`data.fromWorkItemId`, `data.toWorkItemId`, `data.linkType`) | PM Agent Task only: link the two work items |
