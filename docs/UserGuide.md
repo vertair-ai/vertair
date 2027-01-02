@@ -476,10 +476,10 @@ The fill sets Delivered only for a specification that has no status, is not repl
 
 The report starts with `linked <number>` and one line for each story, and goes on with `delivered <number>` and one line for each specification. A dry run ends with "dry run: nothing was written; run again with --apply to write". A second run with `--apply` changes nothing.
 
-**The document statuses.** The list **By status** of the **Documents** view groups the specifications by their status; see [Documents by status](#documents-by-status). It adds no table and no column, so the database needs no migration. A specification that was written before the list often has an empty status, and it then stands in **No status**. A second fill, `fill_document_status`, gives it the status that its header names. Do these four steps for each project:
+**The document statuses.** The list **By status** of the **Documents** view groups the specifications by their status; see [Documents by status](#documents-by-status). It adds no table and no column, so the database needs no migration. A specification that was written before the list often has an empty status, and it then stands in **No status**. A second fill, `fill_document_status`, gives it the status that its header names. Do step 1 for each project. Do steps 2 to 4 once, with the name of any project, because one run covers the whole library:
 
 1. Run `fill_features` for the project, first without and then with `--apply`, as above.
-2. Run `fill_document_status` for the project without `--apply`, and read the list:
+2. Run `fill_document_status` without `--apply`, and read the list:
 
    ```bash
    docker exec core-api python manage.py fill_document_status --project <name>
@@ -494,7 +494,7 @@ The report starts with `linked <number>` and one line for each story, and goes o
 
 Run step 4 only when the install has **Start this build**. In an older release, the start of a feature would offer features that are not ready.
 
-The first line of each run says that `fill_features` runs first. The reason is that the feature fill sets Delivered only on an empty status. Then the command prints one line for each specification of the project whose status is empty, in the order of the paths. A specification is a Major-version PRD or a Feature Specification. Each line has the path and either the status that it gets or the reason why it stays empty. The first row that applies decides:
+The first line of each run says that `fill_features` runs first. The reason is that the feature fill sets Delivered only on an empty status. Then the command prints one line for each specification of the library whose status is empty, in the order of the paths. A specification is a Major-version PRD or a Feature Specification. Each line has the path and either the status that it gets or the reason why it stays empty. The first row that applies decides:
 
 | The specification | Its line |
 |---|---|
@@ -514,7 +514,7 @@ The command reads the first word of each status in the header. Capital letters, 
 
 The last lines give the number for Draft, WIP, Ready for Audit and Audited, then `stays empty: <number>` and `already has a status: <number>`. A dry run writes nothing, to the database or to git, and ends with "dry run: nothing was written; run again with --apply to write". With `--apply`, each line says what was written, such as "set to WIP". The fill never replaces a status, so a second run writes nothing.
 
-`fill_document_status` reads the library repository that has the name you give as `--project`, and every specification in it. On an install where the library is not named after a project, that name ends the command with the error "`'<name>' is not a project with a library repository; nothing was written`". Give it the name of the library repository instead. The run then covers the specifications of every project in the library, so run it once, and not once for each project. A name that is neither ends the command with the same error, and nothing is written.
+`fill_document_status` reads the library that the project is connected to, and every specification in it. Every project of an install uses the same library, so one run for one project covers the specifications of all of them. A name that is not a project ends the command with the error "`'<name>' is not a project with a library repository; nothing was written`".
 
 ### Upgrading to decision and approval types
 

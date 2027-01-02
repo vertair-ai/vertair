@@ -29,6 +29,7 @@ from artifacts.models import (
 )
 from library import build_brief, features
 from library.management.commands import fill_document_status as fill
+from tests.test_document_projects import NAMED, OTHER, SHELF, doc, import_repo, projects  # noqa: F401 - a fixture
 from tests.test_features_list import FOLDER, story, typed
 from tests.test_library_app_support import lib
 from tests.test_library_prd_projects import import_into
@@ -171,6 +172,17 @@ def test_req01_an_unknown_project_is_an_error_that_names_it_and_writes_nothing(l
     with pytest.raises(CommandError, match='no-such-project'):
         run(project='no-such-project')
     assert state() == before
+
+
+@pytest.mark.parametrize('name', [NAMED, OTHER])
+def test_a_library_that_no_project_is_named_after_is_found_by_each_project(lib, projects, name):
+    """Shared Library REQ-01: the project's library is the one it is connected to, whatever its name."""
+    import_repo(lib, SHELF, {'prds/ui/features/one.md': b'# One\n\n| Status | Approved |\n| --- | --- |\n'})
+    Artifact.objects.filter(pk=doc(SHELF, 'prds/ui/features/one.md').pk).update(document_type_id=FEATURE_TYPE)
+    lines = run('--apply', project=name)
+    assert f'{SHELF}/strategy/prds/ui/features/one.md: set to Ready for Audit' in lines
+    with pytest.raises(CommandError, match=SHELF):
+        run(project=SHELF)
 
 
 # ----------------------------------------------------------------- REQ-02
