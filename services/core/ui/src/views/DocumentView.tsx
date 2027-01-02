@@ -173,7 +173,7 @@ export function DocumentView({
   const [caret, setCaret] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [asking, setAsking] = useState<{ name: string; resolve: (c: UnsavedChoice) => void } | null>(null);
-  const [conflict, setConflict] = useState<{ name: string; resolve: (c: ConflictChoice) => void } | null>(null);
+  const [conflict, setConflict] = useState<{ name: string; deleted: boolean; resolve: (c: ConflictChoice) => void } | null>(null);
   // Its two dialogs are blocking questions, drawn inside the view. The view stays mounted in a hidden element on another
   // page, so they count only while it is active (Chat on every page, REQ-01).
   useOpenQuestion(active && (asking !== null || conflict !== null));
@@ -255,42 +255,94 @@ export function DocumentView({
   const [saving, setSaving] = useState(false);
   // The document whose last save succeeded, so that the button says "Saved" until its next edit.
   const [savedId, setSavedId] = useState<number | null>(null);
+  // The save that runs (REQ-05): at most one per document. A ref, not the state `saving`, because two presses can come
+  // before a render. `again` is the one further save asked for while it runs, however many times it was asked.
+  const saveRun = useRef<{ id: number; promise: Promise<boolean>; again: Promise<boolean> | null } | null>(null);
+  // The open tab as of the last render, so that an answer for a document that is no longer open changes only the list.
+  const activeRef = useRef(activeId);
+  activeRef.current = activeId;
 
-  /** Writes the open document; true when Core has it. A 409 offers Overwrite or Cancel (REQ-13). */
-  const save = useCallback(async (): Promise<boolean> => {
-    if (activeId === null || opened === null) return true;
-    const tab = session.peek(activeId);
-    if (tab === null) return true;
-    // What is written is what is marked saved, even if typing continues meanwhile.
-    const snapshot = tab.text;
-    let etag = tab.meta.etag ?? '';
-    for (;;) {
-      try {
-        setSaving(true);
-        etag = await saveDocument(opened.ref, snapshot, etag);
-        break;
-      } catch (e) {
-        if (!(e instanceof SaveConflictError) || e.etag === null) {
-          failed(e);
-          return false;
+  /**
+   * Writes tab `id` once; true when Core has it. A 409 with a version mark offers Overwrite or Cancel (REQ-13); a 409
+   * without one means the file was deleted on the server, which the dialog says (REQ-06). `unlessSaved` sends nothing when
+   * the text is the saved text already.
+   */
+  const writeOnce = useCallback(
+    async (id: number, doc: Opened, unlessSaved: boolean): Promise<boolean> => {
+      const tab = session.peek(id);
+      if (tab === null) return true;
+      if (unlessSaved && !tab.dirty) return true;
+      const isOpen = () => activeRef.current === id && session.peek(id) !== null;
+      // What is written is what is marked saved, even if typing continues meanwhile.
+      const snapshot = tab.text;
+      let etag = tab.meta.etag ?? '';
+      for (;;) {
+        try {
+          etag = await saveDocument(doc.ref, snapshot, etag);
+          break;
+        } catch (e) {
+          if (!(e instanceof SaveConflictError)) {
+            if (isOpen()) failed(e);
+            return false;
+          }
+          if (!isOpen()) return false;
+          const deleted = e.etag === null;
+          setSaving(false);
+          const choice = await new Promise<ConflictChoice>((resolve) => setConflict({ name: doc.name, deleted, resolve }));
+          setConflict(null);
+          // Cancel, and Close for a deleted file, leave the editor's text unsaved; Overwrite saves again with the present hash.
+          if (e.etag === null || choice === 'cancel') return false;
+          setSaving(true);
+          etag = e.etag;
         }
-        setSaving(false);
-        const choice = await new Promise<ConflictChoice>((resolve) => setConflict({ name: opened.name, resolve }));
-        setConflict(null);
-        // Cancel leaves the editor's text unsaved; Overwrite saves again with the present hash.
-        if (choice === 'cancel') return false;
-        etag = e.etag;
-      } finally {
-        setSaving(false);
       }
-    }
-    setError(null);
-    session.saved(activeId, { ...tab.meta, etag }, snapshot);
-    setSavedId(activeId);
-    await refreshListing();
-    await refreshStatus(opened.id);
-    return true;
-  }, [activeId, opened, session.peek, session.saved, refreshListing, refreshStatus]);
+      if (!isOpen()) {
+        await refreshListing();
+        return true;
+      }
+      setError(null);
+      // The tab's meta is read after the wait: the next save sends the version mark that Core returned now.
+      session.saved(id, { ...(session.peek(id)?.meta ?? tab.meta), etag }, snapshot);
+      setSavedId(id);
+      await refreshListing();
+      if (isOpen()) await refreshStatus(doc.id);
+      return true;
+    },
+    [session.peek, session.saved, refreshListing, refreshStatus],
+  );
+
+  /** Starts a save of tab `id` as the running one; the state `saving` holds while any run of the chain lasts. */
+  const begin = useCallback(
+    (id: number, doc: Opened, unlessSaved: boolean): Promise<boolean> => {
+      const run: { id: number; promise: Promise<boolean>; again: Promise<boolean> | null } = { id, promise: Promise.resolve(true), again: null };
+      saveRun.current = run;
+      setSaving(true);
+      run.promise = writeOnce(id, doc, unlessSaved).then((ok) => {
+        // A remembered save keeps the run in place until it starts, so that no third request starts beside it.
+        if (saveRun.current === run && (run.again === null || !ok)) {
+          saveRun.current = null;
+          setSaving(false);
+        }
+        return ok;
+      });
+      return run.promise;
+    },
+    [writeOnce],
+  );
+
+  /**
+   * Writes the open document; resolves after the last save that this call asked for, true when Core has the text (REQ-05).
+   * A request while a save of the same document runs is remembered, and runs once after it has ended well.
+   */
+  const save = useCallback((): Promise<boolean> => {
+    if (activeId === null || opened === null) return Promise.resolve(true);
+    const id = activeId;
+    const doc = opened;
+    const running = saveRun.current;
+    if (running === null || running.id !== id) return begin(id, doc, false);
+    if (running.again === null) running.again = running.promise.then((ok) => (ok ? begin(id, doc, true) : false));
+    return running.again;
+  }, [activeId, opened, begin]);
 
   /** Resolves true when the open document may be replaced: clean, saved or discarded. */
   const confirmLeave = useCallback(async (): Promise<boolean> => {
@@ -738,7 +790,7 @@ export function DocumentView({
           💬
         </button>
       )}
-      {conflict !== null && <ConflictDialog name={conflict.name} deleted={false} onChoose={conflict.resolve} />}
+      {conflict !== null && <ConflictDialog name={conflict.name} deleted={conflict.deleted} onChoose={conflict.resolve} />}
       {asking !== null && <UnsavedChangesDialog name={asking.name} onChoose={asking.resolve} />}
     </div>
   );

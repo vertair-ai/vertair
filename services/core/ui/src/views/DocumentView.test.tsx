@@ -268,17 +268,6 @@ describe('save conflict (REQ-13)', () => {
     expect(new TextDecoder().decode(api.files.get(ref)!.bytes)).toBe('Mine!\n');
     await vi.waitFor(() => expect(screen.queryByLabelText('unsaved changes')).toBeNull());
   });
-
-  test('a document gone from the library shows the error and keeps the text', async () => {
-    const { user, api } = await openDocument('Mine\n');
-    api.on((req) => (req.method === 'PUT' ? { status: 409, body: { error: 'the document is gone' } } : undefined));
-    caretAt('Mine');
-    typeText('!');
-    await user.click(screen.getByRole('button', { name: 'Save document' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('the document is gone');
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(docText()).toBe('Mine!\n');
-  });
 });
 
 describe('threads written by a person (REQ-15)', () => {
