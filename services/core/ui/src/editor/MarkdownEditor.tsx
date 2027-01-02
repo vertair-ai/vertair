@@ -2,7 +2,8 @@ import { redo, redoDepth, selectAll, undo, undoDepth } from '@codemirror/command
 import { EditorState, type Extension, type StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
-import { focusTableCell, releaseTable, runTableOp, tableTargetListener, type TableOp, type TableTarget } from './tables';
+import { linkAt } from './linkAt';
+import { cellLinkAt, focusTableCell, releaseTable, runTableOp, tableTargetListener, type TableOp, type TableTarget } from './tables';
 import { type Format } from '../components/formatting';
 import { diff, formatView } from './formatCommands';
 import { createCommentThread, formatCommentMarker, normalizeAnchor, serializeCommentThread, effectiveCommentCreationPosition, AGENT_GUIDANCE, hasAgentGuidance } from '../comment-threads';
@@ -56,6 +57,15 @@ export interface EditorHandle {
   focusTableCell(): void;
   /** The toolbar lost focus for good: the caret is no longer in a table. */
   releaseTable(): void;
+  /** Where the caret is on the screen, in viewport pixels (in the focused table cell when one has it), or null. */
+  caretRect(): CaretRect | null;
+}
+
+export interface CaretRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
 }
 
 interface Props {
@@ -76,6 +86,51 @@ interface Props {
   onTable: (target: TableTarget | null) => void;
   /** Right-click in the text; the caret has already moved there unless it hit the selection. */
   onContextMenu: (x: number, y: number) => void;
+  /**
+   * The address of the link at the caret, whenever it changes: null when the caret is in no link, and always null in Raw.
+   * The address is passed as written, decoded; its scheme is not judged here.
+   */
+  onLink?: (address: string | null) => void;
+}
+
+/** The focused table cell of `v` and the caret's offset into its text, or null when no cell has the focus. */
+function focusedCell(v: EditorView): { td: HTMLElement; offset: number | null } | null {
+  const td = document.activeElement;
+  if (!(td instanceof HTMLElement) || !v.contentDOM.contains(td) || !td.matches('.cm-table-editable [data-row]')) return null;
+  const sel = document.getSelection();
+  if (!sel || sel.rangeCount === 0 || !td.contains(sel.focusNode)) return { td, offset: null };
+  const range = document.createRange();
+  range.setStart(td, 0);
+  range.setEnd(sel.focusNode!, sel.focusOffset);
+  return { td, offset: range.toString().length };
+}
+
+/** Where the caret of `v` is on the screen: in the focused table cell when one has the focus. */
+function caretRectOf(v: EditorView): CaretRect | null {
+  const cell = focusedCell(v);
+  if (cell) {
+    const sel = document.getSelection();
+    const box = sel && sel.rangeCount > 0 && cell.offset !== null ? sel.getRangeAt(0).getBoundingClientRect() : null;
+    // A collapsed range in an empty cell can have no box: the cell's start stands for it.
+    if (box && (box.width || box.height)) return { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+    const td = cell.td.getBoundingClientRect();
+    return { left: td.left, top: td.top, right: td.left, bottom: td.bottom };
+  }
+  let box: CaretRect | null = null;
+  try {
+    box = v.coordsAtPos(v.state.selection.main.head);
+  } catch {
+    /* no layout */
+  }
+  return box ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom } : null;
+}
+
+/** The address of the link at the caret of `v`: in the focused table cell when one has the focus. */
+function linkAtCaret(v: EditorView, raw: boolean): string | null {
+  if (raw) return null;
+  const cell = focusedCell(v);
+  if (cell) return cell.offset === null ? null : cellLinkAt(v, cell.td, cell.offset);
+  return linkAt(v.state, v.state.selection.main.head);
 }
 
 interface Saved {
@@ -109,6 +164,17 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
   const current = useRef<number | null>(null);
   const latest = useRef(props);
   latest.current = props;
+  // The link last reported to `onLink`; undefined before the first report.
+  const lastLink = useRef<string | null | undefined>(undefined);
+  const reportLink = () => {
+    const v = view.current;
+    const next = v ? linkAtCaret(v, latest.current.raw) : null;
+    if (next === lastLink.current) return;
+    lastLink.current = next;
+    latest.current.onLink?.(next);
+  };
+  // Whether a pointer press came before the next context menu: without one, the keyboard opened it.
+  const pointerPressed = useRef(false);
 
   // One listener, part of every tab's state, reports changes of whichever tab is shown.
   const listener = useRef<Extension | null>(null);
@@ -127,6 +193,7 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
       }
       latest.current.onSelection(sel, r.head);
     }
+    if (u.docChanged || u.selectionSet || u.focusChanged) reportLink();
   });
 
   const hostExt = useRef<Extension | null>(null);
@@ -141,7 +208,11 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
     view.current = v;
     current.current = tabId;
     v.focus();
+    // A table cell is its own small editor: its caret moves without a change of the editor's selection.
+    const onEvent = () => reportLink();
+    for (const type of ['focusin', 'pointerup', 'keyup'] as const) v.dom.addEventListener(type, onEvent);
     return () => {
+      for (const type of ['focusin', 'pointerup', 'keyup'] as const) v.dom.removeEventListener(type, onEvent);
       v.destroy();
       view.current = null;
     };
@@ -159,6 +230,7 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
     else v.scrollDOM.scrollTop = 0;
     saved.current.delete(props.tabId);
     v.focus();
+    reportLink();
   }, [props.tabId, props.text, props.raw]);
 
   // Formatted / Raw: the same state, a different mode extension.
@@ -170,6 +242,7 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
     v.dispatch({ effects: modeCompartment.reconfigure(want) });
     // The switch button took focus with its click; give it back so the caret shows and keys edit.
     v.focus();
+    reportLink();
   }, [props.raw, props.tabId]);
 
   // Closed tabs release their state.
@@ -266,6 +339,7 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
         if (v) v.dispatch({ selection: { anchor: v.state.selection.main.head } });
       },
       focus: () => view.current?.focus(),
+      caretRect: () => (view.current ? caretRectOf(view.current) : null),
     }),
     [],
   );
@@ -288,9 +362,19 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
   };
 
   const onContextMenu = (e: React.MouseEvent) => {
+    const pressed = pointerPressed.current;
+    pointerPressed.current = false;
     const v = view.current;
     if (!v || !(e.target instanceof Node) || !v.contentDOM.contains(e.target)) return;
     e.preventDefault();
+    if (!pressed) {
+      // The keyboard opened the menu (the Menu key, Shift+F10, a screen reader's command): the caret stays, the menu
+      // opens at it.
+      const at = caretRectOf(v);
+      const box = v.contentDOM.getBoundingClientRect();
+      latest.current.onContextMenu(at?.left ?? box.left, at?.bottom ?? box.top);
+      return;
+    }
     let at: number | null = null;
     try {
       at = v.posAtCoords({ x: e.clientX, y: e.clientY }, false);
@@ -303,5 +387,17 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
     latest.current.onContextMenu(e.clientX, e.clientY);
   };
 
-  return <div ref={host} data-testid="editor" onMouseDown={onMouseDown} onContextMenu={onContextMenu} className="doc-editor min-h-0 flex-1" />;
+  const onPointerDown = () => {
+    pointerPressed.current = true;
+  };
+  // A left press that ended opens no menu (a long touch opens it before its end): a later menu without a press is the
+  // keyboard's, such as one a screen reader opens without a key event.
+  const onPointerUp = (e: React.PointerEvent) => {
+    if (e.button === 0) pointerPressed.current = false;
+  };
+  const onKeyDown = () => {
+    pointerPressed.current = false;
+  };
+
+  return <div ref={host} data-testid="editor" onPointerDownCapture={onPointerDown} onMouseDownCapture={onPointerDown} onPointerUpCapture={onPointerUp} onKeyDownCapture={onKeyDown} onMouseDown={onMouseDown} onContextMenu={onContextMenu} className="doc-editor min-h-0 flex-1" />;
 });

@@ -4,6 +4,7 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import type { SyntaxNode } from '@lezer/common';
 import { OPEN_COMMENT_LABEL, RESOLVED_COMMENT_LABEL, parseCommentMarkerFragment, parseCommentMarkers } from '../comment-threads';
 import { ImageWidget } from './images';
+import { linkAt } from './linkAt';
 import { tables } from './tables';
 import { hideThreadBlocks, ThreadMarker } from './threads';
 
@@ -96,6 +97,11 @@ export function decodeAddress(address: string): string {
   });
 }
 
+/** The address of a link as written in the source (`<…>` allowed), decoded: what a press on the link opens. */
+export function linkAddress(address: string): string {
+  return decodeAddress(address.replace(/^<(.*)>$/s, '$1'));
+}
+
 /**
  * The attributes of a real link to `address`, or null when it stays text: only `http:`, `https:`, `mailto:` and a view of
  * this interface (`#/…`) qualify. The address is decoded first (see `decodeAddress`) and then judged as the browser parses
@@ -103,7 +109,7 @@ export function decodeAddress(address: string): string {
  * origin opens in the same tab; any other web page in a new one.
  */
 export function linkAttributes(address: string): Record<string, string> | null {
-  const raw = decodeAddress(address.replace(/^<(.*)>$/s, '$1'));
+  const raw = linkAddress(address);
   let url: URL;
   try {
     url = new URL(raw, window.location.href);
@@ -327,18 +333,47 @@ const plugin = ViewPlugin.fromClass(
   },
 );
 
-/** Opens an http(s)/mailto link on Ctrl/Cmd+click; the address is the hidden part of `[label](address)`. */
+/** The address of the editor's link at the target of a mouse event, or null when the event is not on a link. */
+function addressAt(view: EditorView, e: MouseEvent): string | null {
+  if (!(e.target instanceof Element)) return null;
+  const link = e.target.closest<HTMLElement>('.cm-link');
+  // A real link is the browser's to open.
+  if (link instanceof HTMLAnchorElement && link.hasAttribute('href')) return null;
+  const href = link?.dataset.href;
+  if (href !== undefined) return linkAddress(href);
+  // The caret is in the link, so its source shows: the address itself is not inside the coloured label.
+  let pos: number | null = null;
+  try {
+    pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+  } catch {
+    /* no layout */
+  }
+  return pos === null ? null : linkAt(view.state, pos);
+}
+
+/**
+ * Ctrl/Cmd+click on a link passes its address to `open`, whatever its scheme: the page judges it and names a refused one.
+ * The address is taken at the press, and the press does not move the caret, because a moved caret would show the link's
+ * source and move the text under the pointer. The click of the same press opens it. A plain click places the caret.
+ */
 function linkClicks(open: (href: string) => void): Extension {
+  const pressed = new WeakMap<EditorView, string>();
   return EditorView.domEventHandlers({
-    click(e) {
-      if (!(e.ctrlKey || e.metaKey) || !(e.target instanceof HTMLElement)) return false;
-      const link = e.target.closest<HTMLElement>('.cm-link');
-      // A real link is the browser's to open.
-      if (link instanceof HTMLAnchorElement && link.hasAttribute('href')) return false;
-      const href = link?.dataset.href;
-      if (href === undefined || !/^(https?:|mailto:)/i.test(href)) return false;
+    mousedown(e, view) {
+      pressed.delete(view);
+      if (e.button !== 0 || !(e.ctrlKey || e.metaKey)) return false;
+      const address = addressAt(view, e);
+      if (address === null) return false;
+      pressed.set(view, address);
       e.preventDefault();
-      open(href);
+      return true;
+    },
+    click(e, view) {
+      const address = pressed.get(view) ?? (e.ctrlKey || e.metaKey ? addressAt(view, e) : null);
+      pressed.delete(view);
+      if (address === null || !(e.ctrlKey || e.metaKey)) return false;
+      e.preventDefault();
+      open(address);
       return true;
     },
   });

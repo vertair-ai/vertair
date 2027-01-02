@@ -2,7 +2,11 @@ import { isolateHistory, redo, undo } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { ChangeSet, type ChangeSpec, type EditorState, type Extension, Prec, type Range, StateField, type Text, Facet } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
+import { markdown } from '@codemirror/lang-markdown';
+import { EditorState as State } from '@codemirror/state';
+import { linkAt } from './linkAt';
 import { linkAttributes, realLinks } from './livePreview';
+import { openLink } from './openLink';
 
 /**
  * GFM tables shown as real tables. The whole table block is replaced by a widget whose cells
@@ -166,7 +170,8 @@ class TableWidget extends WidgetType {
           td.contentEditable = 'plaintext-only';
           td.spellcheck = false;
           td.tabIndex = -1;
-          td.addEventListener('mousedown', (e) => cellPress(view, wrap, td, e));
+          td.addEventListener('mousedown', (e) => cellLinkPress(view, wrap, td, e) || cellPress(view, wrap, td, e));
+          td.addEventListener('click', (e) => cellLinkClick(view, wrap, td, e));
           td.addEventListener('blur', () => commit(view, wrap, td));
           td.addEventListener('keydown', (e) => cellKey(view, wrap, td, e));
           td.addEventListener('paste', (e) => {
@@ -293,6 +298,54 @@ function cellPress(view: EditorView, wrap: HTMLElement, td: HTMLElement, e: Mous
   next.focus();
   // When the redraw changed the pressed cell's text, the pressed character may have moved: the caret goes to the end.
   placeCaret(next, (next.textContent ?? '') === before ? offset : null);
+}
+
+/**
+ * The address of the inline link in the cell `td` at `offset` characters into its text, or null. A cell that is not being
+ * edited is read from the document's source; a cell that holds an unwritten change, from its own text.
+ */
+export function cellLinkAt(view: EditorView, td: HTMLElement, offset: number): string | null {
+  const wrap = td.closest<HTMLElement>('.cm-table-wrap');
+  if (!wrap || !wrap.isConnected) return null;
+  let t: { from: number; to: number } | undefined;
+  try {
+    t = tableAt(view, view.posAtDOM(wrap));
+  } catch {
+    return null;
+  }
+  const cell = t && parseDoc(view.state.doc, t.from, t.to).rows[Number(td.dataset.row)]?.[Number(td.dataset.col)];
+  const shown = td.textContent ?? '';
+  if (cell && !cellEdit(view.state.doc, t!, td)) {
+    // The cell shows its source with each `\|` drawn as `|`: count the source's characters up to the shown offset.
+    const src = view.state.sliceDoc(cell.from, cell.to);
+    let i = 0;
+    for (let k = 0; k < offset && i < src.length; k++) i += src.startsWith('\\|', i) ? 2 : 1;
+    return linkAt(view.state, cell.from + i);
+  }
+  return linkAt(State.create({ doc: shown, extensions: markdown() }), Math.min(offset, shown.length));
+}
+
+/** The pressed link of each cell, taken at the mousedown of a Ctrl/Cmd press and opened at its click. */
+const cellPressed = new WeakMap<HTMLElement, string>();
+
+/** A Ctrl/Cmd press on a link in a cell: the address is remembered and the press neither moves the caret nor edits. */
+function cellLinkPress(view: EditorView, _wrap: HTMLElement, td: HTMLElement, e: MouseEvent): boolean {
+  cellPressed.delete(td);
+  if (e.button !== 0 || !(e.ctrlKey || e.metaKey)) return false;
+  const offset = offsetAtPoint(td, e.clientX, e.clientY);
+  const address = offset === null ? null : cellLinkAt(view, td, offset);
+  if (address === null) return false;
+  cellPressed.set(td, address);
+  e.preventDefault();
+  return true;
+}
+
+function cellLinkClick(_view: EditorView, _wrap: HTMLElement, td: HTMLElement, e: MouseEvent) {
+  const address = cellPressed.get(td);
+  cellPressed.delete(td);
+  if (address === undefined || !(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault();
+  openLink(address);
 }
 
 export type Align = TableModel['align'][number];
