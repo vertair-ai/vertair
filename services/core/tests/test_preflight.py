@@ -173,6 +173,9 @@ def run_preflight(probe, *, holding_the_lock):
     `False` is the bare invocation.
     """
     env = {**os.environ, 'PGDATABASE': PROBE_DB, 'V4_WIS_SUITE_LOCK': probe.lock_file}
+    # These cases are about the lock of a shared Postgres. A declared suite, which has both settings, takes no lock.
+    for name in ('TEST_POSTGRES', 'TEST_REDIS'):
+        env.pop(name, None)
     argv = ['flock', probe.lock_file, str(PREFLIGHT)] if holding_the_lock else [str(PREFLIGHT)]
     return subprocess.run(argv, cwd=str(CORE_DIR), env=env, capture_output=True, text=True, timeout=120)
 
