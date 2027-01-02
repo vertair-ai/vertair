@@ -8,6 +8,7 @@ import { CommentsSidebar } from '../components/CommentsSidebar';
 import { UnsavedChangesDialog, type UnsavedChoice } from '../components/UnsavedChangesDialog';
 import { ConflictDialog, type ConflictChoice } from '../components/ConflictDialog';
 import { ReloadDialog } from '../components/ReloadDialog';
+import { ChangedNotice } from '../components/ChangedNotice';
 import { useOpenQuestion } from '../chat/openQuestion';
 import { useReportOpen } from '../chat/openThing';
 import { FolderSidebar } from '../components/FolderSidebar';
@@ -204,6 +205,13 @@ export function DocumentView({
   // Its two dialogs are blocking questions, drawn inside the view. The view stays mounted in a hidden element on another
   // page, so they count only while it is active (Chat on every page, REQ-01).
   useOpenQuestion(active && (asking !== null || conflict !== null || reloadAsk !== null));
+  // True while any of the view's questions is open: the check on return (REQ-08) runs none then. A ref, read by the events.
+  const questionOpen = useRef(false);
+  questionOpen.current = asking !== null || conflict !== null || reloadAsk !== null;
+  // The bar "This document has changed" (Document UI Improvement REQ-08): set by the check on return, when the version mark
+  // of the document differs from the open text's or the document is gone. It stays until a reload, a save that succeeds, or
+  // another document.
+  const [changed, setChanged] = useState(false);
   // The chat's page reference (REQ-07): the document shown and whether it has unsaved changes. The view stays mounted while
   // hidden, so it reports only while it is active.
   useReportOpen('documents-view', active && opened !== null ? { kind: 'document', id: opened.id ?? opened.ref, title: opened.name, unsaved: session.dirty } : null);
@@ -350,6 +358,7 @@ export function DocumentView({
       // The tab's meta is read after the wait: the next save sends the version mark that Core returned now.
       session.saved(id, { ...(session.peek(id)?.meta ?? tab.meta), etag }, snapshot);
       setSavedId(id);
+      setChanged(false);
       await refreshListing();
       if (isOpen()) await refreshStatus(doc.id);
       return true;
@@ -585,6 +594,7 @@ export function DocumentView({
       // In the same turn, so that the unsaved sign does not flash between the new text and its record.
       editor.current.replaceText(decoded);
       session.reloaded(id, { ...before, etag: read.value.etag }, decoded);
+      setChanged(false);
       if (readStat.status === 'fulfilled' && readStat.value !== null) {
         setStatus(readStat.value);
         setFactsStatus(readStat.value);
@@ -602,6 +612,64 @@ export function DocumentView({
   reloadRef.current = reload;
   const loadRef = useRef(load);
   loadRef.current = load;
+
+  // The check that runs, at most one at a time (REQ-08). A ref, because the focus and the visibility of the tab come in the
+  // same moment, before a render.
+  const checkRun = useRef(false);
+  const activeNow = useRef(active);
+  activeNow.current = active;
+  /**
+   * Reads the open document once and sets the bar "This document has changed" when its version mark is not the open text's,
+   * or when it is gone (REQ-08). It touches no text. It runs no read when no text document is open, while the page is not
+   * the active one, and during a save, a reload, a question or another check. Any other failure shows nothing.
+   */
+  const check = useCallback(async () => {
+    const id = activeRef.current;
+    const ref = openedRefNow.current;
+    if (checkRun.current || !activeNow.current || id === null || ref === null) return;
+    if (saveRun.current !== null || reloadRun.current || questionOpen.current) return;
+    const tab = session.peek(id);
+    if (tab === null) return;
+    const etag = tab.meta.etag ?? '';
+    checkRun.current = true;
+    // A save or a reload in between gives the open text another version mark: the answer then says nothing about it.
+    const same = () => activeRef.current === id && openedRefNow.current === ref && saveRun.current === null && !reloadRun.current && (session.peek(id)?.meta.etag ?? '') === etag;
+    try {
+      const read = await readDocument(ref);
+      if (same() && read.etag !== etag) setChanged(true);
+    } catch (e) {
+      if (same() && e instanceof ApiError && e.status === 404) setChanged(true);
+    } finally {
+      checkRun.current = false;
+    }
+  }, [session.peek]);
+  const checkRef = useRef(check);
+  checkRef.current = check;
+  // The person returns: the tab becomes visible, or the window gets the focus. Each listener goes when the page goes.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void checkRef.current();
+    };
+    const onFocus = () => void checkRef.current();
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
+  // The person comes back to the document page from another page of Vertair: the view was hidden since it was last active.
+  // The search panel over the view makes it inactive but not hidden, so its open and close check nothing.
+  const wasActive = useRef(active);
+  const hiddenSince = useRef(false);
+  if (!shown) hiddenSince.current = true;
+  useEffect(() => {
+    if (active && !wasActive.current && hiddenSince.current) void checkRef.current();
+    if (active) hiddenSince.current = false;
+    wasActive.current = active;
+  }, [active]);
+  // Another document, or none, takes the bar away.
+  useEffect(() => setChanged(false), [activeId, shownRef]);
 
   const followRef = useRef(followLink);
   followRef.current = followLink;
@@ -955,6 +1023,11 @@ export function DocumentView({
         {meta !== null && <EditToolbar canUndo={session.canUndo} canRedo={session.canRedo} onUndo={undo} onRedo={redo} onFormat={(f, url) => editor.current?.format(f, url)} />}
         {meta !== null && tableTarget !== null && (
           <TableToolbar target={tableTarget} onAction={(op) => editor.current?.tableAction(op)} onReturn={() => editor.current?.focusTableCell()} onLeave={() => editor.current?.releaseTable()} />
+        )}
+        {meta !== null && changed && (
+          <div className="mx-auto box-border w-full max-w-[760px] shrink-0 px-4 pt-3 md:px-10">
+            <ChangedNotice busy={reloading} onReload={() => void reloadRef.current()} />
+          </div>
         )}
         {(error !== null || opened === null || binary !== null) && (
           <div ref={messageArea} tabIndex={-1} className="mx-auto box-border w-full max-w-[760px] shrink-0 px-4 pt-5 outline-none md:px-10">
