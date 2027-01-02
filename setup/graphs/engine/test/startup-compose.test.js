@@ -193,8 +193,18 @@ test("resolved memory-postgres credentials are Memory's .env values even when th
         '',
       ].join('\n')
     );
+    // `config` reads the files and needs no engine. DOCKER_HOST names a
+    // socket that does not exist, so the compose tool reaches no engine, and
+    // this test fails if it ever needs one.
     const out = execFileSync('docker', ['compose', '-f', path.join(dir, 'docker-compose.yml'), '--env-file', path.join(dir, '.env'), 'config', '--format', 'json'], {
-      env: { ...process.env, PGUSER: 'core', PGPASSWORD: 'core-password', PGDATABASE: 'core' },
+      env: {
+        ...process.env,
+        DOCKER_HOST: `unix://${path.join(dir, 'no-container-engine.sock')}`,
+        DOCKER_CONTEXT: '',
+        PGUSER: 'core',
+        PGPASSWORD: 'core-password',
+        PGDATABASE: 'core',
+      },
       encoding: 'utf8',
     });
     const service = JSON.parse(out).services['memory-postgres'];
