@@ -237,13 +237,18 @@ export function DocumentView({
     if (!(e instanceof GateError)) setError(refusalText(e));
   };
 
-  const refreshListing = useCallback(async () => {
+  /**
+   * Reads the listing again. A quiet read, the one when the person returns to the page (Document UI Improvement REQ-19),
+   * shows no error when it fails: the counts become "?" and the lists of "Merge to main" go, and the tree stays.
+   */
+  const refreshListing = useCallback(async (quiet = false) => {
     try {
       const next = await readListing();
       setListing(next);
       return next;
     } catch (e) {
-      failed(e);
+      if (!quiet) failed(e);
+      else if (!(e instanceof GateError)) setListing((prev) => (prev === null ? prev : { ...prev, git: prev.git.map(({ unmerged: _n, unmergedDocuments: _d, ...rest }) => rest) }));
       return null;
     }
   }, []);
@@ -649,12 +654,31 @@ export function DocumentView({
   }, [session.peek]);
   const checkRef = useRef(check);
   checkRef.current = check;
+  // The list of "Merge to main" is read again when the person returns (REQ-19), once for each return, also with no document
+  // open. A ref, because the focus and the visibility of the tab come in the same moment, before a render.
+  const returnRead = useRef(false);
+  const readOnReturn = useCallback(async () => {
+    if (returnRead.current || !activeNow.current) return;
+    returnRead.current = true;
+    try {
+      await refreshListing(true);
+    } finally {
+      returnRead.current = false;
+    }
+  }, [refreshListing]);
+  const returnRef = useRef(readOnReturn);
+  returnRef.current = readOnReturn;
   // The person returns: the tab becomes visible, or the window gets the focus. Each listener goes when the page goes.
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void checkRef.current();
+      if (document.visibilityState !== 'visible') return;
+      void checkRef.current();
+      void returnRef.current();
     };
-    const onFocus = () => void checkRef.current();
+    const onFocus = () => {
+      void checkRef.current();
+      void returnRef.current();
+    };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onFocus);
     return () => {
@@ -668,7 +692,10 @@ export function DocumentView({
   const hiddenSince = useRef(false);
   if (!shown) hiddenSince.current = true;
   useEffect(() => {
-    if (active && !wasActive.current && hiddenSince.current) void checkRef.current();
+    if (active && !wasActive.current && hiddenSince.current) {
+      void checkRef.current();
+      void returnRef.current();
+    }
     if (active) hiddenSince.current = false;
     wasActive.current = active;
   }, [active]);
@@ -958,7 +985,7 @@ export function DocumentView({
   return (
     <div className="relative flex h-full min-h-0 w-full">
       <LibraryTray id="library-tray" open={libraryOpen} onClose={closeLibrary}>
-        {listing !== null && <MergePanel repos={listing.git} states={merges} onMerge={(repo) => void merge(repo)} />}
+        {listing !== null && <MergePanel repos={listing.git} states={merges} onMerge={(repo) => void merge(repo)} onOpen={openFile} unsaved={session.dirty} />}
         <div role="group" aria-label="List" className="flex shrink-0 gap-1 px-4 pt-3">
           {([
             [undefined, 'By status'],

@@ -1,6 +1,7 @@
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import { vi } from 'vitest';
 import { openDocument } from '../testing/mockApi';
+import { caretAt, type as typeText } from '../testing/editor';
 
 /** The keyboard focus around "Merge to main" (build brief 12, X35), through the document view against the mocked library API. */
 
@@ -98,4 +99,92 @@ test('a person who moved to another control while "Merge to main" ran keeps the 
   await within(panel()).findByRole('alert');
   await vi.waitFor(() => expect(mergeButton('library')).toBeEnabled());
   expect(mergeButton('notes')).toHaveFocus();
+});
+
+/** The documents that a merge takes (Document UI Improvement REQ-19), under each repository's button. */
+describe('the list of documents that a merge will take', () => {
+  const THREE = {
+    files: { 'git/library/docs/new.md': 'New\n' },
+    unmergedDocuments: {
+      library: [
+        { path: 'git/library/docs/old.md', change: 'removed' as const },
+        { path: 'git/library/docs/a.md', change: 'changed' as const },
+        { path: 'git/library/docs/new.md', change: 'added' as const },
+      ],
+    },
+  };
+  const list = (repo = 'library') => within(panel()).queryByRole('list', { name: `Documents that ${repo} will merge` });
+  const count = () => panel().querySelector('[data-field="unmerged"]')!.textContent;
+
+  test('19.4: each entry has its word and its path in the repository, sorted; two links and one plain text, and the sentence', async () => {
+    await openDocument('Text\n', THREE);
+    const shown = list()!;
+    expect(shown).toBeInTheDocument();
+    expect(count()).toBe('3');
+    const items = within(shown).getAllByRole('listitem');
+    expect(items.map((li) => li.textContent)).toEqual(['changed docs/a.md', 'added docs/new.md', 'removed docs/old.md']);
+    const links = within(shown).getAllByRole('button');
+    expect(links.map((b) => b.getAttribute('aria-label'))).toEqual(['changed docs/a.md', 'added docs/new.md']);
+    expect(within(items[2]).queryByRole('button')).toBeNull();
+    expect(within(items[2]).queryByRole('link')).toBeNull();
+    expect(panel()).toHaveTextContent('The merge takes everything that anyone has saved up to that moment.');
+    expect(shown.className).toContain('max-h-[240px]');
+    expect(shown.className).toContain('overflow-y-auto');
+  });
+
+  test('an entry opens its document', async () => {
+    const { user } = await openDocument('Text\n', THREE);
+    await user.click(within(list()!).getByRole('button', { name: 'added docs/new.md' }));
+    await vi.waitFor(() => expect(decodeURIComponent(window.location.hash)).toContain('ref=git/library/docs/new.md'));
+  });
+
+  test('19.6: with nothing to merge "Nothing to merge." stands in the place of the list, and the button stays usable', async () => {
+    await openDocument('Text\n');
+    expect(count()).toBe('0');
+    expect(list()).toBeNull();
+    expect(panel()).toHaveTextContent('Nothing to merge.');
+    expect(panel()).not.toHaveTextContent('The merge takes everything');
+    expect(mergeButton('library')).toBeEnabled();
+  });
+
+  test('"Nothing to merge." is not shown twice after a merge that had nothing to merge', async () => {
+    const { user } = await openDocument('Text\n');
+    await user.click(mergeButton('library'));
+    expect(await within(panel()).findByRole('status')).toHaveTextContent('Nothing to merge.');
+    await vi.waitFor(() => expect(mergeButton('library')).toBeEnabled());
+    expect(within(panel()).getAllByText('Nothing to merge.')).toHaveLength(1);
+  });
+
+  test('after a merge the list is read again and empty', async () => {
+    const { user } = await openDocument('Text\n', THREE);
+    await user.click(mergeButton('library'));
+    expect(await within(panel()).findByRole('status')).toHaveTextContent('Merged to main.');
+    await vi.waitFor(() => expect(list()).toBeNull());
+    expect(count()).toBe('0');
+    expect(within(panel()).getAllByText('Nothing to merge.')).toHaveLength(1);
+  });
+
+  test('with no listing read the count is "?", no list shows, and the button stays usable', async () => {
+    const { api } = await openDocument('Text\n', THREE);
+    api.on((req) => (req.method === 'GET' && req.path === '/api/documents' ? { status: 500, body: { error: 'the library is away' } } : undefined));
+    await act(() => {
+      window.dispatchEvent(new FocusEvent('focus'));
+    });
+    await vi.waitFor(() => expect(count()).toBe('?'));
+    expect(list()).toBeNull();
+    expect(panel()).not.toHaveTextContent('Nothing to merge.');
+    expect(panel()).not.toHaveTextContent('The merge takes everything');
+    expect(mergeButton('library')).toBeEnabled();
+  });
+
+  test('while the open document has unsaved changes, one more line says they are not included; a save lists the document', async () => {
+    const { save } = await openDocument('Text\n');
+    expect(panel()).not.toHaveTextContent('Your unsaved changes are not included.');
+    caretAt('Text');
+    typeText('!');
+    await vi.waitFor(() => expect(panel()).toHaveTextContent('Your unsaved changes are not included.'));
+    await save();
+    await vi.waitFor(() => expect(panel()).not.toHaveTextContent('Your unsaved changes are not included.'));
+    await vi.waitFor(() => expect(within(list()!).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['changed docs/a.md']));
+  });
 });

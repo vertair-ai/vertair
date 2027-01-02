@@ -8,7 +8,7 @@ import type { Release, ReleaseApprovalWrite } from '../platform/releases';
 import type { Feature, FeatureDetail, Features, ReshapeRequest } from '../platform/features';
 import type { BuildStart } from '../platform/buildBriefs';
 import type { PrdRequestProject } from '../platform/prdRequests';
-import type { DocumentStatus, Listing, TreeEntry } from '../platform/library';
+import type { DocumentStatus, Listing, TreeEntry, UnmergedDocument } from '../platform/library';
 import type { DocumentsByStatusList } from '../platform/documentsByStatus';
 import type { SearchAnswer } from '../platform/search';
 import type { Approval, PrdReview, ReshapeReview, WorkItem, WorkItemComment, WorkItemDetail } from '../platform/workItems';
@@ -40,7 +40,13 @@ export interface MockOptions {
    * detail, no links, no history and `choices` null, so that no change control shows unless a test gives its own lists.
    */
   details?: Record<string, Partial<Pick<WorkItemDetail, 'description' | 'comments' | 'decision' | 'commentable' | 'prdReview' | 'approval' | 'tokens' | 'updated_at' | 'storyDetail' | 'links' | 'history' | 'choices'>>>;
+  /**
+   * How many documents of each repository differ from main. The listing names them (Document UI Improvement REQ-19): a count
+   * with no `unmergedDocuments` of its repository stands for that many changed documents `git/<repo>/unmerged-<n>.md`.
+   */
   unmerged?: Record<string, number>;
+  /** The documents of each repository that differ from main; they set the repository's count and take the place of `unmerged`. */
+  unmergedDocuments?: Record<string, UnmergedDocument[]>;
   /**
    * What `GET /api/work-items/<id>/acceptance` answers (Story Acceptance REQ-07), by id; an item with none answers 404, as one that
    * is not a story does. `POST` to the same path writes a record against it (REQ-03), as below.
@@ -279,7 +285,18 @@ export function mockApi(options: MockOptions = {}) {
   const saves: { ref: string; text: string; ifMatch: string | null }[] = [];
   /** The same texts alone, for tests that read only what was written. */
   const texts: string[] = [];
-  const unmerged = { ...(options.unmerged ?? {}) };
+  /** The documents that differ from main, by repository and then by path: the listing's list, and its count. */
+  const pending: Record<string, Map<string, UnmergedDocument['change']>> = {};
+  const pendingOf = (repo: string) => (pending[repo] ??= new Map());
+  for (const [repo, n] of Object.entries(options.unmerged ?? {})) {
+    if (options.unmergedDocuments?.[repo] !== undefined) continue;
+    for (let i = 1; i <= n; i += 1) pendingOf(repo).set(`git/${repo}/unmerged-${i}.md`, 'changed');
+  }
+  for (const [repo, docs] of Object.entries(options.unmergedDocuments ?? {})) for (const d of docs) pendingOf(repo).set(d.path, d.change);
+  const unmergedDocuments = (repo: string): UnmergedDocument[] =>
+    [...(pending[repo] ?? new Map<string, UnmergedDocument['change']>()).entries()]
+      .map(([path, change]) => ({ path, change }))
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const comments: Record<string, WorkItemComment[]> = {};
   let statusSets: { id: string; status: string }[] = [];
   /** Every body of a status write that names a fact, in order, with the document's id, whatever the answer. */
@@ -342,7 +359,10 @@ export function mockApi(options: MockOptions = {}) {
 
   function listing(): Listing {
     return {
-      git: repos.map((repo) => ({ repo, tree: tree(repo), unmerged: unmerged[repo] ?? 0 })),
+      git: repos.map((repo) => {
+        const docs = unmergedDocuments(repo);
+        return { repo, tree: tree(repo), unmerged: docs.length, unmergedDocuments: docs };
+      }),
       artifacts: (options.artifacts ?? []).map((a) => ({ id: a.id, originalFilename: a.originalFilename, source: 'upload' })),
     };
   }
@@ -729,8 +749,8 @@ export function mockApi(options: MockOptions = {}) {
     }
     if (path === '/api/merge' && method === 'POST') {
       const { repo } = JSON.parse(String(req.body)) as { repo: string };
-      const had = unmerged[repo] ?? 0;
-      unmerged[repo] = 0;
+      const had = pending[repo]?.size ?? 0;
+      pending[repo]?.clear();
       return { status: 200, body: { result: had > 0 ? 'merged' : 'nothing to merge', commit: 'abc123' } };
     }
     const doc = /^\/api\/documents\/(.+)$/.exec(path);
@@ -747,7 +767,11 @@ export function mockApi(options: MockOptions = {}) {
         texts.push(text);
         f.bytes = enc.encode(text);
         f.etag = nextEtag();
-        if (ref.startsWith('git/')) unmerged[ref.split('/')[1]] = (unmerged[ref.split('/')[1]] ?? 0) + 1;
+        // A saved file that main does not know yet stays "added"; any other is "changed".
+        if (ref.startsWith('git/')) {
+          const docs = pendingOf(ref.split('/')[1]);
+          if (docs.get(ref) !== 'added') docs.set(ref, 'changed');
+        }
         return { status: 200, body: { etag: f.etag }, headers: { ETag: f.etag } };
       }
     }
@@ -777,7 +801,10 @@ export function mockApi(options: MockOptions = {}) {
       return statusSets;
     },
     factSets,
-    unmerged,
+    /** How many documents of each repository differ from main, as the listing counts them. */
+    get unmerged(): Record<string, number> {
+      return Object.fromEntries(Object.entries(pending).map(([repo, docs]) => [repo, docs.size]));
+    },
     resumes,
     acceptanceWrites,
     releaseWrites,

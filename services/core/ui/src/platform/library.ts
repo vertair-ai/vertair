@@ -28,8 +28,20 @@ export type TreeEntry =
 export interface RepoListing {
   repo: string;
   tree: TreeEntry[];
-  /** Paths whose content in the working tree differs from main (REQ-05). */
+  /** Paths whose content in the working tree differs from main (REQ-05); always the length of `unmergedDocuments`. */
   unmerged?: number;
+  /**
+   * Each of those paths, sorted by path (Document UI Improvement REQ-19): `path` is `git/<repo>/<path>`. "added" is a path
+   * that main does not have, "removed" one that the working tree does not have, and every other difference is "changed".
+   * An older Core does not send it.
+   */
+  unmergedDocuments?: UnmergedDocument[];
+}
+
+/** One document that "Merge to main" will take (Document UI Improvement REQ-19). */
+export interface UnmergedDocument {
+  path: string;
+  change: 'added' | 'changed' | 'removed';
 }
 
 export interface OtherArtifact {
