@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { ApiError, GateError, call, getJson, loginHref, onGate, postJson, setCsrfToken, type Gate } from './api';
+import { ApiError, GateError, NoAnswerError, call, getJson, loginHref, onGate, postJson, setCsrfToken, type Gate } from './api';
 
 function answer(status: number, body: unknown) {
   const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status }));
@@ -94,4 +94,34 @@ test("the assertion relay's three writes are the one exception to the library AP
     await expect(call(path, { method })).rejects.toThrow('only the library API');
   }
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+describe('a call that gets no answer', () => {
+  for (const text of ['Failed to fetch', 'NetworkError when attempting to fetch resource.', 'Load failed']) {
+    test(`a rejected fetch ("${text}") becomes a NoAnswerError with the same message and the error as its cause`, async () => {
+      const browserError = new TypeError(text);
+      vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(browserError)));
+      const error = await call('/api/documents/x', { method: 'PUT' }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(NoAnswerError);
+      expect((error as NoAnswerError).message).toBe(text);
+      expect((error as NoAnswerError).cause).toBe(browserError);
+    });
+  }
+
+  test('an AbortError goes on unchanged', async () => {
+    const abort = new DOMException('The operation was aborted.', 'AbortError');
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(abort)));
+    const error = await getJson('/api/search?q=x').catch((e: unknown) => e);
+    expect(error).toBe(abort);
+    expect(error).not.toBeInstanceOf(NoAnswerError);
+  });
+
+  test('a refusal with a status stays an ApiError', async () => {
+    answer(503, { error: 'busy' });
+    const error = await call('/api/documents/x', { method: 'PUT' }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).not.toBeInstanceOf(NoAnswerError);
+    expect((error as ApiError).status).toBe(503);
+    expect((error as ApiError).message).toBe('busy');
+  });
 });

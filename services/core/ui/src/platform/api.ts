@@ -31,6 +31,20 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A call that got no answer: `fetch` itself rejected, so it is not known whether the request reached Core. `message` is
+ * the browser's own text, which differs between browsers; `cause` is the browser's error.
+ */
+export class NoAnswerError extends Error {
+  readonly cause: unknown;
+  constructor(cause: unknown) {
+    const message = (cause as { message?: unknown } | null)?.message;
+    super(typeof message === 'string' ? message : String(cause));
+    this.name = 'NoAnswerError';
+    this.cause = cause;
+  }
+}
+
 /** Where the page sends a person to log in: the path Core's 401 names, with `next` set to `/`. */
 export function loginHref(login: string): string {
   return `${login}${login.includes('?') ? '&' : '?'}next=${encodeURIComponent('/')}`;
@@ -83,14 +97,22 @@ function admitted(method: string, path: string): boolean {
 
 /**
  * Makes one call. Resolves the response when it is 2xx, or when its status is in `pass` (the caller reads
- * that refusal itself). Rejects with GateError for a gate, and with ApiError for any other refusal.
+ * that refusal itself). Rejects with GateError for a gate, with ApiError for any other refusal, and with NoAnswerError
+ * when no answer came (an AbortError goes on unchanged).
  */
 export async function call(path: string, init: RequestInit = {}, pass: number[] = []): Promise<Response> {
   const method = (init.method ?? 'GET').toUpperCase();
   if (!admitted(method, path)) throw new Error(`The UI calls only the library API and the assertion relay's three paths, not ${method} ${path}.`);
   const headers = new Headers(init.headers);
   if (method !== 'GET' && method !== 'HEAD' && csrfToken !== '') headers.set('X-CSRFToken', csrfToken);
-  const response = await fetch(path, { ...init, method, headers, credentials: 'same-origin' });
+  let response: Response;
+  try {
+    response = await fetch(path, { ...init, method, headers, credentials: 'same-origin' });
+  } catch (e) {
+    // An abort is the caller's own doing and goes on as it is; any other rejection means no answer came.
+    if ((e as { name?: unknown } | null)?.name === 'AbortError') throw e;
+    throw new NoAnswerError(e);
+  }
   if (response.ok || pass.includes(response.status)) return response;
   const body = await bodyOf(response);
   const gate = gateOf(response.status, body);
