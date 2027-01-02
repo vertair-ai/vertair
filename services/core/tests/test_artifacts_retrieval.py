@@ -79,6 +79,10 @@ def test_record_flag_returns_identity_and_nothing_else(artifact_env):
         # Shared Library REQ-03: no project is stored on a new upload.
         'projects': [],
         'projectsHistory': [],
+        # Facts about a Document REQ-02: a new upload has neither fact.
+        'documentIdentifier': None,
+        'targetVersion': None,
+        'factHistory': [],
     }
 
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 import uuid
 
 from django.contrib.postgres.fields import ArrayField
-from django.db import models, transaction
+from django.db import IntegrityError, models, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -81,6 +81,11 @@ class DocumentType(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+# Facts about a Document REQ-02: the constraint that keeps a Document ID on one
+# record only. ``apply_metadata`` turns its refusal into ``DOCUMENT_ID_IN_USE``.
+UQ_DOCUMENT_IDENTIFIER = 'uq_artifact_document_identifier'
 
 
 class Artifact(models.Model):
@@ -150,6 +155,14 @@ class Artifact(models.Model):
     # writer. The database default (``db_default``) keeps an insert of an
     # older release, which names no such column, valid.
     projects = ArrayField(models.TextField(), default=list, blank=True, db_default=[])
+    # Facts about a Document REQ-02: the Document ID, one word of at most 100
+    # characters that no two records share (``uq_artifact_document_identifier``,
+    # which leaves the empty value out), and the target version, one line of
+    # at most 200. Both are optional and empty means unset; ``clean_fact``
+    # judges a value and ``apply_metadata`` is the only writer. The database
+    # defaults keep an insert that names neither column valid.
+    document_identifier = models.TextField(default='', blank=True, db_default='')
+    target_version = models.TextField(default='', blank=True, db_default='')
 
     class Meta:
         db_table = 'artifact'
@@ -166,6 +179,10 @@ class Artifact(models.Model):
             models.CheckConstraint(
                 check=Q(governing_prd__isnull=True) | Q(document_type__isnull=False, document_type=FEATURE_TYPE),
                 name='ck_artifact_governing_prd',
+            ),
+            models.UniqueConstraint(
+                fields=['document_identifier'], condition=~Q(document_identifier=''),
+                name=UQ_DOCUMENT_IDENTIFIER,
             ),
         ]
 
@@ -268,6 +285,39 @@ class ArtifactProjectsChange(models.Model):
 
     def __str__(self) -> str:
         return f'{self.artifact_id}: {self.previous_projects} -> {self.new_projects}'
+
+
+# Facts about a Document REQ-02: the facts ``ArtifactFactChange`` records, by
+# the names ``artifact_metadata`` and the metadata event give them.
+FACT_DOCUMENT_IDENTIFIER = 'documentIdentifier'
+FACT_TARGET_VERSION = 'targetVersion'
+FACT_NAMES = (FACT_DOCUMENT_IDENTIFIER, FACT_TARGET_VERSION)
+
+
+class ArtifactFactChange(models.Model):
+    """One change of a document's Document ID or target version: which fact,
+    who, when, and the value before and after, either of them empty (Facts
+    about a Document REQ-02), in the form of ``ArtifactGoverningPrdChange``.
+    The first setting is a change from empty, a clearing a change to empty."""
+
+    id = models.BigAutoField(primary_key=True)
+    artifact = models.ForeignKey(Artifact, on_delete=models.PROTECT, related_name='fact_changes')
+    fact = models.TextField()
+    previous_value = models.TextField(blank=True, default='')
+    new_value = models.TextField(blank=True, default='')
+    # A person's name, or an agent as ``<agentId>:<sessionId>``.
+    actor = models.TextField()
+    changed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'artifact_fact_change'
+        ordering = ['id']
+        constraints = [
+            models.CheckConstraint(check=Q(fact__in=FACT_NAMES), name='ck_artifact_fact_change_fact'),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.artifact_id}: {self.fact} {self.previous_value!r} -> {self.new_value!r}'
 
 
 class ArtifactSupersession(models.Model):
@@ -487,6 +537,87 @@ def record_projects(artifact: Artifact, *, previous, new, actor: str, changed_at
                                           new_projects=list(new or ()), actor=actor, changed_at=changed_at)
 
 
+# Facts about a Document REQ-02: the refusals of a Document ID and a target
+# version, and their limits.
+ERROR_DOCUMENT_ID_INVALID = 'DOCUMENT_ID_INVALID'
+ERROR_TARGET_VERSION_INVALID = 'TARGET_VERSION_INVALID'
+ERROR_DOCUMENT_ID_IN_USE = 'DOCUMENT_ID_IN_USE'
+DOCUMENT_ID_MAX_LENGTH = 100
+TARGET_VERSION_MAX_LENGTH = 200
+DOCUMENT_ID_INVALID = 'A Document ID is one word without spaces, at most 100 characters.'
+TARGET_VERSION_INVALID = 'A target version is one line of at most 200 characters.'
+
+
+def clean_fact(name: str, value) -> str:
+    """The value to store for the fact ``name`` (``documentIdentifier`` or
+    ``targetVersion``): ``value`` without the spaces at both ends, and the
+    empty string for ``None`` or an empty value, which clears the fact (Facts
+    about a Document REQ-02, REQ-05). A Document ID is one word of at most 100
+    characters, a target version one line of at most 200; any other value, and
+    one that is not a string, raises ``MetadataRefused`` (400)."""
+    if name == FACT_DOCUMENT_IDENTIFIER:
+        code, message, limit = ERROR_DOCUMENT_ID_INVALID, DOCUMENT_ID_INVALID, DOCUMENT_ID_MAX_LENGTH
+    elif name == FACT_TARGET_VERSION:
+        code, message, limit = ERROR_TARGET_VERSION_INVALID, TARGET_VERSION_INVALID, TARGET_VERSION_MAX_LENGTH
+    else:
+        raise ValueError(f'unknown fact {name!r}')
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise MetadataRefused(message, code=code)
+    value = value.strip()
+    if len(value) > limit:
+        raise MetadataRefused(message, code=code)
+    if name == FACT_DOCUMENT_IDENTIFIER and any(char.isspace() for char in value):
+        raise MetadataRefused(message, code=code)
+    if name == FACT_TARGET_VERSION and len(value.splitlines()) > 1:
+        raise MetadataRefused(message, code=code)
+    return value
+
+
+def _holder_of(value: str, besides) -> Artifact | None:
+    if not value:
+        return None
+    query = Artifact.objects.filter(document_identifier=value)
+    if besides is not None:
+        query = query.exclude(pk=besides)
+    return query.order_by('pk').first()
+
+
+def document_id_holder(value: str, *, besides=None) -> Artifact | None:
+    """The other record whose Document ID is ``value``, or ``None``: none when
+    ``value`` is empty, since any number of records have no Document ID.
+    ``besides`` is the id of the record asking, which is never its own
+    other."""
+    return _holder_of(value, besides)
+
+
+def _document_id_in_use(value: str, holder: Artifact | None) -> MetadataRefused:
+    """Facts about a Document REQ-02: the refusal of a used Document ID, naming
+    the document that has it: its path, or for a document outside Git its
+    original filename, when it has one."""
+    name = 'another document'
+    if holder is not None:
+        name = holder.path
+        if holder.source != SOURCE_GIT and holder.original_filename:
+            name = holder.original_filename
+    return MetadataRefused(f'The Document ID {value} is already used by {name}.', code=ERROR_DOCUMENT_ID_IN_USE,
+                           http_status=409)
+
+
+def _violates_document_identifier(err: IntegrityError) -> bool:
+    diag = getattr(err.__cause__, 'diag', None)
+    constraint = getattr(diag, 'constraint_name', None)
+    return constraint == UQ_DOCUMENT_IDENTIFIER or (constraint is None and UQ_DOCUMENT_IDENTIFIER in str(err))
+
+
+def record_fact(artifact: Artifact, *, fact: str, previous: str, new: str, actor: str, changed_at) -> None:
+    """One history row for a change of a Document ID or a target version
+    (Facts about a Document REQ-02), in the caller's transaction."""
+    ArtifactFactChange.objects.create(artifact=artifact, fact=fact, previous_value=previous or '',
+                                      new_value=new or '', actor=actor, changed_at=changed_at)
+
+
 # Shared Library REQ-03 and REQ-05: the refusals of a change of the projects.
 ERROR_PROJECTS_NOT_ALLOWED = 'PROJECTS_NOT_ALLOWED'
 ERROR_PROJECT_REQUIRED = 'PROJECT_REQUIRED'
@@ -664,10 +795,11 @@ def start_as_draft(artifact: Artifact, *, actor: str, changed_at=None) -> bool:
 
 def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, document_type=UNSET, status=UNSET,
                    supersedes=(), agent_id: str | None = None, task_id=None, basis=None,
-                   governing_prd=UNSET, projects=UNSET) -> bool:
+                   governing_prd=UNSET, projects=UNSET, document_identifier=UNSET, target_version=UNSET) -> bool:
     """Core's metadata write — the one path that sets a document's type,
-    status, supersession links, governing PRD and stored projects (REQ-04,
-    REQ-05, REQ-08; Governing PRD Link REQ-05; Shared Library REQ-03). A
+    status, supersession links, governing PRD, stored projects, Document ID
+    and target version (REQ-04, REQ-05, REQ-08; Governing PRD Link REQ-05;
+    Shared Library REQ-03; Facts about a Document REQ-02, REQ-05). A
     record's creation is the one other place that sets a type or a governing
     PRD. Both the
     authenticated HTTP call (``views.set_metadata``) and the admin's type
@@ -685,7 +817,9 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
     ``status`` is one of the six values; ``supersedes`` is artifact ids this
     artifact supersedes; ``governing_prd`` is the id of the PRD this
     specification belongs to; ``projects`` is a list of different project
-    names. An argument left at ``UNSET`` is not touched. The
+    names; ``document_identifier`` and ``target_version`` are the two facts,
+    a string or ``None``, an empty value clearing the fact. An argument left
+    at ``UNSET`` is not touched. The
     whole call is one transaction: it either commits every change with its
     history and its announcement, or raises ``MetadataRefused`` and writes
     nothing.
@@ -724,6 +858,14 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
       the former one on each of its specifications; a document that stops
       being a PRD or a specification loses its stored projects. Each
       changed record has a history row and its own event.
+    - The Document ID and the target version (Facts about a Document
+      REQ-02) are judged by ``clean_fact`` (400 ``DOCUMENT_ID_INVALID``,
+      ``TARGET_VERSION_INVALID``). A Document ID another record holds is
+      refused 409 ``DOCUMENT_ID_IN_USE``, naming that record, also when two
+      calls pass the check together and the database refuses the second
+      (``uq_artifact_document_identifier``). Each change has a row in the
+      fact history and is named in ``changed`` (``documentIdentifier``,
+      ``targetVersion``). A retype keeps both.
     - ``updated_at`` is never touched.
 
     Returns whether anything changed (an unchanged call announces nothing).
@@ -742,6 +884,11 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
         projects = list(projects)
         if len(set(projects)) != len(projects):
             raise MetadataRefused('the names of the projects must be different')
+    facts = {}
+    if document_identifier is not UNSET:
+        facts[FACT_DOCUMENT_IDENTIFIER] = clean_fact(FACT_DOCUMENT_IDENTIFIER, document_identifier)
+    if target_version is not UNSET:
+        facts[FACT_TARGET_VERSION] = clean_fact(FACT_TARGET_VERSION, target_version)
 
     def with_specifications(record: Artifact) -> bool:
         # The specifications of a PRD are judged when its projects or its
@@ -822,10 +969,32 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
             record_projects(artifact, previous=artifact.projects, new=new_projects, actor=actor, changed_at=now)
             artifact.projects = new_projects
             changed.append('projects')
+        # Facts about a Document REQ-02: the Document ID and the target version.
+        new_identifier = facts.get(FACT_DOCUMENT_IDENTIFIER, artifact.document_identifier)
+        if new_identifier != artifact.document_identifier:
+            holder = document_id_holder(new_identifier, besides=artifact.pk)
+            if holder is not None:
+                raise _document_id_in_use(new_identifier, holder)
+        for fact, column in ((FACT_DOCUMENT_IDENTIFIER, 'document_identifier'),
+                             (FACT_TARGET_VERSION, 'target_version')):
+            if fact in facts and facts[fact] != getattr(artifact, column):
+                record_fact(artifact, fact=fact, previous=getattr(artifact, column), new=facts[fact], actor=actor,
+                            changed_at=now)
+                setattr(artifact, column, facts[fact])
+                changed.append(fact)
 
         if changed:
-            # Only the metadata columns: never ``updated_at``.
-            artifact.save(update_fields=['document_type', 'status', 'governing_prd', 'projects'])
+            # Only the metadata columns: never ``updated_at``. Two calls can
+            # pass the check of the Document ID together; the database
+            # refuses the second, and the savepoint keeps that refusal ours.
+            try:
+                with transaction.atomic():
+                    artifact.save(update_fields=['document_type', 'status', 'governing_prd', 'projects',
+                                                 'document_identifier', 'target_version'])
+            except IntegrityError as err:
+                if not _violates_document_identifier(err):
+                    raise
+                raise _document_id_in_use(new_identifier, _holder_of(new_identifier, artifact.pk)) from err
         # Shared Library REQ-03: the specifications of a PRD that becomes
         # shared, each with its history row and its own event.
         for spec, new_projects in project_writes.items():
