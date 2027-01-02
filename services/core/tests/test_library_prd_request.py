@@ -530,14 +530,15 @@ def test_req06_a_project_not_connected_to_the_folders_repository_answers_400_and
     the project of that name is connected to it."""
     gitrepo.Repo(PROJECT).create()
     import_into(library, PROJECT, {'README.md': b'# Strategy\n'})
+    session = manager()
     before = counts()
-    message = refused(ask(manager(), several(PROJECT, HELLO_WORLD, folder=f'{PROJECT}/strategy/billing')),
+    message = refused(ask(session, several(PROJECT, HELLO_WORLD, folder=f'{PROJECT}/strategy/billing')),
                       400, 'PROJECT_NOT_CONNECTED')
     assert message == f'The project {HELLO_WORLD} is not connected to the library repository {PROJECT}.'
-    message = refused(ask(manager(), several(HELLO_WORLD, PROJECT, folder=f'{PROJECT}/strategy/billing')),
+    message = refused(ask(session, several(HELLO_WORLD, PROJECT, folder=f'{PROJECT}/strategy/billing')),
                       400, 'PROJECT_NOT_CONNECTED')
     assert HELLO_WORLD in message
-    refused(ask(manager(), several(PROJECT, HELLO_WORLD)), 400, 'PROJECT_NOT_CONNECTED')
+    refused(ask(session, several(PROJECT, HELLO_WORLD)), 400, 'PROJECT_NOT_CONNECTED')
     assert counts() == before
 
 
