@@ -19,7 +19,7 @@ import { LibraryTray, type TrayClose } from '../components/LibraryTray';
 import { MergePanel, type RepoMergeState } from '../components/MergePanel';
 import { DocumentsByStatus } from '../components/DocumentsByStatus';
 import { useDocumentsByStatus } from '../platform/documentsByStatus';
-import { listThreads, threadKey } from '../components/threads';
+import { listThreads, openThreadsByMarker, stepThreadKey, threadKey } from '../components/threads';
 import { isCommentableAt, selectionRange, type ThreadTarget } from '../components/newThread';
 import { parseCommentMarkers, appendToThread, deleteThread, editThreadMessage, normalizeAnchor, setThreadStatus } from '../comment-threads';
 import { RawSwitch } from '../components/RawSwitch';
@@ -879,6 +879,23 @@ export function DocumentView({
     [revealThread],
   );
 
+  // Previous and Next go through the open comments in the order of their markers (REQ-14). The shown key is a ref too, so
+  // two presses before a render step twice.
+  const openOrder = useMemo(() => (meta === null ? [] : openThreadsByMarker(text)), [meta, text]);
+  const openAt = selectedKey === null ? -1 : openOrder.findIndex((t) => t.key === selectedKey);
+  const openPlace = { total: openOrder.length, index: openAt >= 0 ? openAt : null };
+  const shownKey = useRef(selectedKey);
+  shownKey.current = selectedKey;
+  const stepThread = useCallback(
+    (direction: 'next' | 'previous') => {
+      const next = stepThreadKey(textRef.current, shownKey.current, direction);
+      if (next === null) return;
+      shownKey.current = next;
+      openThread(next);
+    },
+    [openThread],
+  );
+
   const undo = useCallback(() => editor.current?.undo(), []);
   const redo = useCallback(() => editor.current?.redo(), []);
   const clipboardOp = (op: 'cut' | 'copy' | 'paste') => () => {
@@ -1085,6 +1102,8 @@ export function DocumentView({
       </div>
       {commentsOpen && meta !== null && (
         <CommentsSidebar
+          // Mounted afresh for each document, so replies being written stay with their own document.
+          key={activeId ?? ''}
           threads={threads}
           selectedKey={selectedKey}
           onOpen={(key) => {
@@ -1102,6 +1121,8 @@ export function DocumentView({
           onSetStatus={setThread}
           onEdit={edit}
           onDelete={remove}
+          place={openPlace}
+          onStep={stepThread}
         />
       )}
       {menu !== null && (
