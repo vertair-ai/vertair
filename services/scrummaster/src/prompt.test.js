@@ -18,7 +18,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { buildTaskPrompt, buildUnblockPrompt, buildRetryPrompt, withLastSessionSection } = require('./prompt');
+const { buildTaskPrompt, buildUnblockPrompt, buildRetryPrompt, withLastSessionSection, withFailedSessionSection } = require('./prompt');
 
 const AGENT = { displayName: 'Backend Agent', instructionPaths: ['/agent-docs/modules/core/instructions/backend-agent.md'] };
 const TASK = { id: 'task-1', contextId: 'ctx-1' };
@@ -340,6 +340,42 @@ test('Delivery Monitoring REQ-04: the section a re-prompt adds follows the whole
     /If the work is finished, do not do it again\. Report it now/, /If it is not finished, finish it, and then report it/, /report `input-required`/]) {
     assert.match(section, words);
   }
+});
+
+// Session Recovery REQ-07: the section, word for word, with <cause> replaced
+// by the phrase of the table.
+const FAILED_SESSION_SECTION = (phrase) => `## YOUR LAST SESSION FAILED
+
+Your last session on this task failed: ${phrase}. This session is the one new attempt that the task gets.
+
+You work in the same working tree as that session. Every commit it made, and every uncommitted change to a file that git does not ignore, is still there. Files that git ignores, such as installed dependencies, are gone. Do not assume that its commits were pushed, or that no pull request exists.
+
+1. Before you write anything, look at your branch, its commits that are not pushed, its uncommitted changes and any open pull request for this task.
+2. Continue that work. If a pull request is open, use it. Never open a second one.
+3. Commit and push after each finished part, so that a person can reach the work if this session ends too.
+4. If the work cannot be finished in one session, report \`input-required\`.
+`;
+
+test('Session Recovery REQ-07: the section a new attempt adds follows the whole prompt, in the re-prompt section\'s place, and names the cause', () => {
+  const prompt = buildTaskPrompt(baseIssue(), AGENT, { task: TASK, message: MESSAGE });
+  assert.equal(withFailedSessionSection(prompt, 'timeout'),
+    `${prompt.trimEnd()}\n\n${FAILED_SESSION_SECTION('it reached the time limit of one session')}`);
+  assert.equal(withFailedSessionSection(prompt, 'process'),
+    `${prompt.trimEnd()}\n\n${FAILED_SESSION_SECTION('its process ended with an error or was killed')}`);
+  // The same place as withLastSessionSection: the one section after the trimmed prompt.
+  const lastHead = withLastSessionSection(prompt).indexOf('## YOUR LAST SESSION DID NOT REPORT');
+  assert.equal(withFailedSessionSection(prompt, 'timeout').indexOf('## YOUR LAST SESSION FAILED'), lastHead);
+});
+
+test('Session Recovery REQ-07: the new attempt\'s section has no re-prompt section and no reason code', () => {
+  const prompt = buildTaskPrompt(baseIssue(), AGENT, { task: TASK, message: MESSAGE });
+  for (const cause of ['timeout', 'process']) {
+    const again = withFailedSessionSection(prompt, cause);
+    assert.ok(!again.includes('## YOUR LAST SESSION DID NOT REPORT'), cause);
+    const section = again.slice(prompt.trimEnd().length);
+    assert.doesNotMatch(section, /exit_code|limit_unrecognised|\btimeout\b|Reason:|Diagnostic:/, cause);
+  }
+  assert.throws(() => withFailedSessionSection(prompt, 'exit_code_137'), /unknown cause/);
 });
 
 test('pipeline_failure retry prompt carries the failing stage and the log tail', () => {

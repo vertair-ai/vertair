@@ -1,5 +1,7 @@
 'use strict';
 
+const { causePhrase } = require('./recoveryTexts');
+
 // Build the Claude Code prompt for a task_assigned-equivalent A2A dispatch.
 // issue: result of dispatchConsumer.js's issueLikeFromCanonical()
 // agent: result of registry.getAgent()
@@ -429,6 +431,28 @@ function withLastSessionSection(prompt) {
   ].join('\n');
 }
 
+// The last section of a failed session's new attempt (Session Recovery
+// REQ-07), in the place where withLastSessionSection puts its own. It names
+// the cause by its fixed phrase only: no reason code, no diagnostic, and never
+// the re-prompt's `## YOUR LAST SESSION DID NOT REPORT`.
+function withFailedSessionSection(prompt, cause) {
+  return [
+    prompt.trimEnd(),
+    '',
+    '## YOUR LAST SESSION FAILED',
+    '',
+    `Your last session on this task failed: ${causePhrase(cause)}. This session is the one new attempt that the task gets.`,
+    '',
+    'You work in the same working tree as that session. Every commit it made, and every uncommitted change to a file that git does not ignore, is still there. Files that git ignores, such as installed dependencies, are gone. Do not assume that its commits were pushed, or that no pull request exists.',
+    '',
+    '1. Before you write anything, look at your branch, its commits that are not pushed, its uncommitted changes and any open pull request for this task.',
+    '2. Continue that work. If a pull request is open, use it. Never open a second one.',
+    '3. Commit and push after each finished part, so that a person can reach the work if this session ends too.',
+    '4. If the work cannot be finished in one session, report `input-required`.',
+    '',
+  ].join('\n');
+}
+
 // The leading `## DISPATCH` block, on every dispatch (Agent Definitions §4,
 // REQ-09): the resolved terms the subscriber's launch applies. It is the
 // prompt's very first line, before anything taken from a work item, and it
@@ -709,7 +733,7 @@ function buildRetrievedSection(retrieved) {
 }
 
 module.exports = {
-  buildTaskPrompt, buildUnblockPrompt, buildResumedPrompt, buildRetryPrompt, withLastSessionSection, buildRetrievedSection,
+  buildTaskPrompt, buildUnblockPrompt, buildResumedPrompt, buildRetryPrompt, withLastSessionSection, withFailedSessionSection, buildRetrievedSection,
   buildDecisionsSection,
   fencedBlock, neutralise, oneLine, reworkKeyOf,
 };
