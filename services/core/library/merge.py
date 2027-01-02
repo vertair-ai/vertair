@@ -30,6 +30,11 @@ One merge, under ``gitrepo.git_lock``:
    of an added PRD or Feature Specification; its five refusals are
    ``_document_projects``'s (Shared Library REQ-04). A specification whose
    PRD this merge adds is judged by the projects the call gives that PRD.
+   ``documentIdentifiers`` and ``targetVersions`` give an added file its
+   Document ID and its target version (Facts about a Document REQ-05): a
+   bad value is refused with 400, a path the merge does not add with 400,
+   and a Document ID named for two paths, or held by the record of another
+   path, with 409 ``DOCUMENT_ID_IN_USE``.
 4. **Commit.** One commit on ``main`` with the merged tree and ``main`` as
    its only parent (a squash), the actor in its ``Actor:`` trailer;
    ``main``'s checkout fast-forwards to it.
@@ -44,7 +49,12 @@ One merge, under ``gitrepo.git_lock``:
    changed registered document is announced with the commit. Each new
    specification's project is judged again under the PRDs' locks (Shared
    Library REQ-04): when it no longer fits, the specification is registered
-   without a project and named in ``failed``. If that
+   without a project and named in ``failed``. A new record takes the call's
+   Document ID and target version through ``apply_metadata``, with the
+   merge's actor; when that refuses (a Document ID taken in between), the
+   record stays without them and is named in ``failed``. A record that
+   existed already keeps its facts, and is named in ``failed`` when the call
+   gave it one. If that
    transaction fails the merge stands, the response says ``coreNotified``
    ``no``, and the next reconcile pass makes the announcements (REQ-19).
 7. **Automatic collaboration** (Automatic Collaboration REQ-01), still under
@@ -64,8 +74,10 @@ import uuid
 from django.db import transaction
 from django.db.models import Q
 
-from artifacts.models import (FEATURE_TYPE, PRD_NO_RECORD, PRD_ONLY_FOR_FEATURE, PRD_REQUIRED, PRD_TYPE, PRD_WRONG_TYPE,
-                              Artifact, DocumentType, MetadataRefused, lock_records, require_prd)
+from artifacts.models import (ERROR_DOCUMENT_ID_IN_USE, FACT_DOCUMENT_IDENTIFIER, FACT_TARGET_VERSION, FEATURE_TYPE,
+                              PRD_NO_RECORD, PRD_ONLY_FOR_FEATURE, PRD_REQUIRED, PRD_TYPE, PRD_WRONG_TYPE, Artifact,
+                              DocumentType, MetadataRefused, _document_id_in_use, apply_metadata, clean_fact,
+                              document_id_holder, lock_records, require_prd)
 
 from . import announce, collaboration, document_projects as projects_of, gitrepo
 
@@ -108,6 +120,17 @@ KEPT_RECORD_AND_PROJECTS = ('the document already had a record: the type, the go
 # Shared Library REQ-04: the reasons ``_document_projects`` refuses a merge.
 PROJECTS_ONLY_FOR_NEW = f'only a new {PRD_TYPE} or a new {FEATURE_TYPE} of this merge has projects in documentProjects'
 ONE_PROJECT_ONLY = f'a {FEATURE_TYPE} belongs to one project'
+
+# Facts about a Document REQ-05: an added path whose record existed already
+# keeps its facts, as it keeps its type; the call's values are not applied.
+KEPT_FACTS = 'the record existed already, so its facts were not changed'
+
+# Facts about a Document REQ-05: the new record is registered, but
+# ``apply_metadata`` refused its facts (a Document ID taken in between).
+FACTS_NOT_SET = 'registered without its Document ID and target version: {reason}. Set them with the metadata call'
+
+# The call's keys for the two facts, by the fact's name.
+FACT_KEYS = {FACT_DOCUMENT_IDENTIFIER: 'documentIdentifiers', FACT_TARGET_VERSION: 'targetVersions'}
 
 REGULAR_FILE_MODES = ('100644', '100755')
 
@@ -175,13 +198,18 @@ def _unregistrable(repo: gitrepo.Repo, relative: str) -> str | None:
 
 def _notify_core(repo: gitrepo.Repo, *, commit: str, actor: str, added: list[str], changed: list[str],
                  document_types: dict[str, str], prds: dict[str, uuid.UUID | str],
-                 document_projects: dict[str, list[str]] | None = None) -> dict:
+                 document_projects: dict[str, list[str]] | None = None,
+                 document_identifiers: dict[str, str] | None = None,
+                 target_versions: dict[str, str] | None = None) -> dict:
     """REQ-17's registration and REQ-18's announcement, in one transaction.
     Never raises: a failure is ``coreNotified`` ``no``. ``prds`` is what
     ``_governing_prds`` returned: each added specification's PRD, by id, or by
     path when this merge registers it. ``document_projects`` is the call's
-    ``documentProjects``, which ``_document_projects`` has checked."""
+    ``documentProjects``, which ``_document_projects`` has checked.
+    ``document_identifiers`` and ``target_versions`` are what
+    ``validate_facts`` returned, which ``_facts`` has checked."""
     document_projects = document_projects or {}
+    document_identifiers, target_versions = document_identifiers or {}, target_versions or {}
     registered, announced, failed = [], [], []
     try:
         with transaction.atomic():
@@ -210,6 +238,10 @@ def _notify_core(repo: gitrepo.Repo, *, commit: str, actor: str, added: list[str
                         reason = (KEPT_RECORD_AND_PROJECTS if kept_link and kept_projects
                                   else KEPT_RECORD if kept_link else KEPT_PROJECTS)
                         failed.append({'path': relative, 'reason': reason})
+                    # Facts about a Document REQ-05: an existing record keeps
+                    # its facts, as it keeps its type.
+                    if relative in document_identifiers or relative in target_versions:
+                        failed.append({'path': relative, 'reason': KEPT_FACTS})
                     announce.announce_change(record, commit=commit)
                     announced.append({'path': relative, 'id': str(record.id)})
                     continue
@@ -236,6 +268,21 @@ def _notify_core(repo: gitrepo.Repo, *, commit: str, actor: str, added: list[str
                                                       projects=projects)
                 if document_type == PRD_TYPE:
                     new_prds[relative] = artifact
+                facts = {}
+                if relative in document_identifiers:
+                    facts['document_identifier'] = document_identifiers[relative]
+                if relative in target_versions:
+                    facts['target_version'] = target_versions[relative]
+                if facts:
+                    # The one function that writes a document's facts, with
+                    # their history and their event (REQ-05). A Document ID
+                    # taken since ``_facts`` is its refusal; the savepoint
+                    # keeps the record and the rest of the merge's writes.
+                    try:
+                        with transaction.atomic():
+                            apply_metadata(artifact.pk, actor=actor, **facts)
+                    except MetadataRefused as err:
+                        failed.append({'path': relative, 'reason': FACTS_NOT_SET.format(reason=err)})
                 registered.append({'path': relative, 'id': str(artifact.id)})
             for relative in changed:
                 record = existing.get(repo.record_path(relative))
@@ -345,6 +392,68 @@ def _document_projects(repo: gitrepo.Repo, *, added: list[str], document_types: 
                                  f'{", ".join(names)}' for names in missing.values()})), missing)
 
 
+def validate_facts(document_identifiers, target_versions) -> tuple[dict[str, str], dict[str, str]]:
+    """``({path: Document ID}, {path: target version})``, each value as
+    ``clean_fact`` stores it (Facts about a Document REQ-05). An empty value
+    is dropped: a new record has no facts to clear. A bad value is refused
+    with ``clean_fact``'s status and code, and every path that has one. What
+    each path names is checked against the merge (``_facts``)."""
+    maps = []
+    for fact, given in ((FACT_DOCUMENT_IDENTIFIER, document_identifiers), (FACT_TARGET_VERSION, target_versions)):
+        if given is None:
+            maps.append({})
+            continue
+        key = FACT_KEYS[fact]
+        if not isinstance(given, dict) or not all(isinstance(path, str) for path in given):
+            raise MergeRefused(400, {'error': f'{key} must map a path to a text'})
+        cleaned, refused, bad = {}, None, []
+        for path, value in given.items():
+            try:
+                value = clean_fact(fact, value)
+            except MetadataRefused as err:
+                refused = refused or err
+                bad.append(path)
+                continue
+            if value:
+                cleaned[path] = value
+        if refused is not None:
+            raise MergeRefused(refused.http_status, {'error': refused.code, 'message': str(refused),
+                                                     'paths': sorted(bad)})
+        maps.append(cleaned)
+    return maps[0], maps[1]
+
+
+def _facts(repo: gitrepo.Repo, *, added: list[str], document_identifiers: dict[str, str],
+           target_versions: dict[str, str]) -> None:
+    """Facts about a Document REQ-05's refusals, decided before anything is
+    committed: a path the merge does not add (400), one Document ID for two
+    paths, and a Document ID that the record of another path holds (409)."""
+    for fact, given in ((FACT_DOCUMENT_IDENTIFIER, document_identifiers), (FACT_TARGET_VERSION, target_versions)):
+        strays = sorted(set(given) - set(added))
+        if strays:
+            raise MergeRefused(400, {'error': f'{FACT_KEYS[fact]} names files this merge does not add',
+                                     'paths': strays})
+    if not document_identifiers:
+        return
+
+    def in_use(message: str, paths) -> MergeRefused:
+        return MergeRefused(409, {'error': ERROR_DOCUMENT_ID_IN_USE, 'message': message, 'paths': sorted(paths)})
+
+    by_value: dict[str, list[str]] = {}
+    for path, value in document_identifiers.items():
+        by_value.setdefault(value, []).append(path)
+    for value, paths in sorted(by_value.items()):
+        if len(paths) > 1:
+            paths = sorted(paths)
+            raise in_use(f'The Document ID {value} is already used by {paths[0]}.', paths)
+    existing = announce.records_by_path(repo.record_path(path) for path in document_identifiers)
+    for path, value in sorted(document_identifiers.items()):
+        own = existing.get(repo.record_path(path))
+        holder = document_id_holder(value, besides=own.pk if own is not None else None)
+        if holder is not None:
+            raise in_use(str(_document_id_in_use(value, holder)), [path])
+
+
 def validate_document_types(document_types) -> dict[str, str]:
     """``{path: type}``; every type one of Core's valid types (REQ-17)."""
     if document_types is None:
@@ -414,12 +523,16 @@ def _governing_prds(repo: gitrepo.Repo, *, added: list[str], document_types: dic
 
 def merge(repo: gitrepo.Repo, *, actor: str, document_types: dict[str, str],
           governing_prds: dict[str, str] | None = None, on_behalf_of: str | None = None,
-          document_projects: dict[str, list[str]] | None = None) -> dict:
+          document_projects: dict[str, list[str]] | None = None,
+          document_identifiers: dict[str, str] | None = None, target_versions: dict[str, str] | None = None) -> dict:
     """Squash-merge the working tree into ``main``. Returns the response
     body; raises ``MergeRefused`` when nothing was committed for a reason
     the caller answers. ``on_behalf_of``, given only for a chat session's
     merge, is the person both commits name in an ``On-behalf-of:`` trailer
-    (Chat Panel REQ-05)."""
+    (Chat Panel REQ-05). ``document_identifiers`` and ``target_versions``
+    are the call's ``documentIdentifiers`` and ``targetVersions``, judged
+    again by ``validate_facts`` (Facts about a Document REQ-05)."""
+    document_identifiers, target_versions = validate_facts(document_identifiers, target_versions)
     with gitrepo.git_lock():
         if not repo.exists() or not repo.has_work_tree():
             raise MergeRefused(404, {'error': f'no library repository {repo.name!r} with a working tree'})
@@ -459,6 +572,8 @@ def merge(repo: gitrepo.Repo, *, actor: str, document_types: dict[str, str],
                                        governing_prds=governing_prds or {})
                 _document_projects(repo, added=added, document_types=document_types, prds=prds,
                                    document_projects=document_projects or {})
+                _facts(repo, added=added, document_identifiers=document_identifiers,
+                       target_versions=target_versions)
         except BaseException:
             # The index goes back to work's commit; the files are untouched.
             with contextlib.suppress(gitrepo.WorkTreeRefused):
@@ -475,6 +590,7 @@ def merge(repo: gitrepo.Repo, *, actor: str, document_types: dict[str, str],
         work_equals_main = _catch_up(repo, work_before=work_before, snapshot=snapshot, target=commit)
         body = {'result': 'merged', 'commit': commit, 'actor': actor, 'workEqualsMain': work_equals_main}
         body.update(_notify_core(repo, commit=commit, actor=actor, added=added, changed=changed,
-                                 document_types=document_types, prds=prds, document_projects=document_projects))
+                                 document_types=document_types, prds=prds, document_projects=document_projects,
+                                 document_identifiers=document_identifiers, target_versions=target_versions))
         collaboration.after_merge(repo, commit=commit, added=added, changed=changed)
         return body
