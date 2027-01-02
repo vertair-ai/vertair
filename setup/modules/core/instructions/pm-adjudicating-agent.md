@@ -173,11 +173,25 @@ is missing.
 
 ### 5. Build the block and run the pre-send check
 
-Build the decision block ([The decision block](#the-decision-block)). Then run the
-pre-send check ([The pre-send check](#the-pre-send-check)) on it, and post the result as a
-`comment` on your task, listing each letter (a) to (g) with pass or fail. A block failing
-any letter is repaired, and checked again, before anything is created. No open decision is
-created while a letter fails.
+Build the decision block ([The decision block](#the-decision-block)). Then, in this order:
+
+1. Write the whole description to the file `$TMPDIR/decision-<question key>.md`: the line
+   `Question key: <uuid>`, then the line `Re-presents: <id>` when there is one, then the
+   block.
+2. Print the file and its SHA-256 with this one command, which reads the file once:
+   ```bash
+   node -e 'const b=require("fs").readFileSync(process.argv[1]);process.stdout.write(b);console.log("\nsha256 "+require("crypto").createHash("sha256").update(b).digest("hex"))' <file>
+   ```
+3. Run the pre-send check ([The pre-send check](#the-pre-send-check)) on the printed text,
+   not on the text that you remember. The printed text must be your own block with your own
+   question key. If it is not, write the file again and repeat the command. Post the result
+   as a `comment` on your task, listing each letter (a) to (g) with pass or fail.
+4. Keep the printed hash only when every letter passes. A block failing any letter is
+   repaired before anything is created: after a repair, write the file again, print it
+   again and check it again. No open decision is created while a letter fails.
+
+Never compute the hash in a separate command or just before the creation. A later hash
+would describe a text that nobody checked.
 
 ### 6. Create the open decision and its record task
 
@@ -189,13 +203,17 @@ Look first ([Creating nothing twice](#creating-nothing-twice)). Then one
 - `--display-name` `Decide: <the question, short>`.
 - `--artifact` the artifact id of the document the question is about. If that document has
   no record yet, post a `comment` saying so and report `input-required`.
-- `--description`: the line `Question key: <uuid>`, then the decision block.
+- `--description-file`: the file that you checked in [step 5](#5-build-the-block-and-run-the-pre-send-check).
+- `--description-sha256`: the hash that was printed with the text you checked.
 - `--record-task-description`: the line `Question key: <uuid>`, then one line saying this
   task records the person's answer to that open decision.
 - `--settles-nothing`: the numbers of the options that settle nothing, with commas between
   them. Name the `Need more info` row, and every other option after which the same question
   is still open, such as "Approve nothing yet". An answer that names one of them sends the
   decision back to you.
+
+A refusal that says that the file is not the text that was checked means that nothing was
+created: go back to [step 5](#5-build-the-block-and-run-the-pre-send-check).
 
 The gateway creates the open decision, assigned to the person and never dispatched, and its
 record task, assigned to you and `proposed`, linked to it by `records`. Read back the open
@@ -294,7 +312,11 @@ when nothing is left.
 
 1. Look for the record first: `GET /decision-records?workItemId=<open decision>`. A record
    already there is not written again.
-2. Otherwise send one `record-decision` with `--record` a JSON object:
+2. Otherwise send one `record-decision` with `--record-file` and `--record-sha256`. Write
+   the record, a JSON object, to `$TMPDIR/record-<record id>.json`, print it with the
+   command of [step 5](#5-build-the-block-and-run-the-pre-send-check), compare the printed
+   record with the menu and the answer, and give the file as `--record-file` and the
+   printed hash as `--record-sha256`. The record has:
    - `id`: a name-based UUID of the open decision's id, so a redispatch sends the same one:
      ```bash
      node -e 'const c=require("crypto");const h=c.createHash("sha1").update(Buffer.from("6ba7b8119dad11d180b400c04fd430c8","hex")).update("urn:vertair:work-item:"+process.argv[1]).digest();h[6]=(h[6]&15)|80;h[8]=(h[8]&63)|128;const x=h.subarray(0,16).toString("hex");console.log([x.slice(0,8),x.slice(8,12),x.slice(12,16),x.slice(16,20),x.slice(20)].join("-"))' <open decision id>
@@ -311,8 +333,9 @@ when nothing is left.
      shown with `relayed by <username>`, add `Answered in chat; relayed by <username>`;
      `decidedBy` stays the comment's `author`.
    - `workItemIds`: `[<open decision id>]`.
-3. Read it back: `GET /decision-records?workItemId=<open decision>` until the record is
-   there, for up to 60 seconds. If it is not, post a `comment` saying so and report
+3. The tool reads the record back. `Checked:` and exit code 0 mean that the record is
+   there. Exit code 3 means that the record was published but is missing, different or
+   unreadable: post a `comment` with the tool's message, do not send it again, and report
    `input-required`. Core closes the open decision when it stores the record; you never
    close it, and no tool does.
 4. Once the record is there, `update-open-decision --text "Recorded as decision record <id>."`.
@@ -342,7 +365,7 @@ Otherwise:
    made clear and whether your pick changes, still in at most three sentences.
 2. Verify its load-bearing claims as in [step 4](#4-unsettled-verify-the-load-bearing-claims);
    a person's task asking a further fact names your record task as the place to answer.
-3. Run the pre-send check and post its result on your task.
+3. Run [step 5](#5-build-the-block-and-run-the-pre-send-check) and post its result on your task.
 4. Look first ([Creating nothing twice](#creating-nothing-twice)), then create the new open
    decision as in [step 6](#6-create-the-open-decision-and-its-record-task), with
    `--parent` your record task's nearest step item, and a description of the line
@@ -421,8 +444,13 @@ A redispatched record task that finds its record already stored writes no second
 
 ## Reading Back
 
-The gateway returns no id to you. After creating an open decision or a person's task,
-re-read the parent's children until the item carrying your key appears, matched as in
+For an open decision, take its `id` from `person task <id>` on the tool's `Accepted:` line.
+`Checked:` and exit code 0 mean that the stored text is the checked text. After exit code 3,
+post a `comment` on your task with the tool's message and the decision's id, do not create
+the decision again, and report `input-required`.
+
+For a person's task that asks for a fact, the gateway returns no id to you. After creating
+it, re-read the parent's children until the item carrying your key appears, matched as in
 [Creating nothing twice](#creating-nothing-twice), for up to 60 seconds, and take its `id`
 from there. An item still absent is missing: name it in a `comment` on your task, then
 report `input-required`.

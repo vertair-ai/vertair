@@ -6,10 +6,14 @@
 // REQ-07), and marks and sends back an answer that settles nothing (Decision
 // Status REQ-02, REQ-04). The Drafting Agent also merges features (Reshape Features REQ-04,
 // REQ-13). A test reads the section the agent follows for that step, so
-// a rule in the wrong place fails.
+// a rule in the wrong place fails. BF-136: the Adjudicating Agent checks the
+// printed text of a decision or a record and gives that file with its hash.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -277,4 +281,66 @@ test('adjudicating: without a version item, the requester is the first actor of 
   assert.match(step, /take the `actor` of the first `history` row of the topmost step item instead: the highest item on that walk whose `type` starts with `urn:vertair:ontology:`/);
   assert.match(step, /That actor is the requester/);
   assert.match(step, /create no open decision, and report `input-required`/);
+});
+
+// The one command of step 5, as the file states it, with its <file> placeholder.
+function checkCommand() {
+  const text = fs.readFileSync(path.join(dir, ADJUDICATING), 'utf8');
+  const step = text.slice(text.indexOf('### 5. Build the block and run the pre-send check'), text.indexOf('### 6. Create the open decision'));
+  const found = step.match(/```bash\n\s*(node -e '[^\n]*' <file>)\n\s*```/);
+  assert.ok(found, 'step 5 has the command in a bash block');
+  return found[1];
+}
+
+test('adjudicating: step 5 prints the file with its hash in one command, before the pre-send check (BF-136)', () => {
+  const step = part(ADJUDICATING, '### 5. Build the block and run the pre-send check', '### 6. Create the open decision');
+  const [write, command, check] = ['Write the whole description to the file `$TMPDIR/decision-<question key>.md`', checkCommand(), 'Run the pre-send check'].map(s => step.indexOf(s));
+  assert.ok(write !== -1 && write < command && command < check, 'the file is written, then printed with its hash, then checked');
+  assert.match(step, /on the printed text, not on the text that you remember/);
+  assert.match(step, /Keep the printed hash only when every letter passes/);
+  assert.match(step, /Never compute the hash in a separate command or just before the creation/);
+});
+
+test('adjudicating: step 6 gives the checked file and its hash, not the text (BF-136)', () => {
+  const step = part(ADJUDICATING, '### 6. Create the open decision and its record task', '## The Decision Block');
+  assert.match(step, /- `--description-file`: the file that you checked/);
+  assert.match(step, /- `--description-sha256`: the hash that was printed with the text you checked/);
+  assert.doesNotMatch(step, /- `--description`:/);
+  assert.match(step, /the file is not the text that was checked means that nothing was created: go back to \[step 5\]/);
+  const fact = part(ADJUDICATING, '### 4. Unsettled: verify the load-bearing claims', '### 5.');
+  assert.match(fact, /and a `--description` whose first line is your question key/, 'a fact is still asked with --description');
+});
+
+test('adjudicating: a record is given as a checked file with its hash (BF-136)', () => {
+  const step = part(ADJUDICATING, '### 2a. An option other than', '### 2b.');
+  assert.match(step, /`--record-file`/);
+  assert.match(step, /`--record-sha256`/);
+  assert.match(step, /`\$TMPDIR\/record-<record id>\.json`/);
+  assert.doesNotMatch(step, /`--record` a JSON object/);
+});
+
+test('adjudicating: exit code 3 is reported, never sent again, in 2a and in Reading Back (BF-136)', () => {
+  for (const step of [part(ADJUDICATING, '### 2a. An option other than', '### 2b.'), part(ADJUDICATING, '## Reading Back', '## Stopping')]) {
+    assert.match(step, /`Checked:` and exit code 0/);
+    assert.match(step, /[Ee]xit code 3/);
+    assert.match(step, /do not (send it again|create the decision again)/);
+    assert.match(step, /report `input-required`/);
+  }
+  assert.match(part(ADJUDICATING, '## Reading Back', '## Stopping'), /take its `id` from `person task <id>` on the tool's `Accepted:` line/);
+  assert.match(part(ADJUDICATING, '1. Re-read your sources.', '### 2c.'), /3\. Run \[step 5\]\(#5-build-the-block-and-run-the-pre-send-check\)/);
+});
+
+test('adjudicating: the command of step 5 prints the file and the SHA-256 of its bytes (BF-136)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'check-command-'));
+  try {
+    const file = path.join(tmp, 'decision.md');
+    const text = 'Question key: 00000000-0000-4000-8000-000000000000\n### Decision: é — “quoted”\n';
+    fs.writeFileSync(file, text);
+    const [, script] = checkCommand().match(/^node -e '(.*)' <file>$/);
+    const out = execFileSync(process.execPath, ['-e', script, file], { encoding: 'utf8' });
+    const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    assert.equal(out, `${text}\nsha256 ${hash}\n`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
