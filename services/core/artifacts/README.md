@@ -265,7 +265,7 @@ on a re-upload) and never changes the file.
 ### The call
 
 `POST /artifacts/<id>/metadata`, JSON body, every key optional:
-`{"type": "<name>" | null, "status": "<Draft | WIP | Ready for Audit | Delivered>", "supersedes": ["<artifact id>", ...], "governingPrd": "<artifact id>", "sessionId": "<id>", "taskId": "<work item id>", "basis": ["<artifact id>", ...], "actor": <ignored>}`.
+`{"type": "<name>" | null, "status": "<Draft | WIP | Ready for Audit | Delivered>", "supersedes": ["<artifact id>", ...], "governingPrd": "<artifact id>", "documentIdentifier": "<Document ID>" | null, "targetVersion": "<target version>" | null, "sessionId": "<id>", "taskId": "<work item id>", "basis": ["<artifact id>", ...], "actor": <ignored>}`.
 `taskId` and `basis` are read only when the status is Delivered (an agent's call; `artifacts.delivered`).
 It authenticates one of two ways (v8.0 Agent Document Access REQ-12):
 
@@ -295,10 +295,39 @@ checked in this order: `status-not-on-ladder` (400, not one of the six values),
 above), `no-statuses-for-type` (400, the document's type is not a
 specification type, or it has none).
 
+#### The two facts (Facts about a Document REQ-05, REQ-06)
+
+`documentIdentifier` and `targetVersion` set a document's Document ID and
+target version. A person needs `artifacts.change_artifact` and an agent the
+`status` scope, as for any other key of the call; no new permission is
+needed. Both go through `apply_metadata`, so each change is a row in the fact
+history (`factHistory` in the record, with the actor) and is named in the
+`changed` list of the `artifact.metadata_changed` event.
+
+- A Document ID is one word without spaces, at most 100 characters, and only
+  one document has it. A target version is one line of at most 200
+  characters. The spaces at both ends are removed.
+- `null` or an empty string clears the fact. A key left out leaves it as it is.
+- The register call (`POST /artifacts/register`) does not take these keys.
+
+| Case | Status | Answer |
+| --- | --- | --- |
+| A bad Document ID | 400 | `{"error": "DOCUMENT_ID_INVALID", "message": "A Document ID is one word without spaces, at most 100 characters."}` |
+| A bad target version | 400 | `{"error": "TARGET_VERSION_INVALID", "message": "A target version is one line of at most 200 characters."}` |
+| A Document ID another document has | 409 | `{"error": "DOCUMENT_ID_IN_USE", "message": "The Document ID <value> is already used by <path>."}` |
+| A number, a list or an object | 400 | `{"error": "<key> must be a string or null"}` |
+
+No key sets an approval. `approval`, `approvedBy`, `approved` and any other
+key not listed above are unknown keys: the call answers 400
+`{"error": "unknown keys: [...]"}` and changes nothing, also when the body
+names a valid key beside it. A status is never an approval.
+
 ### Reads
 
 - `GET /artifacts/<id>?record=true` adds `documentType`, `status`, `statusHistory`,
   `governingPrd` (an artifact id or null), `governingPrdHistory` (PRD before and
+  after, actor and time, oldest first), `documentIdentifier` and
+  `targetVersion` (a string or null), `factHistory` (fact, value before and
   after, actor and time, oldest first),
   `latestCommit`, `supersedes` and `supersededBy` (each link carries its link id,
   the other artifact's id, actor and time).
