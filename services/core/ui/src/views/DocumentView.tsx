@@ -4,7 +4,7 @@ import { EditToolbar } from '../components/EditToolbar';
 import { EditorContextMenu } from '../components/EditorContextMenu';
 import { TableToolbar } from '../components/TableToolbar';
 import type { TableTarget } from '../editor/tables';
-import { CommentsSidebar } from '../components/CommentsSidebar';
+import { CommentsSidebar, type EditOutcome, type MessageSnapshot } from '../components/CommentsSidebar';
 import { UnsavedChangesDialog, type UnsavedChoice } from '../components/UnsavedChangesDialog';
 import { ConflictDialog, type ConflictChoice } from '../components/ConflictDialog';
 import { ReloadDialog } from '../components/ReloadDialog';
@@ -866,7 +866,16 @@ export function DocumentView({
   );
   const reply = (key: string, body: string) => body.trim() !== '' && threadOp(key, (doc, at) => appendToThread(doc, at, authorName, body.trim()));
   const setThread = (key: string, s: 'open' | 'resolved') => threadOp(key, (doc, at) => setThreadStatus(doc, at, s));
-  const edit = (key: string, body: string) => body.trim() !== '' && threadOp(key, (doc, at) => editThreadMessage(doc, at, body.trim()));
+  /**
+   * Replaces the text of message `index` (the first is 0). The comment is read again from the text of the moment: when
+   * the message's author, time or text differs from `was`, as it stood when the box opened, nothing is written (REQ-17).
+   */
+  const edit = (key: string, index: number, body: string, was: MessageSnapshot): EditOutcome => {
+    if (body.trim() === '') return 'failed';
+    const now = listThreads(text).find((t) => t.key === key)?.thread.messages[index];
+    if (now === undefined || now.author !== was.author || now.timestamp !== was.timestamp || now.body !== was.body) return 'changed';
+    return threadOp(key, (doc, at) => editThreadMessage(doc, at, body.trim(), index)) ? 'saved' : 'failed';
+  };
   const remove = (key: string) => threadOp(key, (doc, at) => deleteThread(doc, at)) && setSelectedKey(null);
 
   const openThread = useCallback(
@@ -1124,6 +1133,7 @@ export function DocumentView({
           onReply={reply}
           onSetStatus={setThread}
           onEdit={edit}
+          self={username}
           onDelete={remove}
           place={openPlace}
           onStep={stepThread}

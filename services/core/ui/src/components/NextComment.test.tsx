@@ -178,7 +178,7 @@ describe('Previous and Next in the comments panel', () => {
   test('an edit box with a change disables both buttons', async () => {
     const user = await openPanel(DOC);
     await openRow(user, 'Body A');
-    await user.click(within(side()).getByRole('button', { name: 'Edit thread' }));
+    await user.click(within(side()).getByRole('button', { name: 'Edit message 1' }));
     expect(next()).toBeEnabled();
     await user.type(within(side()).getByRole('textbox', { name: 'Edit comment' }), ' more');
     expect(next()).toBeDisabled();
