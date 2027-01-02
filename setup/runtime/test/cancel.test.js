@@ -20,13 +20,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { startFakeCore } from './fake-core.js';
 import {
-  addEntry, alive, cleanupRedis, dispatchPrompt, eventLines, harnessHome, HARNESS_COMMAND, newProject, redisClient,
+  addEntry, alive, cleanupRedis, dispatchPrompt, eventLines, harnessHome, HARNESS_COMMAND, newProject, redisClient, redisUrl,
   removeScratch, SETUP_DIR, sleep, startRuntime, statuses, taskEnvelope, tempDir, waitFor,
 } from './support.js';
-import { CONTAINERS, removeContainers, startContainer } from './containers.js';
+import { CONTAINERS, ENGINE, engineOptions, removeContainers, startContainer } from './containers.js';
 import { killTree } from '../cancel.ts';
 
 // ---------------------------------------------------------------------------
@@ -434,7 +434,8 @@ async function runtimeIn(ctx, kind) {
 const PLACES = [['host', 'host processes'], ...Object.entries(CONTAINERS).map(([kind, { what }]) => [kind, what])];
 
 for (const [kind, what] of PLACES) {
-  test(`Concurrent Sessions REQ-04, REQ-05 (${what}): two overlapping sessions of one runtime each find exactly their own skills, while both run and after the other ends, and a second runtime's start leaves the first's session alone`, async () => {
+  const where = kind === 'host' ? {} : ENGINE;
+  test(`Concurrent Sessions REQ-04, REQ-05 (${what}): two overlapping sessions of one runtime each find exactly their own skills, while both run and after the other ends, and a second runtime's start leaves the first's session alone`, where, async () => {
     const ctx = setup('p1skills');
     // A skill an earlier version left in the shared home.
     const leftover = path.join(ctx.home.dir, 'home', '.claude', 'skills', 'left-over');
@@ -475,7 +476,7 @@ for (const [kind, what] of PLACES) {
     if (ctx.container) removeContainers();
   });
 
-  test(`Concurrent Sessions, cancellation of one of two (${what}): cancelling one session of a runtime ends all its processes and none of the other's`, async () => {
+  test(`Concurrent Sessions, cancellation of one of two (${what}): cancelling one session of a runtime ends all its processes and none of the other's`, where, async () => {
     const ctx = setup('p1two');
     const { one, first, second } = await runtimeIn(ctx, kind);
     const a = await dispatch(ctx, 'DO setsid-orphan\nDO setsid-shell\nDO late\nDO hang', first);
@@ -502,7 +503,7 @@ for (const [kind, what] of PLACES) {
     if (ctx.container) removeContainers();
   });
 
-  test(`Concurrent Sessions REQ-05 (${what}): after a SIGKILL of the runtime, the next start-up ends the turn that outlived it, found by its record or, once its root is dead, by its environment, and removes its directory`, async () => {
+  test(`Concurrent Sessions REQ-05 (${what}): after a SIGKILL of the runtime, the next start-up ends the turn that outlived it, found by its record or, once its root is dead, by its environment, and removes its directory`, where, async () => {
     for (const rootDies of [false, true]) {
       const ctx = setup('p1lost');
       const { one, another, first } = await runtimeIn(ctx, kind);
@@ -531,7 +532,7 @@ for (const [kind, what] of PLACES) {
     }
   });
 
-  test(`Concurrent Sessions REQ-08 (${what}): every process of a turn has the highest out-of-memory score adjustment, and the runtime keeps its own`, async () => {
+  test(`Concurrent Sessions REQ-08 (${what}): every process of a turn has the highest out-of-memory score adjustment, and the runtime keeps its own`, where, async () => {
     const ctx = setup('p1oom');
     let runtime;
     let own;
@@ -555,7 +556,7 @@ for (const [kind, what] of PLACES) {
   });
 }
 
-test('Concurrent Sessions REQ-08: in a container with a memory limit, the session that allocates beyond it fails with one report and the diagnostic, the other completes, and the container and its runtime go on', async () => {
+test('Concurrent Sessions REQ-08: in a container with a memory limit, the session that allocates beyond it fails with one report and the diagnostic, the other completes, and the container and its runtime go on', ENGINE, async () => {
   const ctx = setup('p1limit');
   ctx.container = await startContainer('project', { home: ctx.home, args: ['--memory', '700m', '--memory-swap', '700m'] });
   const one = await ctx.container.runtime({ ...ctx, core, hostname: 'one' });
@@ -794,7 +795,7 @@ test('Concurrent Sessions REQ-07: a session that ends at a usage limit, said on 
 // server here refuses that request, so no model answers; the container
 // resolves the harness's own hosts to itself.
 for (const [kind, { what, agent, suffix }] of Object.entries(CONTAINERS)) {
-  test(`Concurrent Sessions REQ-04 (${what}): the installed harness finds the session's own skills and no other's, and keeps its transcript in the session's home`, async () => {
+  test(`Concurrent Sessions REQ-04 (${what}): the installed harness finds the session's own skills and no other's, and keeps its transcript in the session's home`, ENGINE, async () => {
     const ctx = setup('p1harness');
     const bodies = [];
     const refuser = http.createServer((request, answer) => {
@@ -838,3 +839,64 @@ for (const [kind, { what, agent, suffix }] of Object.entries(CONTAINERS)) {
     }
   });
 }
+
+// ---------------------------------------------------------------------------
+// As a declared suite, which has no container engine
+// ---------------------------------------------------------------------------
+
+// A test file that starts a container the way the tests above do, run by
+// node:test in a process of its own with a stand-in `docker` first on PATH
+// that records each call. Its TAP report and the calls, with VERTAIR_TEST_RESULTS
+// set to `results` or, when it is undefined, unset.
+function runContainerTest(results) {
+  const dir = tempDir('engine-skip-');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  const calls = path.join(dir, 'docker-calls');
+  fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(calls)}\necho stand-in-id\n`, { mode: 0o755 });
+  const file = path.join(dir, 'starts.test.mjs');
+  fs.writeFileSync(file, `
+import { test } from 'node:test';
+import { ENGINE, removeContainers, startContainer } from ${JSON.stringify(path.join(SETUP_DIR, 'runtime', 'test', 'containers.js'))};
+const home = { dir: ${JSON.stringify(dir)}, record: ${JSON.stringify(path.join(dir, 'harness.log'))}, harness: '/nonexistent' };
+test('starts a container', ENGINE, async () => {
+  await startContainer('project', { home });
+  removeContainers();
+});
+`);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.VERTAIR_TEST_RESULTS;
+  if (results !== undefined) env.VERTAIR_TEST_RESULTS = results;
+  const child = spawnSync(process.execPath, ['--test', '--test-reporter=tap', file], { env, encoding: 'utf8', timeout: 60000 });
+  return { status: child.status, report: child.stdout + child.stderr, calls: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '' };
+}
+
+test('Pipeline test suites REQ-16: with VERTAIR_TEST_RESULTS set, a test that needs a container engine is reported skipped with the reason "needs a container engine" and starts no container', () => {
+  assert.deepEqual(engineOptions({ VERTAIR_TEST_RESULTS: '/results' }), { skip: 'needs a container engine' });
+  const { status, report, calls } = runContainerTest(tempDir('engine-results-'));
+  assert.equal(status, 0, report);
+  assert.match(report, /^ok 1 - starts a container # SKIP needs a container engine$/m);
+  assert.match(report, /^# skipped 1$/m);
+  assert.equal(calls, '', 'no docker command ran');
+});
+
+test('Pipeline test suites REQ-16: with VERTAIR_TEST_RESULTS unset, a test that needs a container engine runs as before', () => {
+  assert.deepEqual(engineOptions({}), {});
+  assert.deepEqual(engineOptions({ VERTAIR_TEST_RESULTS: '' }), {});
+  const { status, report, calls } = runContainerTest(undefined);
+  assert.equal(status, 0, report);
+  assert.match(report, /^ok 1 - starts a container$/m);
+  assert.match(report, /^# skipped 0$/m);
+  assert.match(calls, /^run -d --rm --name pa-test-\S+ .*--network host .*--entrypoint sleep vertair-source-dev:latest 900$/m);
+});
+
+test('Pipeline test suites REQ-16: the test Redis is TEST_REDIS\'s <host>:<port>, over REDIS_TEST_URL, and localhost:16399 when neither is set', () => {
+  assert.equal(redisUrl({}), 'redis://localhost:16399');
+  assert.equal(redisUrl({ TEST_REDIS: 'suite-redis:6380' }), 'redis://suite-redis:6380');
+  assert.equal(redisUrl({ TEST_REDIS: 'suite-redis:6380', REDIS_TEST_URL: 'redis://lane:16400' }), 'redis://suite-redis:6380');
+  assert.equal(redisUrl({ REDIS_TEST_URL: 'redis://lane:16400' }), 'redis://lane:16400', 'a developer\'s own setting still applies');
+  for (const bad of ['suite-redis', 'suite-redis:0', 'suite-redis:70000', 'redis://suite-redis:6380']) {
+    assert.throws(() => redisUrl({ TEST_REDIS: bad }), /TEST_REDIS must be <host>:<port>/, bad);
+  }
+});
