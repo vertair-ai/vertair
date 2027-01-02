@@ -38,7 +38,7 @@ from django.utils import timezone
 
 from . import events, storage
 from .models import (PRD_TYPE, SOURCE_GIT, UNSET, Artifact, ArtifactAccessLog, ArtifactSupersession, DocumentType,
-                     MetadataRefused, apply_metadata, check_governing_prd, lock_records)
+                     MetadataRefused, _judge_projects, _lock_for_metadata, apply_metadata, check_governing_prd)
 
 GIT_REUPLOAD_REFUSAL = (
     "This document is in the library's git portion: Core serves the bytes on main. Change it in the "
@@ -70,9 +70,12 @@ class ArtifactAdminForm(forms.ModelForm):
     link whatever happens after it.
 
     A type or governing PRD the metadata call would refuse is refused here
-    too, on the field (Governing PRD Link REQ-05, REQ-06). The two records are
-    locked for it, and stay locked until the change view's transaction ends,
-    so what was checked is what ``save_model`` writes."""
+    too, on the field (Governing PRD Link REQ-05, REQ-06), and so is a
+    retype or a new PRD that leaves a specification of a shared PRD without
+    a project (Shared Library REQ-05, ``PROJECT_REQUIRED``). The records are
+    locked for it as ``apply_metadata`` locks them, and stay locked until the
+    change view's transaction ends, so what was checked is what
+    ``save_model`` writes."""
 
     # The governing PRD the form changes the link to, for ``apply_metadata``.
     governing_prd = UNSET
@@ -99,7 +102,11 @@ class ArtifactAdminForm(forms.ModelForm):
     def _check_governing_prd(self, cleaned):
         chosen = cleaned.get('governing_prd')
         with transaction.atomic():
-            records = lock_records([self.instance.pk, chosen.pk if chosen is not None else None])
+            # The set ``apply_metadata`` locks for the same change, so its own
+            # lock adds none to these (Shared Library REQ-03).
+            records = _lock_for_metadata(
+                self.instance.pk, chosen.pk if chosen is not None else None,
+                with_specifications=lambda record: record.document_type_id == PRD_TYPE and self.retypes())
             stored = records.get(self.instance.pk)
             if stored is None:
                 return  # the add form: there is no record yet
@@ -113,9 +120,24 @@ class ArtifactAdminForm(forms.ModelForm):
                 if chosen_id != stored.governing_prd_id:
                     self.governing_prd = chosen_id
             try:
-                check_governing_prd(stored, new_type, self.governing_prd, records)
+                new_prd = check_governing_prd(stored, new_type, self.governing_prd, records)
             except MetadataRefused as err:
                 self.add_error('document_type' if err.http_status == 409 else 'governing_prd', str(err))
+                return
+            self._check_projects(stored, new_type, new_prd, records)
+
+    def _check_projects(self, stored, new_type, new_prd, records):
+        """The refusal ``apply_metadata`` would give for the projects, as an
+        error of the form. The page has no field for projects, so only a
+        retype or a new PRD is judged, as the save will judge it."""
+        if new_type == stored.document_type_id and new_prd == stored.governing_prd:
+            return
+        specifications = [record for record in records.values() if record.governing_prd_id == stored.pk]
+        try:
+            _judge_projects(stored, new_type_name=new_type, new_prd=new_prd, projects=UNSET,
+                            specifications=specifications)
+        except MetadataRefused as err:
+            self.add_error('governing_prd' if 'governing_prd' in self.fields else None, str(err))
 
     def retypes(self) -> bool:
         """Whether the form changes the type. One that does not post the type
@@ -209,7 +231,7 @@ class ArtifactAdmin(admin.ModelAdmin):
             # the save writes every column. So the ones the form does not edit
             # are read again too: a call the lock waited for may have set them.
             obj.refresh_from_db(fields=['document_type', 'governing_prd', 'status', 'latest_commit', 'uploaded_by',
-                                        'updated_at'])
+                                        'updated_at', 'projects'])
 
         if file_uploaded:
             obj.uploaded_by = _actor(request)
@@ -236,7 +258,7 @@ class ArtifactAdmin(admin.ModelAdmin):
                 events.record_upload(obj, created=not change)
             if metadata:
                 apply_metadata(obj.pk, actor=_actor(request), **metadata)
-                obj.refresh_from_db(fields=['document_type', 'status', 'governing_prd'])
+                obj.refresh_from_db(fields=['document_type', 'status', 'governing_prd', 'projects'])
 
 
 @admin.register(ArtifactAccessLog)

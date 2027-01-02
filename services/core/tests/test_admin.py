@@ -15,6 +15,8 @@ from django.contrib.auth import get_user_model
 from django.test import Client
 
 from tests.artifacts_support import give_second_factor
+from tests.test_document_projects_write import projects_registry  # noqa: F401 - a fixture
+from tests.test_library_app_support import lib  # noqa: F401 - a fixture
 
 from workitems import admin as admin_module, project_config, store, write_gate
 from workitems.models import AccessLog, OutboxEvent, WorkItem, WorkItemHistory
@@ -622,3 +624,27 @@ def test_clearing_the_agent_assignee_alone_is_refused_with_a_form_error_not_drop
         'An agent assignee can be changed here but not cleared.']
     assert WorkItem.objects.get(id=item_id).assignee_agent_id == 'backend-agent'
     assert not OutboxEvent.objects.filter(work_item_id=item_id, event_type='work_item.updated').exists()
+
+
+def test_a_specification_changed_to_a_shared_prd_without_its_project_is_an_error_of_the_form(
+        lib, projects_registry):  # noqa: F811
+    """Shared Library REQ-05: the admin's change of the PRD goes through
+    ``apply_metadata``, so a specification that would have no valid project
+    under a shared PRD is refused ``PROJECT_REQUIRED``, shown on the form and
+    not as a server error, and nothing is written."""
+    from artifacts.models import Artifact, ArtifactGoverningPrdChange
+    from tests import test_document_projects_write as shared
+    from tests.artifacts_support import admin_client, change_url
+
+    env = shared._library(lib)
+    shared.set_record(env.other, projects=[shared.TWO, shared.THREE])
+    client = admin_client('typist')
+
+    resp = client.post(change_url(env.one.id), {'original_filename': 'one.md', 'document_type': shared.FEATURE_TYPE,
+                                                 'governing_prd': str(env.other.id)})
+
+    assert resp.status_code == 200, 'not a redirect and not a 500'
+    errors = resp.context['adminform'].form.errors
+    assert any(f'{shared.TWO}, {shared.THREE}' in message for message in errors['governing_prd'])
+    assert Artifact.objects.get(pk=env.one.pk).governing_prd_id == env.prd.id
+    assert not ArtifactGoverningPrdChange.objects.filter(artifact_id=env.one.pk).exists()

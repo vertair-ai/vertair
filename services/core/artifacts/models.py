@@ -487,6 +487,156 @@ def record_projects(artifact: Artifact, *, previous, new, actor: str, changed_at
                                           new_projects=list(new or ()), actor=actor, changed_at=changed_at)
 
 
+# Shared Library REQ-03 and REQ-05: the refusals of a change of the projects.
+ERROR_PROJECTS_NOT_ALLOWED = 'PROJECTS_NOT_ALLOWED'
+ERROR_PROJECT_REQUIRED = 'PROJECT_REQUIRED'
+ERROR_UNKNOWN_PROJECT = 'UNKNOWN_PROJECT'
+ERROR_PROJECT_IN_USE = 'PROJECT_IN_USE'
+PROJECTS_ONLY_FOR_PRD_OR_FEATURE = f'only a {PRD_TYPE} or a {FEATURE_TYPE} has projects'
+PRD_NEEDS_A_PROJECT = f'a {PRD_TYPE} belongs to at least one project'
+
+
+def _lock_for_metadata(artifact_id, governing_prd, *, with_specifications) -> dict:
+    """``lock_records`` of everything the call judges, in one call: the
+    document, its present PRD, the PRD the call names and, when
+    ``with_specifications(record)`` is true, the specifications of the
+    document. The set is read without a lock first, so it is read again
+    under the locks; when it changed, the savepoint is rolled back, which
+    frees the locks, and the new set is locked with one call. No lock is
+    ever added to ones already held (Shared Library REQ-03)."""
+    named = None if governing_prd is UNSET else governing_prd
+    while True:
+        peek = Artifact.objects.filter(pk=artifact_id).first()
+        if peek is None:
+            return {}
+        specs = _specification_ids(artifact_id) if with_specifications(peek) else set()
+        wanted = {artifact_id, peek.governing_prd_id, named} | specs
+        savepoint = transaction.savepoint()
+        records = lock_records(wanted)
+        artifact = records.get(artifact_id)
+        again = _specification_ids(artifact_id) if artifact is not None and with_specifications(artifact) else set()
+        if artifact is None or (artifact.governing_prd_id == peek.governing_prd_id and again == specs):
+            transaction.savepoint_commit(savepoint)
+            return records
+        transaction.savepoint_rollback(savepoint)
+
+
+def _specification_ids(prd_id) -> set:
+    return set(Artifact.objects.filter(governing_prd_id=prd_id).values_list('pk', flat=True))
+
+
+def _as_it_will_be(artifact: Artifact, *, type_name, prd, projects) -> Artifact:
+    """An unsaved copy of ``artifact`` with the type, PRD and stored
+    projects it will hold, for ``document_projects.of``."""
+    return Artifact(id=artifact.pk, file=artifact.file.name, source=artifact.source, document_type_id=type_name,
+                    governing_prd=prd, projects=list(projects or ()))
+
+
+def _title_on_main(record: Artifact) -> str:
+    """The title of a specification as the library shows it, from its file
+    on ``main``; its file name in words when the file cannot be read."""
+    from library import features, gitrepo
+
+    text = None
+    parts = gitrepo.split_record_path(record.path)
+    if parts is not None:
+        try:
+            repo = gitrepo.Repo(parts[0])
+            relative = gitrepo.clean_relative_path(parts[1])
+            out = repo.git('show', f'{gitrepo.MAIN_BRANCH}:{relative}', check=False).stdout
+            text = out.decode('utf-8', 'replace') if out else None
+        except gitrepo.BadPath:
+            text = None
+    return features._feature_name(text, record.path)
+
+
+def _judge_projects(artifact: Artifact, *, new_type_name, new_prd, projects, specifications) -> dict:
+    """The stored projects the call writes, by record, or a refusal in the
+    order of the brief's table (Shared Library REQ-03, REQ-05).
+    ``artifact`` still holds what it held; ``projects`` is the list the call
+    names or ``UNSET``; ``specifications`` are the locked specifications of
+    ``artifact``. The result maps each record whose stored list changes to
+    its new list; ``artifact`` comes first."""
+    from library import document_projects
+    from workitems import registry
+
+    writes: dict = {}
+    stored = list(artifact.projects or ())
+    will_be = _as_it_will_be(artifact, type_name=new_type_name, prd=new_prd, projects=stored)
+    present = document_projects.of(will_be, prd=new_prd)
+
+    if projects is not UNSET:
+        projects = list(projects)
+        # 1. The present answer: nothing is written and nothing is refused.
+        if tuple(projects) == present.names and not present.missing:
+            projects = UNSET
+    if new_type_name not in (PRD_TYPE, FEATURE_TYPE):
+        # Another type loses its stored projects, with a history row.
+        if projects is not UNSET:
+            raise MetadataRefused(PROJECTS_ONLY_FOR_PRD_OR_FEATURE, code=ERROR_PROJECTS_NOT_ALLOWED)
+        if stored:
+            writes[artifact] = []
+        return writes
+
+    if projects is UNSET:
+        if new_type_name == FEATURE_TYPE and present.missing:
+            # A specification that gets another PRD keeps its project when
+            # the new PRD has it; otherwise the call names one (REQ-05).
+            before = document_projects.of(artifact).names if artifact.document_type_id == FEATURE_TYPE else ()
+            if not (before and before[0] in present.choices):
+                raise MetadataRefused(f'the projects of its {PRD_TYPE}: {", ".join(present.choices)}',
+                                      code=ERROR_PROJECT_REQUIRED)
+            writes[artifact] = [before[0]]
+        return writes
+
+    # 2. Only a PRD or a specification in a library repository.
+    repo_name = document_projects._library_repository_of(artifact)
+    if repo_name is None:
+        raise MetadataRefused(PROJECTS_ONLY_FOR_PRD_OR_FEATURE, code=ERROR_PROJECTS_NOT_ALLOWED)
+    # 3. A PRD belongs to at least one project.
+    if new_type_name == PRD_TYPE and not projects:
+        raise MetadataRefused(PRD_NEEDS_A_PROJECT, code=ERROR_PROJECT_REQUIRED)
+    # 4. Each name is registered and connected to the repository.
+    for name in projects:
+        if not document_projects.is_connected(name, repo_name):
+            raise MetadataRefused(name, code=ERROR_UNKNOWN_PROJECT)
+
+    if new_type_name == FEATURE_TYPE:
+        # 5. One project of a shared PRD; under a PRD of one project only
+        # that project, which stores nothing and was taken by step 1.
+        prd_names = present.choices or present.names
+        if not present.choices or len(projects) != 1 or projects[0] not in present.choices:
+            raise MetadataRefused(f'the projects of its {PRD_TYPE}: {", ".join(prd_names) or "none"}',
+                                  code=ERROR_PROJECT_REQUIRED)
+        if projects != stored:
+            writes[artifact] = projects
+        return writes
+
+    # A PRD. 6. A project leaves while a specification on main belongs to
+    # it. A former name that is not registered does not count when the new
+    # list has one name.
+    former = document_projects.of(artifact).names if artifact.document_type_id == PRD_TYPE else ()
+    leaving = [name for name in former if name not in projects]
+    if len(projects) == 1:
+        leaving = [name for name in leaving if registry.get_project(name) is not None]
+    for name in leaving:
+        users = [spec for spec in specifications
+                 if document_projects.of(spec, prd=artifact).names == (name,) and document_projects.on_main(spec)]
+        if users:
+            titles = ', '.join(sorted(_title_on_main(spec) for spec in users))
+            raise MetadataRefused(f'the project {name} is in use by: {titles}', code=ERROR_PROJECT_IN_USE,
+                                  http_status=409)
+    if projects != stored:
+        writes[artifact] = projects
+    # A PRD becomes shared: each specification holds the former project,
+    # also over an older stored value, so none is ever without one.
+    if len(former) == 1 and len(projects) > 1:
+        for spec in specifications:
+            if list(spec.projects or ()) != [former[0]]:
+                writes[spec] = [former[0]]
+    return writes
+
+
 def start_as_draft(artifact: Artifact, *, actor: str, changed_at=None) -> bool:
     """Documents by Status REQ-04: a record that Core has just created with a
     specification type and no status starts as Draft, with one history row
@@ -510,11 +660,12 @@ def start_as_draft(artifact: Artifact, *, actor: str, changed_at=None) -> bool:
 
 def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, document_type=UNSET, status=UNSET,
                    supersedes=(), agent_id: str | None = None, task_id=None, basis=None,
-                   governing_prd=UNSET) -> bool:
+                   governing_prd=UNSET, projects=UNSET) -> bool:
     """Core's metadata write — the one path that sets a document's type,
-    status, supersession links and governing PRD (REQ-04, REQ-05, REQ-08;
-    Governing PRD Link REQ-05). A record's creation is the one other place
-    that sets a type or a governing PRD. Both the
+    status, supersession links, governing PRD and stored projects (REQ-04,
+    REQ-05, REQ-08; Governing PRD Link REQ-05; Shared Library REQ-03). A
+    record's creation is the one other place that sets a type or a governing
+    PRD. Both the
     authenticated HTTP call (``views.set_metadata``) and the admin's type
     choice go through it, and so does the library API's status set and Core's
     setting of In Progress at a person's start of a feature.
@@ -529,7 +680,8 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
     ``document_type`` is a type name or ``None`` (remove the type);
     ``status`` is one of the six values; ``supersedes`` is artifact ids this
     artifact supersedes; ``governing_prd`` is the id of the PRD this
-    specification belongs to. An argument left at ``UNSET`` is not touched. The
+    specification belongs to; ``projects`` is a list of different project
+    names. An argument left at ``UNSET`` is not touched. The
     whole call is one transaction: it either commits every change with its
     history and its announcement, or raises ``MetadataRefused`` and writes
     nothing.
@@ -557,6 +709,17 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
       that governs a specification keeps its type (409), and a specification
       whose link is empty can still be given a status. Every change is in the
       link's history.
+    - The projects (Shared Library REQ-03, REQ-05) are judged only when the
+      call names projects, or changes the type or the governing PRD; a
+      call that changes neither, such as a status, is never refused for a
+      missing project. ``_judge_projects`` holds the refusals in the
+      brief's order: ``PROJECTS_NOT_ALLOWED``, ``PROJECT_REQUIRED``,
+      ``UNKNOWN_PROJECT``, ``PROJECT_REQUIRED``, ``PROJECT_IN_USE`` (409).
+      The present answer writes nothing. A name given twice is refused
+      without a code. A PRD that goes from one project to several stores
+      the former one on each of its specifications; a document that stops
+      being a PRD or a specification loses its stored projects. Each
+      changed record has a history row and its own event.
     - ``updated_at`` is never touched.
 
     Returns whether anything changed (an unchanged call announces nothing).
@@ -569,11 +732,24 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
     artifact_id = _uuid(artifact_id)
     if governing_prd is not UNSET and governing_prd is not None:
         governing_prd = _uuid(governing_prd)
+    if projects is not UNSET:
+        if isinstance(projects, str) or not all(isinstance(name, str) and name for name in projects):
+            raise MetadataRefused('projects must be a list of project names')
+        projects = list(projects)
+        if len(set(projects)) != len(projects):
+            raise MetadataRefused('the names of the projects must be different')
+
+    def with_specifications(record: Artifact) -> bool:
+        # The specifications of a PRD are judged when its projects or its
+        # type may change.
+        return record.document_type_id == PRD_TYPE and (projects is not UNSET or document_type is not UNSET)
+
     with transaction.atomic():
-        records = lock_records([artifact_id, None if governing_prd is UNSET else governing_prd])
+        records = _lock_for_metadata(artifact_id, governing_prd, with_specifications=with_specifications)
         artifact = records.get(artifact_id)
         if artifact is None:
             raise MetadataRefused(f'no artifact {artifact_id}')
+        specifications = [record for record in records.values() if record.governing_prd_id == artifact_id]
         changed: list[str] = []
         now = timezone.now()
 
@@ -588,6 +764,10 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
         had_status = artifact.document_type is not None and artifact.document_type.is_specification
         previous_prd = artifact.governing_prd
         new_prd = check_governing_prd(artifact, new_type_name, governing_prd, records)
+        project_writes = {}
+        if projects is not UNSET or new_type_name != artifact.document_type_id or new_prd != previous_prd:
+            project_writes = _judge_projects(artifact, new_type_name=new_type_name, new_prd=new_prd,
+                                             projects=projects, specifications=specifications)
         if new_type_name != artifact.document_type_id:
             artifact.document_type = new_type
             changed.append('type')
@@ -633,10 +813,22 @@ def apply_metadata(artifact_id, *, actor: str, caller: str = CALLER_PERSON, docu
             record_governing_prd(artifact, previous=previous_prd, new=new_prd, actor=actor, changed_at=now)
             artifact.governing_prd = new_prd
             changed.append('governingPrd')
+        if artifact in project_writes:
+            new_projects = project_writes.pop(artifact)
+            record_projects(artifact, previous=artifact.projects, new=new_projects, actor=actor, changed_at=now)
+            artifact.projects = new_projects
+            changed.append('projects')
 
         if changed:
             # Only the metadata columns: never ``updated_at``.
-            artifact.save(update_fields=['document_type', 'status', 'governing_prd'])
+            artifact.save(update_fields=['document_type', 'status', 'governing_prd', 'projects'])
+        # Shared Library REQ-03: the specifications of a PRD that becomes
+        # shared, each with its history row and its own event.
+        for spec, new_projects in project_writes.items():
+            record_projects(spec, previous=spec.projects, new=new_projects, actor=actor, changed_at=now)
+            spec.projects = new_projects
+            spec.save(update_fields=['projects'])
+            events.record_metadata_change(spec, changed=['projects'], actor=actor, changed_at=now, added=[])
 
         added = []
         for target_id in supersedes:
