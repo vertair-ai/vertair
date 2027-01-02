@@ -2,6 +2,11 @@
 Governing PRD Link REQ-10 — ``manage.py fill_governing_prds``: which link each
 form of the ``Governing PRD`` row settles, the reason printed for every
 specification left empty, and that a second run changes nothing.
+
+Shared Library, at the end of this file: a specification of a shared PRD is
+listed with the reason that ``apply_metadata`` gives, in a library whose
+name is its own (the brief's rule 6), with the registry fixture of
+``test_document_projects.py``.
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from django.core.management import call_command
 
 from artifacts.management.commands import fill_governing_prds as fill
 from artifacts.models import Artifact, ArtifactGoverningPrdChange, apply_metadata
+from tests.test_document_projects import NAMED, OTHER, SHELF, doc, import_repo, projects  # noqa: F401 - fixture
 from tests.test_library_access_support import record
 from tests.test_library_app_support import import_folder, lib, record_for  # noqa: F401 - lib is a fixture
 
@@ -143,3 +149,21 @@ def test_req10_a_link_set_after_the_list_was_read_is_not_replaced(lib, monkeypat
     monkeypatch.setattr(fill, 'find_prd', set_meanwhile)
     assert run() == ['filled 0']
     assert record(specs['a link'].id)['governingPrd'] == str(v2.id)
+
+
+# ------------------------------------------------------------ Shared Library
+
+def test_shared_a_specification_of_a_shared_prd_is_listed_as_not_filled_with_the_reason(lib, projects):  # noqa: F811
+    """The row settles the PRD, but the PRD belongs to two projects and the
+    specification names none of them, so ``apply_metadata`` refuses the
+    link with the projects of the PRD, and nothing is written."""
+    import_repo(lib, SHELF, {'v1/PRD.md': b'# Doc\n', 'v1/features/spec.md': spec(FILLED['a link'])})
+    prd = doc(SHELF, 'v1/PRD.md')
+    Artifact.objects.filter(pk=prd.pk).update(document_type=PRD, projects=[OTHER, NAMED])
+    specification = doc(SHELF, 'v1/features/spec.md')
+    Artifact.objects.filter(pk=specification.pk).update(document_type=FEATURE)
+    history = ArtifactGoverningPrdChange.objects.count()
+
+    assert run() == ['filled 0', f'{specification.path}: the projects of its {PRD}: {OTHER}, {NAMED}']
+    assert record(specification.id)['governingPrd'] is None
+    assert ArtifactGoverningPrdChange.objects.count() == history

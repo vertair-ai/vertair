@@ -3,6 +3,10 @@ Documents by Status REQ-06, REQ-07, REQ-08, Core's part of REQ-14 and the
 "no write" of REQ-15: ``GET /api/documents/by-status`` through Core's real
 HTTP routes and session, on a real library repository whose files are read
 from ``main``.
+
+Shared Library REQ-14, at the end of this file: two connected projects share
+one library, whose name is its own (the brief's rule 6), with the registry
+fixture of ``test_document_projects.py``.
 """
 
 from __future__ import annotations
@@ -19,14 +23,15 @@ from django.utils import timezone
 
 from artifacts.models import FEATURE_TYPE, PRD_TYPE, Artifact, ArtifactSupersession
 from library import documents_by_status, features, gitrepo
-from tests.test_features_list import FOLDER, record, story, typed
+from tests.test_document_projects import NAMED, OTHER, SHELF, projects  # noqa: F401 - projects is a fixture
+from tests.test_features_list import FOLDER, record, shelf_typed, story, typed
 from tests.test_library_app_support import bearer, csrf, issue, lib, person
 from tests.test_library_prd_projects import import_into
 from tests.test_library_work_item import PROJECT
 from workitems import store
 from workitems.models import WorkItem, WorkItemApproval, WorkItemArtifactLink, WorkItemHistory, WorkItemLink
 
-__all__ = ['lib']
+__all__ = ['lib', 'projects']
 
 URL = '/api/documents/by-status'
 GROUPS = ['Draft', 'WIP', 'Ready for Audit', 'Audited', 'In Progress', 'Delivered', None]
@@ -505,6 +510,10 @@ def test_req07_a_prd_whose_features_are_all_delivered_is_delivered_whatever_its_
 def test_req07_a_feature_of_a_project_that_cannot_be_read_has_no_state(delivered, monkeypatch):
     Artifact.objects.filter(id=delivered['away'].id).update(file='git/broken/away.md')
     monkeypatch.setattr(features, 'library_projects', lambda: ['broken', PROJECT])
+    # The project's library is the repository "broken" (Shared Library REQ-01 gives it, not the name).
+    real_repository = documents_by_status.project_repository
+    monkeypatch.setattr(documents_by_status, 'project_repository',
+                        lambda project: gitrepo.Repo('broken') if project == 'broken' else real_repository(project))
     real = features._features_of
 
     def features_of(project):
@@ -621,3 +630,153 @@ def test_req15_the_read_writes_nothing(library):
     assert writes == []
     assert before == (Artifact.objects.count(), WorkItem.all_objects.count(), WorkItemHistory.objects.count(),
                       list(Artifact.objects.order_by('id').values_list('id', 'status')))
+
+
+# ---------------------------------------------------- Shared Library REQ-14
+
+SHELF_TABLE = (
+    '| Capability | Classification | Detailed specification |\n'
+    '| --- | --- | --- |\n'
+    '| Alpha | Required | [alpha.md](features/alpha.md) |\n'
+    '| Beta | Required | [beta.md](features/beta.md) |\n'
+    '| Loose | Required | [loose.md](features/loose.md) |\n'
+    '| Gamma | Optional | to be drafted |\n'
+)
+OTHER_TABLE = (
+    '| Capability | Classification | Detailed specification |\n'
+    '| --- | --- | --- |\n'
+    '| Omega | Required | [omega.md](features/omega.md) |\n'
+    '| Psi | Optional | to be drafted |\n'
+)
+
+
+@pytest.fixture
+def shelf(lib, projects):  # noqa: F811
+    """The one library SHELF, which no project is named after, and the two
+    connected projects NAMED and OTHER. A PRD of both, with a planned row,
+    a specification of each project and one without a project; a PRD of
+    OTHER alone, with a planned row and one specification."""
+    import_into(lib, SHELF, {
+        'both/PRD.md': ('# Both\n\n' + SHELF_TABLE).encode(),
+        'both/features/alpha.md': b'# Feature Specification: Alpha\n',
+        'both/features/beta.md': b'# Feature Specification: Beta\n',
+        'both/features/loose.md': b'# Feature Specification: Loose\n',
+        'other/PRD.md': ('# Other only\n\n' + OTHER_TABLE).encode(),
+        'other/features/omega.md': b'# Feature Specification: Omega\n',
+    }, folder=FOLDER)
+    both = shelf_typed('both/PRD.md', PRD_TYPE, projects=[NAMED, OTHER])
+    other = shelf_typed('other/PRD.md', PRD_TYPE, projects=[OTHER])
+    docs = {
+        'both': both, 'other': other,
+        'alpha': shelf_typed('both/features/alpha.md', FEATURE_TYPE, prd=both, projects=[NAMED]),
+        'beta': shelf_typed('both/features/beta.md', FEATURE_TYPE, prd=both, projects=[OTHER]),
+        'loose': shelf_typed('both/features/loose.md', FEATURE_TYPE, prd=both),
+        'omega': shelf_typed('other/features/omega.md', FEATURE_TYPE, prd=other),
+    }
+    statuses = {'both': 'Audited', 'other': 'Audited', 'alpha': 'Draft', 'beta': 'WIP', 'loose': 'Draft',
+                'omega': 'Draft'}
+    for key, status in statuses.items():
+        Artifact.objects.filter(id=docs[key].id).update(status=status)
+    return {key: Artifact.objects.get(id=doc.id) for key, doc in docs.items()}
+
+
+def _reads(monkeypatch) -> list:
+    """The projects whose lists ``_features_of`` reads, in order."""
+    calls = []
+    real = features._features_of
+
+    def counted(project, *args, **kwargs):
+        calls.append(project)
+        return real(project, *args, **kwargs)
+
+    monkeypatch.setattr(features, '_features_of', counted)
+    return calls
+
+
+def _cat_files(monkeypatch) -> list:
+    runs = []
+    real = gitrepo.Repo.git
+
+    def counted(self, *args, **kwargs):
+        if args[:1] == ('cat-file',):
+            runs.append(self.name)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(gitrepo.Repo, 'git', counted)
+    return runs
+
+
+def test_shared_req14_each_document_of_the_library_is_listed_once(shelf):
+    answer = body()
+    assert answer['failures'] == []
+    expected = {'both': 'Audited', 'other': 'Audited', 'alpha': 'Draft', 'beta': 'WIP', 'loose': 'Draft',
+                'omega': 'Draft'}
+    # ``group_of`` asserts that each is in one group, once.
+    assert {key: group_of(answer, shelf[key]) for key in expected} == expected
+    listed = [document_id for ids in groups_of(answer).values() for document_id in ids]
+    assert sorted(listed) == sorted(str(doc.id) for doc in shelf.values())
+    titles = {d['id']: d['prdTitle'] for group in answer['groups'] for d in group['documents']}
+    # The specification without a project is listed, under its PRD.
+    assert titles[str(shelf['loose'].id)] == titles[str(shelf['alpha'].id)] == 'Both'
+    assert titles[str(shelf['omega'].id)] == 'Other only'
+
+
+def test_shared_req14_a_library_whose_prds_have_its_first_project_is_read_once(shelf, monkeypatch):
+    Artifact.objects.filter(id=shelf['other'].id).update(projects=[NAMED, OTHER])
+    reads, runs = _reads(monkeypatch), _cat_files(monkeypatch)
+    answer = body()
+    assert answer['failures'] == []
+    assert reads == [NAMED]
+    assert runs == [SHELF]
+    assert sorted(i for ids in groups_of(answer).values() for i in ids) == sorted(str(d.id) for d in shelf.values())
+
+
+def test_shared_req14_a_prd_of_the_second_project_alone_counts_its_planned_row(shelf, monkeypatch):
+    """The list of NAMED does not read the table of OTHER's PRD, so the list
+    of OTHER is read too, and the planned row Psi keeps the PRD from
+    Delivered."""
+    story(shelf['omega'], 'done')
+    reads = _reads(monkeypatch)
+    answer = body()
+    assert reads == [NAMED, OTHER]
+    assert group_of(answer, shelf['other']) == 'In Progress'
+    assert group_of(answer, shelf['omega']) == 'Delivered'
+
+
+def test_shared_req14_the_group_of_a_shared_prd_counts_the_features_of_all_its_projects(shelf):
+    assert group_of(body(), shelf['both']) == 'Audited'
+    story(shelf['beta'], 'done')  # a feature of OTHER, the second project
+    answer = body()
+    assert group_of(answer, shelf['both']) == 'In Progress'
+    assert group_of(answer, shelf['beta']) == 'Delivered'
+
+
+def test_shared_req14_a_planned_row_of_a_shared_prd_counts_when_every_document_is_delivered(shelf):
+    """The features of both projects and the one without a project are
+    Delivered; the planned row Gamma, in the list of each project, keeps
+    the PRD In Progress."""
+    for key in ('alpha', 'beta', 'loose'):
+        story(shelf[key], 'done')
+    answer = body()
+    assert group_of(answer, shelf['both']) == 'In Progress'
+    assert [group_of(answer, shelf[key]) for key in ('alpha', 'beta', 'loose')] == ['Delivered'] * 3
+
+
+@pytest.mark.parametrize('how', ['raises', 'git fails'])
+def test_shared_req14_one_library_that_cannot_be_read_is_one_failure(shelf, monkeypatch, how):
+    if how == 'raises':
+        _fails(monkeypatch, features, '_features_of')
+    else:
+        real = gitrepo.Repo.git
+
+        def failing(self, *args, **kwargs):
+            if args[:1] == ('cat-file',):
+                return subprocess.CompletedProcess(args, 128, b'', b'fatal: broken')
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(gitrepo.Repo, 'git', failing)
+    answer = body()
+    assert answer['failures'] == [{'part': 'specifications', 'project': NAMED,
+                                   'reason': documents_by_status.PROJECT_REASON}]
+    # Its documents are not read again as documents outside the libraries.
+    assert all(group['documents'] == [] for group in answer['groups'])

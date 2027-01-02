@@ -9,6 +9,10 @@ repository is real and its files are read from ``main``.
 The records are typed with a direct update, as in ``test_features_list``, so
 that they start with an empty status (REQ-04 gives Draft to a record that
 Core creates or retypes, which is not what these tests are about).
+
+Shared Library, at the end of this file: two connected projects share one
+library, whose name is its own (the brief's rule 6), with the registry
+fixture of ``test_document_projects.py``.
 """
 
 from __future__ import annotations
@@ -27,15 +31,16 @@ from artifacts.models import (
     CALLER_AGENT, CALLER_PERSON, FEATURE_TYPE, PRD_TYPE, Artifact, ArtifactStatusChange, ArtifactSupersession,
     MetadataRefused, apply_metadata,
 )
-from library import build_brief, features
+from library import build_brief, features, gitrepo
 from library.management.commands import fill_document_status as fill
-from tests.test_features_list import FOLDER, story, typed
+from tests.test_document_projects import NAMED, OTHER, SHELF, projects  # noqa: F401 - projects is a fixture
+from tests.test_features_list import FOLDER, shelf_typed, story, typed
 from tests.test_library_app_support import lib
 from tests.test_library_prd_projects import import_into
 from tests.test_library_work_item import PROJECT
 from workitems.models import OutboxEvent, WorkItem
 
-__all__ = ['lib']
+__all__ = ['lib', 'projects']
 
 
 def spec(name: str) -> str:
@@ -288,3 +293,91 @@ def test_req03_core_s_row_gains_draft_and_wip_and_no_person_or_agent_can_set_aud
             apply_metadata(record.pk, actor='someone', caller=caller, status='Audited')
         assert refused.value.http_status == 403
     assert header_fill.set_from_header(record.pk, 'Draft', commit=record.latest_commit).written
+
+
+# ------------------------------------------------------------ Shared Library
+
+SHELF_FILES = {
+    'prds/both/PRD.md': head('| Status | Locked |'),
+    'prds/both/features/first.md': head('| Status | WIP |'),
+    'prds/both/features/second.md': head('| Status | Approved |'),
+    'prds/both/features/loose.md': head('| Status | Draft |'),
+    'prds/other/PRD.md': head('| Status | Superseded |'),
+}
+# In the order of the paths, which is the command's.
+SHELF_EXPECTED = {
+    'prds/both/PRD.md': 'gets Audited',
+    'prds/both/features/first.md': 'gets WIP',
+    'prds/both/features/loose.md': 'gets Draft',
+    'prds/both/features/second.md': 'gets Ready for Audit',
+    'prds/other/PRD.md': 'stays empty: Its header says "Superseded".',
+}
+
+
+def shelf_label(path: str) -> str:
+    return f'{SHELF}/{FOLDER}/{path}'
+
+
+@pytest.fixture
+def shelf(lib, projects):  # noqa: F811
+    """The one library SHELF, which no project is named after, and the two
+    connected projects NAMED and OTHER: a PRD of both with a specification
+    of each and one without a project, and a PRD of OTHER alone."""
+    import_into(lib, SHELF, SHELF_FILES, folder=FOLDER)
+    prd = shelf_typed('prds/both/PRD.md', PRD_TYPE, projects=[NAMED, OTHER])
+    shelf_typed('prds/both/features/first.md', FEATURE_TYPE, prd=prd, projects=[NAMED])
+    shelf_typed('prds/both/features/second.md', FEATURE_TYPE, prd=prd, projects=[OTHER])
+    shelf_typed('prds/both/features/loose.md', FEATURE_TYPE, prd=prd)
+    shelf_typed('prds/other/PRD.md', PRD_TYPE, projects=[OTHER])
+    Artifact.objects.filter(file__startswith=f'git/{SHELF}/').update(status=None)
+    return lib
+
+
+def test_shared_each_connected_project_lists_each_document_of_the_library_once_and_the_same(shelf):
+    before = state()
+    named, other = run(project=NAMED), run(project=OTHER)
+
+    assert named == other
+    for path, result in SHELF_EXPECTED.items():
+        assert line_for_shelf(named, path) == f'{shelf_label(path)}: {result}'
+    listed = [line for line in named if line.startswith(f'{SHELF}/')]
+    assert len(listed) == len(SHELF_EXPECTED)
+    assert named[-7:-1] == [
+        'would get Draft: 1', 'would get WIP: 1', 'would get Ready for Audit: 1', 'would get Audited: 1',
+        'stays empty: 1', 'already has a status: 0',
+    ]
+    assert state() == before
+
+
+def test_shared_a_confirmed_run_of_one_project_fills_the_documents_of_the_other_too(shelf):
+    applied = run('--apply', project=NAMED)
+    assert [line for line in applied if line.startswith(f'{SHELF}/')] == [
+        f'{shelf_label(path)}: {result.replace("gets", "set to")}' for path, result in SHELF_EXPECTED.items()]
+    after = state()
+
+    again = run('--apply', project=OTHER)
+
+    assert [line for line in again if line.startswith(f'{SHELF}/')] == [
+        f'{shelf_label("prds/other/PRD.md")}: {SHELF_EXPECTED["prds/other/PRD.md"]}']
+    assert again[-2:] == ['stays empty: 1', 'already has a status: 4']
+    assert state() == after
+
+
+def test_shared_a_project_that_is_not_connected_gets_the_present_error(shelf):
+    """A second library: each project is then connected only to the
+    repository of its own name, and neither library has one."""
+    # The import command refuses a second library, so it is made here as an older install could have it.
+    gitrepo.Repo('second-library').create()
+    assert gitrepo.list_repos() == sorted([SHELF, 'second-library'])
+    before = state()
+    with pytest.raises(CommandError, match=f"'{NAMED}' is not a project with a library repository"):
+        run(project=NAMED)
+    with pytest.raises(CommandError, match='no-such-project'):
+        run(project='no-such-project')
+    assert state() == before
+
+
+def line_for_shelf(lines: list[str], path: str) -> str:
+    found = [line for line in lines if line.startswith(f'{shelf_label(path)}: ')]
+    assert len(found) == 1, lines
+    return found[0]
