@@ -60,6 +60,8 @@ export interface Release {
   candidateSha: string | null;
   buildIdentifier: string | null;
   previewUrl: string | null;
+  /** The address of the full test run of the release commit; null or absent when the candidate job sent none. */
+  testRunUrl?: string | null;
   baseSha: string | null;
   lastVersionTag: string | null;
   proposedVersion: string | null;

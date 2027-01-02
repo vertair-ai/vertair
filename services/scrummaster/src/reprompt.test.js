@@ -130,6 +130,7 @@ function world(t) {
   w.hold = id => w.records('holds')[id];
   w.sentTo = id => w.sent.filter(message => message.id === id);
   w.rePrompts = id => w.sentTo(id).filter(message => /^re-prompt:/.test(message.dispatchId));
+  w.recoveries = id => w.sentTo(id).filter(message => /^recovery:/.test(message.dispatchId));
   w.questions = id => w.items[id].comments.filter(c => /two sessions in a row/.test(c.body));
   w.asked = id => w.commands.filter(c => c.command === 'transitionStatus' && c.workItemId === id && c.status === 'needs-clarification').length;
   w.restart = () => {
@@ -167,6 +168,12 @@ function reportOf(w, id, sent = w.sentTo(id).at(-1), status = 'completed') {
   };
 }
 const deliver = report => dispatchGatewayOperation(report, PROJECT);
+// A report of a failed session, with the reason the container gives.
+function failedReport(w, id, reason, sent = w.sentTo(id).at(-1)) {
+  const report = reportOf(w, id, sent, 'failed');
+  report.payload.reason = reason;
+  return report;
+}
 async function endsSilent(w, id) {
   const report = reportOf(w, id);
   await deliver(report);
@@ -364,6 +371,9 @@ test('REQ-04: a session whose submission throws while it is handled is not re-pr
   assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: false, recovery: null, ownPath: 'arrival' }]);
 });
 
+// A session that ended `failed`, whatever its reason, is not re-prompted. One
+// whose reason qualifies under Session Recovery REQ-01 gets that
+// specification's one new attempt instead, and never a re-prompt.
 for (const status of ['failed', 'interrupted', 'retries_exhausted']) {
   test(`REQ-04: a session reported ${status} is not re-prompted`, async t => {
     const w = await running(t);
@@ -372,6 +382,18 @@ for (const status of ['failed', 'interrupted', 'retries_exhausted']) {
     await deliver(report);
     assert.equal(w.sentTo('A').length, 1);
     assert.deepEqual(w.flight('A').reports, [{ id: report.messageId, silent: false, recovery: null, ownPath: 'arrival' }]);
+  });
+}
+for (const reason of ['exit_code_1', 'timeout']) {
+  test(`REQ-04: a session reported failed with ${reason} is not re-prompted, and gets one new attempt instead`, async t => {
+    const w = await running(t);
+    const report = failedReport(w, 'A', reason);
+    await deliver(report);
+    await deliver(report);
+    assert.equal(w.rePrompts('A').length, 0);
+    assert.deepEqual(w.recoveries('A').map(m => m.dispatchId), [`recovery:${report.messageId}`]);
+    assert.equal(w.sentTo('A').length, 2);
+    assert.equal(w.items.A.status, 'in-progress');
   });
 }
 
@@ -1285,4 +1307,39 @@ test('Session Recovery REQ-06: isRecoveryWanted holds REQ-06\'s four conditions'
   // A resume after a usage limit of the new attempt skips the conditions.
   const resume = { dispatchId: 'usage-limit:report-1', resumes: FAILED, limitedDispatch: OWN };
   assert.equal(isRecoveryWanted(item({ status: 'ready', baseline: 'ready' }), flight(OWN), resume, [FAILED, resume.dispatchId]), true);
+});
+
+// ---------------------------------------------------------------------------
+// The change to REQ-05 by Session Recovery: a silent new attempt after a
+// failed session asks a person, with its own sentence, and is not re-prompted
+// ---------------------------------------------------------------------------
+
+const { SILENT_AFTER_RECOVERY_SENTENCE } = require('./recoveryTexts');
+const SILENT_TWICE = 'A person must decide: two sessions in a row ended without reporting anything.';
+
+test('REQ-05 (Session Recovery): a silent new attempt leaves the item at needs-clarification with one comment and two dispatches in all', async t => {
+  const w = await running(t);
+  await deliver(failedReport(w, 'A', 'exit_code_1'));
+  assert.equal(w.recoveries('A').length, 1);
+  const silent = await endsSilent(w, 'A');
+  await deliver(silent);
+  await deliver(silent);
+  assert.equal(w.sentTo('A').length, 2, 'no third session');
+  assert.equal(w.rePrompts('A').length, 0);
+  const asked = w.items.A.comments.filter(c => c.body.includes(SILENT_AFTER_RECOVERY_SENTENCE));
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].source, `silent-twice:${silent.messageId}`);
+  assert.equal(w.items.A.comments.filter(c => c.body.includes(SILENT_TWICE)).length, 0);
+  assert.equal(w.asked('A'), 1);
+  assert.equal(w.items.A.status, 'needs-clarification');
+});
+
+test('REQ-05 (Session Recovery): a second silent session after a re-prompt still gives the sentence of today', async t => {
+  const w = await running(t);
+  await endsSilent(w, 'A');
+  await endsSilent(w, 'A');
+  assert.equal(w.sentTo('A').length, 2);
+  assert.equal(w.items.A.comments.filter(c => c.body.includes(SILENT_TWICE)).length, 1);
+  assert.equal(w.items.A.comments.filter(c => c.body.includes(SILENT_AFTER_RECOVERY_SENTENCE)).length, 0);
+  assert.equal(w.items.A.status, 'needs-clarification');
 });

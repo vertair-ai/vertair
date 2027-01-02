@@ -2,6 +2,12 @@
 ``python manage.py fill_document_status --project <name> [--apply]`` —
 Documents by Status REQ-01, REQ-02 and REQ-03.
 
+The repository is the one that the project is connected to
+(``prd_requests.project_repository``). Several projects can share one
+library: the command then reads and fills the same documents, once each,
+whichever of them ``--project`` names. A project that is not connected gets
+the error that names it.
+
 The operator runs it once, after ``fill_features``, first without
 ``--apply`` to read the list. It looks at each specification (Major-version
 PRD or Feature Specification) of the project's library repository, in the
@@ -47,6 +53,7 @@ from django.core.management.base import BaseCommand, CommandError
 from artifacts import header_fill
 from artifacts.models import SPECIFICATION_TYPE_NAMES, Artifact, ArtifactSupersession
 from library import build_brief, features, gitrepo
+from library.prd_requests import project_repository
 
 FIRST_LINE = ('fill_features runs first: the feature fill sets Delivered only on an empty status, '
               'so run it, without and then with --apply, before this command')
@@ -201,14 +208,15 @@ class Command(BaseCommand):
 
     @staticmethod
     def _repo(project: str) -> gitrepo.Repo:
-        """The project's library repository, or ``CommandError`` naming the
-        project before anything is read or written."""
+        """The library repository that the project is connected to
+        (``prd_requests.project_repository``, Shared Library REQ-01), or
+        ``CommandError`` naming the project before anything is read or
+        written. Every connected project of a shared library gets the same
+        repository, so each of its documents is filled once, whichever
+        project names it."""
         if not project.strip():
             raise CommandError('--project takes the name of a project')
-        try:
-            repo = gitrepo.Repo(project)
-        except gitrepo.BadPath:
-            repo = None
+        repo = project_repository(project)
         if repo is None or not repo.exists():
             raise CommandError(f'{project!r} is not a project with a library repository; nothing was written')
         return repo

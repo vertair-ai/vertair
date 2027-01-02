@@ -75,6 +75,7 @@ def serialize_release_detail(detail: WorkItemReleaseDetail | None) -> dict | Non
         'candidate_sha': detail.candidate_sha,
         'build_identifier': detail.build_identifier,
         'preview_url': detail.preview_url,
+        'test_run_url': detail.test_run_url,
         'recorded': audit_story.records_in_local_mode(detail.work_item.project),
         'baseSha': detail.base_sha,
         'contents': detail.contents,
