@@ -1,11 +1,13 @@
 // The Features view's platform layer (Features View REQ-08's list, REQ-11): Core's read of a project's features under /api/.
+// Every project shares the install's one library: Core gives the PRDs and specifications that belong to the chosen project
+// (Shared Library REQ-12), and a shared PRD stands in the list of each of its projects.
 import { getJson, postJson } from './api';
 import type { TokenTotal } from './workItems';
 
 /** A feature's group (REQ-09). */
 export type FeatureState = 'planned' | 'in-progress' | 'delivered';
 
-/** A PRD of the project's library repository, as `GET /api/features` gives it. */
+/** A PRD that belongs to the chosen project, as `GET /api/features` gives it. A shared PRD comes in the answer of each of its projects. */
 export interface FeaturePrd {
   id: string;
   /** The label that the item's read uses. */
@@ -46,8 +48,9 @@ export interface UnreadableTable {
 
 /** The whole answer of `GET /api/features` (REQ-08). */
 export interface Features {
+  /** Every project connected to the library, sorted by name. */
   projects: string[];
-  /** Null when no project has a library repository. */
+  /** The project of this answer: the one of the address, else the one that Core chooses. Null when no project is connected to the library. */
   project: string | null;
   prds: FeaturePrd[];
   features: Feature[];
@@ -55,7 +58,7 @@ export interface Features {
   storiesWithoutFeature: number;
 }
 
-/** The features of `project`, or of the first project when none is named. */
+/** The features of `project`, or of the project that Core chooses when none is named; the answer's `project` names it. */
 export function readFeatures(project?: string): Promise<Features> {
   return getJson<Features>(`/api/features${project === undefined ? '' : `?project=${encodeURIComponent(project)}`}`);
 }

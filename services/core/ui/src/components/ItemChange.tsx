@@ -90,7 +90,7 @@ export async function rereadSucceeded(onReread: Reread): Promise<boolean> {
   }
 }
 
-/** The words for a refusal: Core's `message` for a coded refusal, else this control's own text, as Core's bare `error` is no sentence for a person. */
+/** The words for a refusal: Core's `message` for a coded refusal, as it is (a `FEATURE_NOT_OFFERED` names the story's project and the specification's), else this control's own text, as Core's bare `error` is no sentence for a person. */
 function refusalOf(e: ApiError): string {
   if (typeof e.body.message === 'string') return e.body.message;
   if (e.status === 404) return 'This work item is no longer there.';
@@ -198,7 +198,7 @@ export function ItemChange({ item, onChanged, onReread }: { item: WorkItemDetail
 
 /** The first choice of the Feature field, and the label of a story without a feature (Features View REQ-03). */
 export const NO_FEATURE = 'No feature';
-/** What the Feature field says when the read of the features failed, or answered 404 for a project without a library repository. */
+/** What the Feature field says when the read of the features failed, or answered 404 for a project that is connected to no library. */
 export const FEATURES_UNREAD_TEXT = 'The features could not be loaded, so only "No feature" is offered.';
 /** The group of the features that no listed PRD governs. */
 export const NO_PRD = 'No PRD';
@@ -216,8 +216,10 @@ export interface FeatureGroup {
 }
 
 /**
- * The Feature field's choices (REQ-03): the features that have a document and are not replaced, grouped by PRD in the order of
- * the read's `prds`, with the features that no listed PRD governs last.
+ * The Feature field's choices (REQ-03): the features of the story's own project (Shared Library REQ-11), as Core's list of that
+ * project gives them, that have a document and are not replaced, grouped by PRD in the order of the read's `prds`, with the
+ * features that no listed PRD governs last. A specification of another project is never offered; Core refuses a link to one,
+ * naming both projects, and that refusal is shown as Core words it.
  */
 export function featureGroups(body: Features): FeatureGroup[] {
   const offered = body.features.filter((f) => f.document !== null && !f.replaced);

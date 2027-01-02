@@ -115,6 +115,9 @@ function CardList({ features, prds, route, label, choice }: { features: Feature[
  * A person who may request gets "Merge features" (Reshape Features REQ-16): it turns on the selection, a checkbox on each
  * Planned card that is not replaced, and "Continue" opens the merge form once two are chosen. The choice and the open form
  * live in the view, never in the address; a change of the project ends them, a change of the group or the filter keeps them.
+ * The project is the answer's `project`: the one of the address, else the one that Core chooses (Shared Library REQ-12), and the
+ * project select stands only when the answer has more than one project. The list is Core's list of that project, a shared
+ * PRD with that project's features only; the view filters nothing by project itself.
  */
 export function FeaturesView({ route, go }: { route: FeaturesRoute; go: (next: Route) => void }) {
   const [data, setData] = useState<Features | null>(null);
