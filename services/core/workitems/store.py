@@ -1533,8 +1533,9 @@ def record_release_candidate(work_item_id, *, candidate_sha: str, build_identifi
     Release's webhook instead.
 
     `test_run_url`, the address of the release commit's full test run
-    (Pipeline Test Suites REQ-14), is stored beside the preview only when the
-    report carries it; a report without it leaves the stored value as it is."""
+    (Pipeline Test Suites REQ-14), is stored beside the preview. Like the
+    preview, it is what the newest report says: a report without it leaves
+    none, so the page never links to the run of an earlier report."""
     with transaction.atomic():
         item = _record_release_candidate_fields(
             work_item_id, candidate_sha=candidate_sha, build_identifier=build_identifier,
@@ -1569,8 +1570,7 @@ def _record_release_candidate_fields(work_item_id, *, candidate_sha: str,
                               f'{detail.candidate_sha}, so the report of {candidate_sha} is refused')
     detail.build_identifier = build_identifier
     detail.preview_url = preview_url
-    if test_run_url:
-        detail.test_run_url = test_run_url
+    detail.test_run_url = test_run_url or None
     detail.save()
     return item
 

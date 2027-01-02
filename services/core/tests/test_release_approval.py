@@ -393,7 +393,7 @@ def test_req01_the_read_shows_what_the_interface_needs(alice):
         'canRequest': False, 'canCancel': True, 'canApprove': False,
         'reason': "The release's check has not started. The comments on the release hold the reason when there is one.",
         'notes': '- Checkout',
-        'candidateSha': CANDIDATE, 'buildIdentifier': 'build-7', 'previewUrl': REPORT['previewUrl'],
+        'candidateSha': CANDIDATE, 'buildIdentifier': 'build-7', 'testRunUrl': None, 'previewUrl': REPORT['previewUrl'],
         'baseSha': BASE, 'contents': recorded['contents'], 'lastVersionTag': 'v1.2.3', 'proposedVersion': 'v1.2.4',
         'proposalRule': 'patch', 'version': None, 'mergeSha': None, 'deployedAt': None, 'tag': None,
         'canCheck': False, 'check': None,

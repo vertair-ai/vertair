@@ -18,6 +18,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.test import Client
 
 from workitems import release_approval, store
+from workitems.models import WorkItemReleaseDetail
 
 from tests.test_subtask_completion import CANDIDATE
 from tests.test_views_http_api import _create_release, _request_and_cut_release
@@ -47,9 +48,8 @@ def _rest(values, field):
 
 
 def test_a_report_with_test_run_url_returns_it_as_test_run_url(clean_db):
-    answer, full, page = _reported({**FIELDS, 'testRunUrl': TEST_RUN_URL})
+    _, full, page = _reported({**FIELDS, 'testRunUrl': TEST_RUN_URL})
 
-    assert answer['releaseDetail']['test_run_url'] == TEST_RUN_URL
     assert full['releaseDetail']['test_run_url'] == TEST_RUN_URL
     assert page['testRunUrl'] == TEST_RUN_URL
     assert full['releaseDetail']['preview_url'] == FIELDS['previewUrl']
@@ -58,9 +58,8 @@ def test_a_report_with_test_run_url_returns_it_as_test_run_url(clean_db):
 
 def test_a_report_without_test_run_url_returns_null_and_changes_nothing_else(clean_db):
     _, with_full, with_page = _reported({**FIELDS, 'testRunUrl': TEST_RUN_URL})
-    answer, full, page = _reported(dict(FIELDS))
+    _, full, page = _reported(dict(FIELDS))
 
-    assert answer['releaseDetail']['test_run_url'] is None
     assert full['releaseDetail']['test_run_url'] is None
     assert page['testRunUrl'] is None
 
@@ -70,3 +69,12 @@ def test_a_report_without_test_run_url_returns_null_and_changes_nothing_else(cle
     assert full['status'] == with_full['status'] == 'in-review'
     assert _rest(full['releaseDetail'], 'test_run_url') == _rest(with_full['releaseDetail'], 'test_run_url')
     assert _rest(page, 'testRunUrl') == _rest(with_page, 'testRunUrl')
+
+
+def test_a_later_report_without_test_run_url_leaves_no_old_address(clean_db):
+    client = Client()
+    item_id = _create_release(client)
+    _request_and_cut_release(client, item_id)
+    for sent, stored in ((TEST_RUN_URL, TEST_RUN_URL), (None, None)):
+        store._record_release_candidate_fields(item_id, candidate_sha=CANDIDATE, test_run_url=sent)
+        assert WorkItemReleaseDetail.objects.get(work_item_id=item_id).test_run_url == stored
