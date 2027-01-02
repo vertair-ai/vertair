@@ -252,6 +252,8 @@ Nothing else is yours to do, and the **Tasks** view is where you watch it happen
 
 A comment that starts with "Held, not dispatched yet" means that the work item waits for other work: a work item that blocks it, a repair of the project's failed integration build, or work in progress on the same files. You need not do anything, because Vertair starts a held work item by itself once nothing holds it. The page `/django-admin/workitems/workitem/admission/` lists the work in flight and the work held for the project you choose, with the reasons.
 
+A comment that starts with "The session failed" gives the cause of a failed agent session. When it also says "This is its one new attempt", you need not do anything: Vertair starts a new session for the work item by itself, and the item stays in progress meanwhile.
+
 ### Filing a bug or an improvement
 
 The form **New work item** also files a bug or an improvement. Choose `bug` or `improvement` under **Type**; the form offers `story`, `task`, `bug` and `improvement`, in this order. A bug is code that does not work as intended. An improvement changes something that works as intended but is poorly designed, or costs too much to keep.
@@ -535,11 +537,12 @@ It gives the type to a decision that the earlier release completed while the upg
 
 ### Upgrading to the table of moves
 
-This release gives Core one table of every move that a work item can make, and Core refuses any other move; see [A refused move](#a-refused-move). It adds no column and changes no row. Before you install it, compare the table with the moves that your installation has made. A move that your work needs and the table lacks would be refused after the upgrade. Take these steps once, in this order:
+This release gives Core one table of every move that a work item can make, and Core refuses any other move; see [A refused move](#a-refused-move). The table itself adds no column and changes no row. Before you install it, compare the table with the moves that your installation has made. A move that your work needs and the table lacks would be refused after the upgrade. Take these steps once, in this order:
 
-1. Back up, as [Upgrading](#upgrading) says. Leave the earlier version running.
-2. Check out the new version, and build Core's image without starting it. In `services/core`, run `docker compose build migrate`.
-3. In `services/core`, run the comparison from the new image on the database of the earlier version:
+1. Change each script of yours that moves items inside Core for a person, so that it gives the origin `external-api`. The earlier version already accepts that origin. Without it, Core takes the move for one of Vertair's own, and the new version refuses a move that only a person can make.
+2. Back up, as [Upgrading](#upgrading) says. Leave the earlier version running.
+3. Check out the new version, and build Core's image without starting it. In `services/core`, run `docker compose build migrate`.
+4. In `services/core`, run the comparison from the new image on the database of the earlier version:
 
    ```bash
    docker compose run --rm --no-deps migrate python manage.py compare_moves --project <name> --person <actor>
@@ -549,7 +552,8 @@ This release gives Core one table of every move that a work item can make, and C
 
    - `--project <name>` compares only the moves of that project's items. Without it, every project counts.
    - `--person <actor>` counts the moves of that actor as a person's, whatever the record says. Give it for a script or an account that moved items for a person. You can give it more than once.
-4. Read the lines. When `Without a row` is 0, install the new version, as [Upgrading](#upgrading) says: run `docker compose up --exit-code-from vertair` in the root of the checkout.
+5. Read the lines. When `Without a row` is 0, install the new version, as [Upgrading](#upgrading) says: run `docker compose up --exit-code-from vertair` in the root of the checkout.
+6. On the first days, read Core's log for lines with `move refused`. Each names a move that the table does not allow.
 
 Each line is one group of moves with the same kind of item, the same two statuses, the same maker and the same actor, the largest group first:
 
@@ -578,7 +582,7 @@ The command ends normally also when moves have no row.
 
 **A line without a row.** Report each line that says `no row` before you install the new version, with the whole line. Do not install it until the report is answered: after the upgrade, Core refuses that move. A line with an `unknown` maker and a person among its makers can be a script that worked for a person; run the command again with `--person <actor>` for it.
 
-**The way back.** Core's database needs no step, because the release changes no table. Check out the earlier version and run `docker compose up --exit-code-from vertair`. The earlier version refuses no move by the table. An item keeps the status that it had when you went back.
+**The way back.** Core's database needs no step. The release adds columns and tables for the projects and the facts of documents and for the address of a release's test run, and the earlier version ignores them. Check out the earlier version and run `docker compose up --exit-code-from vertair`. The earlier version refuses no move by the table. An item keeps the status that it had when you went back.
 
 ### Upgrading to decision status
 
@@ -875,7 +879,7 @@ docker compose run --rm -v <absolute path>:/import:ro api python manage.py libra
 
 - `<absolute path>` is the folder on the host. It is mounted read-only, for this one run only.
 - `<folder>/` is where the files land inside the repository, for example `strategy/`.
-- `<repository>` is the name of the library repository. For the first import, choose one, or leave out `--repo` to get `library`.
+- `<repository>` is the name of the library repository. For the first import, give the name of your first project, because a document without a stored project then belongs to that project. Without `--repo`, the library is named `library`, and such documents belong to no project.
 
 The command lists every file it will register before it writes anything.
 It skips symbolic links and anything under a `.git` directory.
@@ -1067,7 +1071,7 @@ Below the box stand the words of each failure, such as "Returns to in-progress."
 | **Release** | `in-review` | From in-review to done. A person approves the release candidate. | From in-review to cancelled. A person cancels the release before it is merged. | Ends at cancelled. A new item starts at proposed. |
 | **Approval** | `ready` | From ready to done. The person approves the document. | From ready to cancelled. The person sends the document back. | Ends at cancelled. A new item starts at ready. |
 
-When a failure ends the item, the status `cancelled` stands beside the box, and the line leads from there to the first status of a new item.
+When a failure ends the item, the status `cancelled` stands beside the box, and the line leads from the box to the first status of a new item.
 
 ### Reading a path
 
@@ -1293,7 +1297,7 @@ An install with one project shows no project anywhere, and no control for one.
 
 **Where the projects stand.** With more than one project, they show in two places:
 
-- The open document shows **Projects** for a PRD, or **Project** for a specification, under its status in **Facts in Vertair**. A document without a project shows nothing there.
+- The open document shows **Projects** for a PRD, or **Project** for a specification, under its status in **Facts in Vertair**. A specification without a project shows nothing there, and a PRD without one shows **Projects: none**.
 - The list **Folders** shows the projects of each PRD and specification in its row.
 
 A specification of a shared PRD that has no project of that PRD shows "project missing" in the place of the name.
@@ -1311,12 +1315,12 @@ A specification of a shared PRD that has no project of that PRD shows "project m
 
 A *shared PRD* is a PRD with more than one project. An older PRD has no stored projects, so the second row gives its project. Its file is not changed.
 
-**Who can change them.** A person who may change documents, the permission `artifacts.change_artifact`, as for a status. The link **Change projects** stands beside the projects when a change is possible: for a PRD in the library, and for a specification of a shared PRD. It shows to every person. A person without the permission is refused when they save, with the refusal of a status change.
+**Who can change them.** A person who may change documents, the permission `artifacts.change_artifact`, as for a status. The link **Change projects** stands beside the projects when a change is possible: for a PRD in the library, and for a specification of a shared PRD. A person without that permission cannot read the library, so they do not see the link.
 
 - For a PRD, tick one or more projects. The first one is marked "(first)", and **Make first** moves another one to the first place. The choice offers the connected projects and the PRD's present ones.
 - For a specification of a shared PRD, choose one of the PRD's projects.
 
-**Correcting a wrong project** takes three steps:
+**Correcting a wrong project** of a PRD that has specifications takes three changes, because a project in use cannot be removed: first add the right project to the PRD, then change its specifications to that project, and then remove the wrong project from the PRD. Each change is made like this:
 
 1. Open the document, and click **Change projects**.
 2. Choose the right projects, or the right project.
@@ -1326,7 +1330,7 @@ A *shared PRD* is a PRD with more than one project. An older PRD has no stored p
 
 | Core says | What to do |
 |---|---|
-| the project `<project>` is in use by: `<titles>` | A specification on `main` belongs to the project you removed from the PRD. Change that specification to another project first, then remove the project. |
+| the project `<project>` is in use by: `<titles>` | A specification on `main` belongs to the project you removed from the PRD. Add the right project to the PRD first, change that specification to it, and then remove the project. |
 | the projects of its Major-version PRD: `<projects>` | A specification of a shared PRD needs one of the PRD's projects. Choose one of those named. |
 | a Major-version PRD belongs to at least one project | Tick at least one project. |
 | `<project>`, the name alone | The project is not registered, or it is not connected to the library. |
