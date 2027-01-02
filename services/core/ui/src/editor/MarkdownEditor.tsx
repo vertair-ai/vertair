@@ -2,8 +2,9 @@ import { isolateHistory, redo, redoDepth, selectAll, undo, undoDepth } from '@co
 import { EditorState, Transaction, type Extension, type StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
+import { caretOffset, keepCaretVisible, keepCellInPlace } from './caretAnchor';
 import { linkAt } from './linkAt';
-import { cellLinkAt, focusTableCell, releaseTable, runTableOp, tableTargetListener, type TableOp, type TableTarget } from './tables';
+import { caretCell, cellLinkAt, cellSourcePos, focusTableCell, releaseTable, runTableOp, tableTargetListener, type TableOp, type TableTarget } from './tables';
 import { type Format } from '../components/formatting';
 import { diff, formatView } from './formatCommands';
 import { createCommentThread, formatCommentMarker, normalizeAnchor, serializeCommentThread, effectiveCommentCreationPosition, AGENT_GUIDANCE, hasAgentGuidance } from '../comment-threads';
@@ -246,9 +247,29 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
     if (!v) return;
     const want = modeExtension(props.raw);
     if (modeCompartment.get(v.state) === want) return;
-    v.dispatch({ effects: modeCompartment.reconfigure(want) });
-    // The switch button took focus with its click; give it back so the caret shows and keys edit.
-    v.focus();
+    // Before the switch: how far the caret's line is below the top of the visible area (null when out of view).
+    const before = caretOffset(v, caretRectOf(v)?.top);
+    // Formatted -> Raw from a focused cell: the caret goes to the same place in the cell's source.
+    const cell = props.raw ? focusedCell(v) : null;
+    const inSource = cell ? cellSourcePos(v, cell.td, cell.offset) : null;
+    const head = inSource ?? v.state.selection.main.head;
+    // Neither the mode nor the caret is a change of the text: no undo step, and the document stays as saved.
+    v.dispatch({
+      selection: inSource === null ? undefined : { anchor: inSource },
+      effects: [modeCompartment.reconfigure(want), keepCaretVisible(head, before)],
+    });
+    // The switch button took focus with its click; give it back so the caret shows and keys edit. On a touch
+    // screen that would open the keyboard (REQ-23): the focus stays where it is.
+    const touch = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    if (!touch) v.focus();
+    // In Formatted the caret in a table is its cell: enter it, and put its row where the caret's line stood.
+    if (!props.raw) {
+      const td = caretCell(v);
+      if (td) {
+        if (!touch) td.focus({ preventScroll: true });
+        keepCellInPlace(v, td, before);
+      }
+    }
     reportLink();
   }, [props.raw, props.tabId]);
 
