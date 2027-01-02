@@ -28,6 +28,7 @@ from pyoxigraph import Literal, NamedNode
 
 from extraction.models import OUTCOME_EXTRACTED, OUTCOME_FAILED, ExtractionRecord
 from semantics import driver
+from semantics.declarations import header as declared_header
 from semantics.derivation import Derivation, Registry, SourceReference, Statement
 from semantics.vocabulary import AIG, RDF_TYPE
 
@@ -80,6 +81,25 @@ def document(identifier=None, title=None, version=None, cites=(), field='Documen
     lines.append('')
     lines += [f'Cites: {c}' for c in cites]
     return '\n'.join(lines) + '\n'
+
+
+def header_facts(text: str | None) -> tuple[str | None, str | None]:
+    """The values of a text's header rows "Document ID" and "Target version",
+    each a string, or None where the header does not declare it (or there is
+    no text). These are the two facts Core's record carries for a document
+    (``documentIdentifier`` and ``targetVersion``), as the fill gives them."""
+    if not text:
+        return None, None
+    fields = declared_header.read(text).fields
+    identifier, version = fields.get('Document ID'), fields.get('Target version')
+    return (identifier.value if identifier else None), (version.value if version else None)
+
+
+def facts(text: str | None) -> dict:
+    """``header_facts`` as the keyword arguments of ``MetaCore``'s ``upload``,
+    ``reupload`` and ``set_facts``."""
+    identifier, version = header_facts(text)
+    return {'document_identifier': identifier, 'target_version': version}
 
 
 def record(artifact_id: str, text: str, *, updated_at=None, outcome=OUTCOME_EXTRACTED, filename='doc.md'):

@@ -15,7 +15,7 @@ from django.core.management import call_command
 from django.db import connections
 
 from semantics.declarations.events import STREAM
-from tests.semantics_support import record
+from tests.semantics_support import facts, record
 from tests.test_semantics_declarations_support import stream  # noqa: F401 - fixture
 from tests.test_semantics_query_support import (  # noqa: F401 - fixtures
     _production_cache_is_fresh, http, meta_core)
@@ -45,8 +45,9 @@ def _until(predicate, timeout=30.0):
 def test_run_semantics_serves_queries_while_it_derives(tmp_path, settings, meta_core, stream):
     settings.MEMORY_SEMANTICS_STORE = str(tmp_path / 'store')
     settings.MEMORY_SEMANTICS_FOLLOW_SECONDS = 0.2
-    first = meta_core.upload('Feature Specification')
-    record(first, HEADER.format(title='First', identifier='RUN-1'))
+    first_text = HEADER.format(title='First', identifier='RUN-1')
+    first = meta_core.upload('Feature Specification', **facts(first_text))
+    record(first, first_text)
     port = _free_port()
     url = f'http://127.0.0.1:{port}/sparql'
     failures = []
@@ -75,9 +76,10 @@ def test_run_semantics_serves_queries_while_it_derives(tmp_path, settings, meta_
     _until(lambda: answered(['RUN-1']))
     # A document typed in Core and extracted while it serves is derived by the
     # loop and answered.
-    second = meta_core.upload('Feature Specification')
+    second_text = HEADER.format(title='Second', identifier='RUN-2')
+    second = meta_core.upload('Feature Specification', **facts(second_text))
     stream.xadd(STREAM, meta_core.metadata_event(second))
-    record(second, HEADER.format(title='Second', identifier='RUN-2'))
+    record(second, second_text)
     _until(lambda: answered(['RUN-1', 'RUN-2']))
     # And the process's endpoint refuses an update by the update operation.
     refused = http(url, method='POST', body=b'DELETE WHERE { ?s ?p ?o }', content_type='application/sparql-update')

@@ -11,7 +11,7 @@ from extraction.models import ExtractionRecord
 from semantics import declarations, derivation, driver, profile
 from semantics.specifications.derive import SpecificationDeriver
 from semantics.specifications.resolve import SpecificationResolver
-from tests.semantics_support import close, record, select, statements
+from tests.semantics_support import close, facts, record, select, statements
 from tests.test_semantics_query_support import entity_iri
 from tests.test_semantics_specifications_support import (  # noqa: F401 - fixtures
     AIG, FEATURE, REC, SpecLayer, _production_cache_is_fresh, fixture_text, meta_core, spec)
@@ -58,9 +58,9 @@ def test_the_production_registry_holds_the_deriver_and_the_resolver():
 
 def test_the_production_registry_derives_entities_and_a_citation_across_documents(tmp_path, meta_core):
     """The registry ``SemanticsConfig.ready`` fills, driven as ``run_semantics`` drives it."""
-    fixture = meta_core.upload(FEATURE)
+    fixture = meta_core.upload(FEATURE, **facts(fixture_text('fixture.md')))
     record(fixture, fixture_text('fixture.md'), filename='fixture.md')
-    citing = meta_core.upload(FEATURE)
+    citing = meta_core.upload(FEATURE, **facts(fixture_text('citing.md')))
     record(citing, fixture_text('citing.md'), filename='citing.md')
     declarations.CORE.catch_up()
     semantics = driver.open_store(tmp_path / 'store', profile.BUILT_IN, derivation.REGISTRY)
@@ -417,7 +417,7 @@ def test_a_diagnostic_is_withdrawn_when_the_condition_is_fixed(spec):
     diag = spec.upload('diagnostics.md')
     spec.settle()
     assert 'duplicate-id' in diagnostics_by_code(spec)
-    record(diag, fixture_text('diagnostics.md').replace('## REQ-01 — Second definition', '## REQ-04 — Second'),
-           updated_at=spec.core.reupload(diag), filename='diagnostics.md')
+    fixed = fixture_text('diagnostics.md').replace('## REQ-01 — Second definition', '## REQ-04 — Second')
+    record(diag, fixed, updated_at=spec.core.reupload(diag, **facts(fixed)), filename='diagnostics.md')
     spec.settle()
     assert 'duplicate-id' not in diagnostics_by_code(spec)

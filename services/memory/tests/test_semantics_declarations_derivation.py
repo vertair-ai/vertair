@@ -2,6 +2,9 @@
 (REQ-01 to REQ-04, REQ-06 to REQ-08): extraction records and Core's metadata
 (over HTTP) in, ``Semantics.step`` over the built-in profile, the store out."""
 
+import json
+import urllib.request
+
 import pytest
 from pyoxigraph import Literal, NamedNode
 
@@ -9,10 +12,12 @@ from extraction.models import OUTCOME_FAILED
 from index.embedding import pinned
 from index.models import CLASS_PLATFORM, SCOPE_PLATFORM, IndexUnit
 from index.models import EMBEDDING_BYTES
+from semantics.declarations.events import STREAM
 from semantics.vocabulary import AIG
-from tests.semantics_support import doc_iri, has, later, new_id, record, statements
+from tests.semantics_support import doc_iri, facts, has, header_facts, later, new_id, record, statements
 from tests.test_semantics_declarations_support import (  # noqa: F401 - fixtures
     HEADER, SIX_TYPES, _production_cache_is_fresh, declared, layer, meta_core)
+from tests.test_semantics_acceptance_support import acore, stream_clean  # noqa: F401 - fixtures
 
 pytestmark = pytest.mark.django_db
 
@@ -21,8 +26,9 @@ IDENT = 'urn:vertair:ontology:documentIdentifier'
 
 def _typed(meta_core, layer, doc_type='Feature Specification', identifier='FEATURE-X', title='Feature X',
            version='7.0', **kwargs):
-    artifact = meta_core.upload(doc_type)
-    record(artifact, HEADER.format(title=title, identifier=identifier, version=version), **kwargs)
+    text = HEADER.format(title=title, identifier=identifier, version=version)
+    artifact = meta_core.upload(doc_type, **facts(text))
+    record(artifact, text, **kwargs)
     layer.cache.catch_up()
     return artifact
 
@@ -64,8 +70,9 @@ def test_every_reference_leads_to_the_extracted_line_that_declares_it(meta_core,
 
 def test_a_document_holds_exactly_what_it_declares(meta_core, layer):
     full = _typed(meta_core, layer, identifier='FULL-ID')
-    partial = meta_core.upload('Feature Specification')
-    record(partial, '| Field | Value |\n| --- | --- |\n| Document ID | ONLY-ID |\n')
+    partial_text = '| Field | Value |\n| --- | --- |\n| Document ID | ONLY-ID |\n'
+    partial = meta_core.upload('Feature Specification', **facts(partial_text))
+    record(partial, partial_text)
     layer.cache.catch_up()
     layer.settle()
     assert declared(layer, partial, 'documentIdentifier') == ['ONLY-ID']
@@ -81,8 +88,9 @@ def test_an_untyped_file_derives_nothing_records_no_diagnostic_and_is_counted(me
     layer.cache.catch_up()
     layer.settle()
     assert layer.query('SELECT ?n WHERE { aig:library aig:untypedDocumentCount ?n }') == [{'n': '1'}]
-    image, markdown = meta_core.upload(), meta_core.upload()
-    record(markdown, HEADER.format(title='Notes', identifier='NOTES-1', version='7.0'))
+    notes = HEADER.format(title='Notes', identifier='NOTES-1', version='7.0')
+    image, markdown = meta_core.upload(), meta_core.upload(**facts(notes))
+    record(markdown, notes)
     record(image, '', outcome=OUTCOME_FAILED)                      # an image: V6 records a failed extraction
     layer.cache.catch_up()
     layer.settle()
@@ -93,8 +101,9 @@ def test_an_untyped_file_derives_nothing_records_no_diagnostic_and_is_counted(me
 
 
 def test_typing_a_file_removes_it_from_the_count_and_derives_its_declarations(meta_core, layer):
-    artifact = meta_core.upload()
-    record(artifact, HEADER.format(title='T', identifier='LATE-ID', version='7.0'))
+    text = HEADER.format(title='T', identifier='LATE-ID', version='7.0')
+    artifact = meta_core.upload(**facts(text))
+    record(artifact, text)
     layer.cache.catch_up()
     layer.settle()
     assert declared(layer, artifact, 'documentIdentifier') == []
@@ -133,12 +142,13 @@ def test_a_reuploaded_documents_old_identifier_is_not_returned_until_the_new_one
     artifact = _typed(meta_core, layer, identifier='OLD-ID')
     layer.settle()
     assert declared(layer, artifact, 'documentIdentifier') == ['OLD-ID']
-    new_stamp = meta_core.reupload(artifact)
+    new_text = HEADER.format(title='Feature X', identifier='NEW-ID', version='7.0')
+    new_stamp = meta_core.reupload(artifact, **facts(new_text))
     layer.cache.refresh_artifact(artifact)          # what Core's artifact.uploaded event does
     layer.settle()                                    # V6 has not re-extracted yet
     assert declared(layer, artifact, 'documentIdentifier') == []
     assert declared(layer, artifact, 'title') == []
-    record(artifact, HEADER.format(title='Feature X', identifier='NEW-ID', version='7.0'), updated_at=new_stamp)
+    record(artifact, new_text, updated_at=new_stamp)
     layer.settle()
     assert declared(layer, artifact, 'documentIdentifier') == ['NEW-ID']
 
@@ -149,8 +159,9 @@ def test_an_extraction_newer_than_what_memory_last_read_is_current(meta_core, la
     extraction, and the extraction is derived."""
     artifact = _typed(meta_core, layer, identifier='OLD-ID')
     layer.settle()
-    new_stamp = meta_core.reupload(artifact)                     # Memory has not read this yet
-    record(artifact, HEADER.format(title='Feature X', identifier='NEW-ID', version='7.0'), updated_at=new_stamp)
+    new_text = HEADER.format(title='Feature X', identifier='NEW-ID', version='7.0')
+    new_stamp = meta_core.reupload(artifact, **facts(new_text))  # Memory has not read this yet
+    record(artifact, new_text, updated_at=new_stamp)
     layer.settle()
     assert declared(layer, artifact, 'documentIdentifier') == ['NEW-ID']
 
@@ -286,9 +297,59 @@ def test_the_duplicate_is_withdrawn_when_one_artifact_changes_its_identifier(met
     first = _typed(meta_core, layer, identifier='SAME-ID')
     second = _typed(meta_core, layer, identifier='SAME-ID')
     layer.settle()
-    stamp = meta_core.reupload(second)
+    new_text = HEADER.format(title='Feature X', identifier='NEW-ID', version='7.0')
+    stamp = meta_core.reupload(second, **facts(new_text))
     layer.cache.refresh_artifact(second)
-    record(second, HEADER.format(title='Feature X', identifier='NEW-ID', version='7.0'), updated_at=stamp)
+    record(second, new_text, updated_at=stamp)
     layer.settle()
     assert layer.query('SELECT ?d WHERE { ?d a aig:Diagnostic ; aig:code "duplicate-document-id" }') == []
     assert declared(layer, first, 'ambiguousIdentifier') == []
+
+
+# --- The two facts of Core's record (Facts about a Document, REQ-08) -----------------
+
+def test_header_facts_reads_the_document_id_and_the_target_version_rows():
+    assert header_facts(HEADER.format(title='T', identifier='FEATURE-X', version='7.0')) == ('FEATURE-X', '7.0')
+    assert header_facts('| Field | Value |\n| --- | --- |\n| Document ID | ONLY-ID |\n') == ('ONLY-ID', None)
+    assert header_facts('| Field | Value |\n| --- | --- |\n| Target version | 7.1 |\n') == (None, '7.1')
+    assert header_facts('# A notes file\n\nNo header here.\n') == (None, None)
+    assert header_facts('') == (None, None)
+    assert facts(HEADER.format(title='T', identifier='FEATURE-X', version='7.0')) \
+        == {'document_identifier': 'FEATURE-X', 'target_version': '7.0'}
+
+
+def _meta_record(meta_core, artifact) -> dict:
+    with urllib.request.urlopen(f'{meta_core.url}/artifacts/{artifact}?record=true', timeout=30) as reply:
+        return json.loads(reply.read())
+
+
+def test_meta_cores_record_carries_the_two_facts_and_set_facts_changes_them(meta_core):
+    bare = meta_core.upload('Build Brief')
+    assert (_meta_record(meta_core, bare)['documentIdentifier'], _meta_record(meta_core, bare)['targetVersion']) \
+        == (None, None)
+    artifact = meta_core.upload('Feature Specification', document_identifier='FEATURE-X', target_version='7.0')
+    before = _meta_record(meta_core, artifact)
+    assert (before['documentIdentifier'], before['targetVersion']) == ('FEATURE-X', '7.0')
+    meta_core.set_facts(artifact, target_version='7.1')
+    after = _meta_record(meta_core, artifact)
+    assert (after['documentIdentifier'], after['targetVersion']) == ('FEATURE-X', '7.1')
+    assert after['updatedAt'] > before['updatedAt']
+    meta_core.set_facts(artifact, document_identifier=None)
+    cleared = _meta_record(meta_core, artifact)
+    assert (cleared['documentIdentifier'], cleared['targetVersion']) == (None, '7.1')
+    assert cleared['updatedAt'] > after['updatedAt']
+
+
+def test_acceptance_cores_record_takes_the_two_facts_from_the_content_and_set_facts_changes_them(acore, stream_clean):
+    artifact = acore.upload(HEADER.format(title='T', identifier='FEATURE-X', version='7.0').encode('utf-8'))
+    before = acore.record(artifact)
+    assert (before['documentIdentifier'], before['targetVersion']) == ('FEATURE-X', '7.0')
+    announced = stream_clean.xlen(STREAM)
+    acore.set_facts(artifact, document_identifier='FEATURE-Y')
+    after = acore.record(artifact)
+    assert (after['documentIdentifier'], after['targetVersion']) == ('FEATURE-Y', '7.0')
+    assert after['updatedAt'] > before['updatedAt']
+    assert stream_clean.xlen(STREAM) == announced                  # set_facts announces nothing
+    acore.reupload(artifact, b'# No header\n')
+    replaced = acore.record(artifact)
+    assert (replaced['documentIdentifier'], replaced['targetVersion']) == (None, None)
