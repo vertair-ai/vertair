@@ -63,10 +63,12 @@ test('each view opens in one click from any other, and the current one is marked
 
 test('a fragment naming the task view and a project opens that board', async () => {
   mockApi({ workItems: [...WORK, { ...WORK[0], id: 'w2', project: 'beta', display_name: 'Beta item' }] });
-  renderApp('#/tasks?project=beta');
+  const user = renderApp('#/tasks?project=beta');
   expect(await screen.findByRole('link', { name: 'Beta item' })).toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'Story one' })).toBeNull();
-  expect(screen.getByRole('combobox', { name: 'Project' })).toHaveValue('beta');
+  // The filters stand behind their icon: the Project choice is read in their modal.
+  await user.click(screen.getByRole('button', { name: /^Filters/ }));
+  expect(within(await screen.findByRole('dialog', { name: 'Filters' })).getByRole('combobox', { name: 'Project' })).toHaveValue('beta');
 });
 
 test('without a session the page shows only the login link, with next set to /', async () => {

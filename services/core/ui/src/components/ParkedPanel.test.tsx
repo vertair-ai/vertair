@@ -114,9 +114,16 @@ test('a cause this version does not know still shows its reason and offers Resum
 });
 
 test('Resume posts an empty body with the CSRF token; the modal and the board then show the item without the marker', async () => {
-  const { api, user } = setup('#/tasks?project=alpha&item=s1');
+  const { api, user } = setup('#/tasks?project=alpha');
+  // The filters stand behind their icon (R7): the count of parked items is read in their modal, which is closed again.
+  await user.click(await screen.findByRole('button', { name: /^Filters/ }));
+  const filters = await screen.findByRole('dialog', { name: 'Filters' });
+  await vi.waitFor(() => expect(within(filters).getByRole('checkbox', { name: /^Parked/ })).toHaveAccessibleName('Parked (5)'));
+  await user.click(within(filters).getByRole('button', { name: 'Close' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  // The item's modal opens from its card.
+  await user.click(screen.getByRole('link', { name: 'Parked subtask' }));
   await within(await screen.findByRole('dialog')).findByRole('region', { name: 'Parked' });
-  await vi.waitFor(() => expect(screen.getByRole('checkbox', { name: /^Parked/ })).toHaveAccessibleName('Parked (5)'));
   await user.click(within(panel()).getByRole('button', { name: 'Resume' }));
   await vi.waitFor(() => expect(within(dialog()).queryByRole('region', { name: 'Parked' })).toBeNull());
   const [call] = resumeCalls(api);
@@ -126,9 +133,12 @@ test('Resume posts an empty body with the CSRF token; the modal and the board th
   expect(call.headers.get('X-CSRFToken')).toBe('tok');
   expect(api.resumes).toEqual(['s1']);
   // The view behind shows it too, without a new read.
-  expect(screen.getByRole('checkbox', { name: /^Parked/, hidden: true })).toHaveAccessibleName('Parked (4)');
   const card = screen.getByRole('link', { name: 'Parked subtask', hidden: true });
   expect(within(card).queryByText('Parked')).toBeNull();
+  await user.click(within(dialog()).getByRole('button', { name: 'Close' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await user.click(screen.getByRole('button', { name: /^Filters/ }));
+  expect(within(await screen.findByRole('dialog', { name: 'Filters' })).getByRole('checkbox', { name: /^Parked/ })).toHaveAccessibleName('Parked (4)');
 });
 
 test('two clicks send one request: the button is disabled while its request runs', async () => {
