@@ -37,8 +37,8 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from . import credentials, readstore, storage
-from .models import (CALLER_AGENT, CALLER_PERSON, SCOPE_REGISTER, SCOPE_STATUS, Artifact, MetadataRefused, UNSET,
-                     apply_metadata)
+from .models import (CALLER_AGENT, CALLER_PERSON, FACT_DOCUMENT_IDENTIFIER, FACT_TARGET_VERSION, SCOPE_REGISTER,
+                     SCOPE_STATUS, Artifact, MetadataRefused, UNSET, apply_metadata)
 from .registration import RegistrationRefused, register_incoming
 
 # REQ-12: a body may name an actor; it is never read.
@@ -204,6 +204,21 @@ def projects_key(body: dict, key: str = 'projects'):
     return list(value)
 
 
+def fact_key(body: dict, key: str):
+    """One of a document's two facts a body names (Facts about a Document
+    REQ-05): the string as it is, ``''`` for ``null``, which clears the fact,
+    or ``UNSET`` when the key is absent. Raises ``ValueError`` on anything
+    else. Whether the string is a valid fact is ``apply_metadata``'s to judge."""
+    value = body.get(key, UNSET)
+    if value is UNSET:
+        return value
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise ValueError(f'{key} must be a string or null')
+    return value
+
+
 def refusal_response(err: MetadataRefused) -> JsonResponse:
     """The answer to a refused metadata call: a coded refusal's ``error`` is
     its code (REQ-09, REQ-10); any other keeps its reason as ``error``."""
@@ -243,7 +258,9 @@ def set_metadata(request, artifact_id):
     ``governingPrd`` (the artifact id of a Feature Specification's PRD,
     required when ``type`` makes the document one), ``projects`` (a list of
     different project names, for a PRD or a Feature Specification; Shared
-    Library REQ-05),
+    Library REQ-05), ``documentIdentifier`` and ``targetVersion`` (the
+    document's two facts, a string, or null or an empty string to clear the
+    fact; Facts about a Document REQ-05),
     ``sessionId`` (an agent's session), ``taskId`` (the delivery-check task,
     for an agent's Delivered), ``basis`` (the artifact ids that decide
     Delivered), ``actor`` (ignored). A type and a
@@ -253,8 +270,11 @@ def set_metadata(request, artifact_id):
     The caller class (Definition Work Tracking REQ-10) is the credential's:
     an agent with ``status``, or a person's admin session. A refusal that
     has a code (``status-not-on-ladder``, ``no-statuses-for-type``: 400;
-    ``status-not-settable-by-caller``: 403) answers with the code as
-    ``error`` and the reason as ``message``.
+    ``status-not-settable-by-caller``: 403; ``DOCUMENT_ID_INVALID``,
+    ``TARGET_VERSION_INVALID``: 400; ``DOCUMENT_ID_IN_USE``: 409) answers
+    with the code as ``error`` and the reason as ``message``. No key sets an
+    approval (Facts about a Document REQ-06): ``approval`` and its like are
+    unknown keys, refused 400.
     """
     credential = credentials.authenticate(request)
     if credential is None:
@@ -277,10 +297,12 @@ def set_metadata(request, artifact_id):
         task_id, basis = delivered_keys(body)
         governing_prd = governing_prd_key(body)
         projects = projects_key(body)
+        document_identifier = fact_key(body, FACT_DOCUMENT_IDENTIFIER)
+        target_version = fact_key(body, FACT_TARGET_VERSION)
     except ValueError as err:
         return JsonResponse({'error': str(err)}, status=400)
-    unknown = set(body) - {'type', 'status', 'supersedes', 'governingPrd', 'projects', 'sessionId', 'taskId',
-                           'basis', IGNORED_ACTOR_KEY}
+    unknown = set(body) - {'type', 'status', 'supersedes', 'governingPrd', 'projects', FACT_DOCUMENT_IDENTIFIER,
+                           FACT_TARGET_VERSION, 'sessionId', 'taskId', 'basis', IGNORED_ACTOR_KEY}
     if unknown:
         return JsonResponse({'error': f'unknown keys: {sorted(unknown)}'}, status=400)
     for key in ('type', 'status'):
@@ -310,6 +332,7 @@ def set_metadata(request, artifact_id):
             status=body['status'] if 'status' in body else UNSET,
             supersedes=supersedes, agent_id=credential.name if credential is not None else None,
             task_id=task_id, basis=basis, governing_prd=governing_prd, projects=projects,
+            document_identifier=document_identifier, target_version=target_version,
         )
     except MetadataRefused as err:
         return refusal_response(err)
