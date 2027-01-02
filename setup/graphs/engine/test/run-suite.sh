@@ -31,6 +31,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-TMPDIR="$run_tmp" TMP="$run_tmp" TEMP="$run_tmp" node --test "$@"
+# The suite needs no container engine: its tests run the compose tool's
+# `config`, which reads files and starts nothing. DOCKER_HOST names a socket in
+# the run's own folder that nothing ever creates, so no test reaches the host's
+# engine, and one that still needs an engine fails. It replaces a DOCKER_HOST
+# the caller set, which could name a working engine, and an empty
+# DOCKER_CONTEXT keeps a context from naming one.
+DOCKER_HOST="unix://$run_tmp/no-container-engine.sock" DOCKER_CONTEXT= \
+  TMPDIR="$run_tmp" TMP="$run_tmp" TEMP="$run_tmp" node --test "$@"
 status=$?
 exit "$status"

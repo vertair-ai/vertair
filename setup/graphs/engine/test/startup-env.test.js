@@ -820,7 +820,9 @@ test('no `up` in start-core.sh or start-memory.sh asks for --build', () => {
 });
 
 // Compose's merge of the two files, read by `docker compose config` (as
-// startup-compose.test.js reads Memory's), which starts nothing.
+// startup-compose.test.js reads Memory's), which starts nothing. DOCKER_HOST
+// names a socket that does not exist, so the compose tool reaches no engine,
+// and a test that ever needs one fails.
 function mergedApiPorts(override) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'core-publish-compose-'));
   try {
@@ -831,7 +833,10 @@ function mergedApiPorts(override) {
       'VERTAIR_PROJECTS_GID=1000', 'REDIS_HOST=vertair-redis', 'REDIS_PORT=6379', '',
     ].join('\n'));
     const out = spawnSync('docker', ['compose', '-f', 'docker-compose.yml', '-f', 'override.yml', 'config', '--format', 'json'], {
-      cwd: dir, encoding: 'utf8', timeout: 60000,
+      cwd: dir,
+      env: { ...process.env, DOCKER_HOST: `unix://${path.join(dir, 'no-container-engine.sock')}`, DOCKER_CONTEXT: '' },
+      encoding: 'utf8',
+      timeout: 60000,
     });
     assert.equal(out.status, 0, out.stderr);
     return JSON.parse(out.stdout).services.api.ports
