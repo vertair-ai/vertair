@@ -30,8 +30,7 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { createClient } = require('redis');
 
-const REDIS_HOST = process.env.REDIS_TEST_HOST || 'localhost';
-const REDIS_PORT = process.env.REDIS_TEST_PORT || '16399';
+const { host: REDIS_HOST, port: REDIS_PORT } = require('../scripts/check-test-redis.js').testRedisAddress();
 const REDIS_URL = `redis://${REDIS_HOST}:${REDIS_PORT}`;
 
 const INDEX_PATH = path.join(__dirname, '..', 'src', 'index.js');

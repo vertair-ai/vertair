@@ -38,9 +38,10 @@ cases, so running them concurrently makes them clear each other's state.
 
 **A real Redis has to be listening first.** `test/streams.test.js`,
 `test/idempotency.test.js`, `test/gateway.integration.test.js` and
-`test/dispatch.integration.test.js` all talk to one at `localhost:16399`
-rather than faking the transport, because what they are testing is the
-transport's own behaviour: consumer groups, acknowledgement, redelivery,
+`test/dispatch.integration.test.js` all talk to one at the address in
+`TEST_REDIS` (`<host>:<port>`, `localhost:16399` when it is unset) rather than
+faking the transport, because what they are testing is the transport's own
+behaviour: consumer groups, acknowledgement, redelivery,
 retries and dead-lettering.
 
 Nothing in this package provides that Redis. The only thing that does is the
@@ -66,10 +67,15 @@ what was missing.
 
 To run a file that needs no Redis without that check, add `--ignore-scripts`.
 
-The two overrides the test files honour, if Redis is somewhere else:
-`REDIS_TEST_URL` (used by `test/streams.test.js` and
-`test/idempotency.test.js`) and `REDIS_TEST_HOST`/`REDIS_TEST_PORT` (used by
-the integration tests). The check dials whichever of those you have set.
+If Redis is somewhere else, set `TEST_REDIS` to its `<host>:<port>`, such as
+`TEST_REDIS=redis:6379`. Every test file reads it, through
+`scripts/check-test-redis.js`, and the check dials it. A value that is not
+`<host>:<port>` stops the check with a message that names `TEST_REDIS`.
+
+When `TEST_REDIS` is unset, the older overrides still apply: `REDIS_TEST_URL`
+(used by `test/streams.test.js` and `test/idempotency.test.js`) and
+`REDIS_TEST_HOST`/`REDIS_TEST_PORT` (used by the other files). The check dials
+whichever of those you have set.
 
 ## The semantic-retrieval evaluation harness
 

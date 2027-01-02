@@ -932,10 +932,7 @@ test('PM operations missing what their handler needs are reported on the task, w
 // ---------------------------------------------------------------------------
 
 const CONSTRUCTOR_PATH = path.join(__dirname, '../../../setup/commons/tools/a2a-submit.js');
-const TEST_REDIS = {
-  host: process.env.REDIS_TEST_HOST || 'localhost',
-  port: process.env.REDIS_TEST_PORT || '16399',
-};
+const TEST_REDIS = require('../scripts/check-test-redis.js').testRedisAddress();
 
 // A stand-in Core for the tool's comparison after the creation: it answers an
 // open decision with the description it is given, and a record with what Core

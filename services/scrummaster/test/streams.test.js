@@ -6,7 +6,7 @@ const { createClient } = require('redis');
 const streams = require('../src/streams');
 const { buildEnvelope, KIND } = require('../src/envelope');
 
-const REDIS_URL = process.env.REDIS_TEST_URL || 'redis://localhost:16399';
+const REDIS_URL = require('../scripts/check-test-redis.js').testRedisUrl();
 let client;
 
 before(async () => {

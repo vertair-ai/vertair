@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { createClient } = require('redis');
 const idempotency = require('../src/idempotency');
 
-const REDIS_URL = process.env.REDIS_TEST_URL || 'redis://localhost:16399';
+const REDIS_URL = require('../scripts/check-test-redis.js').testRedisUrl();
 let client;
 
 before(async () => {

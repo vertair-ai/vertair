@@ -39,7 +39,7 @@ const WORK_ITEM_ID = '7b0c2f4e-1d3a-4c55-9e7f-0a1b2c3d4e5f';
 const CONTEXT_ID = 'ctx-qe-1';
 const DISPATCH_MESSAGE_ID = 'dispatch-msg-qe-1';
 const CRITERIA = '1. The endpoint returns 404 for an unknown id\n2. The list is sorted by date\n3. The page shows the total';
-const TEST_REDIS = { host: process.env.REDIS_TEST_HOST || 'localhost', port: process.env.REDIS_TEST_PORT || '16399' };
+const TEST_REDIS = require('../scripts/check-test-redis.js').testRedisAddress();
 // The harness session-id variable a2a-submit reads, from its own source, so
 // no harness name is written here.
 const SESSION_ID_VARIABLE = /const SESSION_ID_VARIABLE = '([^']+)'/
