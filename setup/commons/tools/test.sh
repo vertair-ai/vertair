@@ -14,6 +14,8 @@
 #                                 module manifests
 #   ../../binding/tables.test.js  the binding's tool and model tables
 #   ../../../services/pm-agents/code-access.test.js  the PM Agents code mirror
+#   ../../../services/pm-agents/session.test.js  the PM Agents session's own
+#                                 temporary folder, and its sweep (no Redis)
 #   ../../../services/pm-agents/chat/chat-process.test.js  the PM Agents
 #                                 container's chat process, against real Redis
 #                                 (Chat Panel REQ-03, REQ-06, REQ-07)
@@ -39,6 +41,11 @@
 # edit to mirror-repositories, fetch-code, the Dockerfile rule or the compose
 # mount could regress with every suite green. It needs git only (no Redis, no
 # npm package); it builds temporary repositories and runs the mirror script.
+#
+# services/pm-agents/session.test.js is run from here for the same reason: no
+# other suite reaches the session launcher's temporary folders or its sweep.
+# It needs sh and /proc only (no Redis, no container); it runs the launcher as
+# this user against a temporary session root.
 #
 # The chat files are run from here for the same reason: the chat process
 # is the PM Agents container's, and no other suite reaches it. The chat
@@ -191,6 +198,7 @@ flock "$LOCK_FILE" node --test \
   ../../channel-suffixes.test.js \
   ../../binding/tables.test.js \
   ../../../services/pm-agents/code-access.test.js \
+  ../../../services/pm-agents/session.test.js \
   ../../../services/pm-agents/chat/chat-process.test.js \
   ../../../services/pm-agents/chat/adapters/conformance.test.js \
   ../../../services/pm-agents/chat/adapters/walk.test.js
